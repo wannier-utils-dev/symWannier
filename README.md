@@ -107,7 +107,8 @@ prefix_py_u_dis.mat. As in wannier90, the rows of U_dis(k) are the bands inside 
 outer window at k, lowest first, followed by zeros, and U_dis(k) holds the
 eigenvectors of the Hamiltonian in the disentangled subspace (with ```-S```, as in
 wannier90's symmetry-adapted mode, the disentangled subspace without that rotation).
-U_dis(k) U(k) is the rotation the Hamiltonian is built from.
+U_dis(k) U(k), with its rows put back on the bands of the outer window at k, is the
+rotation the Hamiltonian is built from.
 
 ### Running on several MPI ranks
 

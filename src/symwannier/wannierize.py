@@ -1086,7 +1086,9 @@ class Wannierize:
         tb.dat are built from.
 
         post_process has merged the two factors, so they are taken apart again, in
-        the gauge wannier90 leaves U_dis in (end of dis_extract):
+        the gauge wannier90 leaves U_dis in at the end of dis_extract (its general
+        branch; wannier90's gamma_only branch, which symWannier does not have,
+        differs with site symmetry):
         - without -S, U_dis(k) are the eigenvectors of the Hamiltonian in the
           disentangled subspace, lowest first, and U = U_dis^dagger Umat;
         - with -S, as in wannier90's symmetry-adapted mode, U_dis is not rotated to
@@ -1124,6 +1126,14 @@ class Wannierize:
 
         write(self.file_u_mat, u)
         if self.disentangle:
+            # the compact rows hold only the bands in the window; weight on any other
+            # band would be lost. The disentanglement puts none there, and the -S
+            # symmetrization none as long as the window does not cut a multiplet
+            outside = max((np.max(np.abs(u_dis[ik, ~self.index_win[ik], :])) for ik in range(self.nk)
+                           if not np.all(self.index_win[ik])), default=0.0)
+            if outside > 1e-8:
+                self.log.warning("Warning: U has weight %.3e on bands outside the outer window, which %s "
+                                 "cannot hold; the files miss it", outside, self.file_u_dis_mat)
             compact = np.zeros_like(u_dis)
             for ik in range(self.nk):
                 compact[ik, :self.ndimwin[ik], :] = u_dis[ik, self.index_win[ik], :]
