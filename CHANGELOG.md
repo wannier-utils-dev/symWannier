@@ -47,7 +47,8 @@ updating scripts or comparing with results of 1.1.0.
   instead of being symmetrized (#15).
 - win keywords are matched as in wannier90: in any case, followed by `=`, `:`
   or a blank. 1.1.0 missed `num_iter 50` and `NUM_ITER = 50` and used the
-  default (#28).
+  default. A keyword given twice, or given without a value, is now an error
+  (#28).
 
 ### Added
 
@@ -61,8 +62,12 @@ updating scripts or comparing with results of 1.1.0.
   `prefix.ispn` to `prefix.spn` (#16, #17).
 - `write_u_matrices = .true.` writes `prefix_u.mat` and `prefix_u_dis.mat` in
   wannier90's format (#23).
-- `write_xyz = .true.` writes `prefix_centres.xyz` in wannier90's format, and
-  each run is logged to `prefix.log` in the output directory (#30).
+- `write_xyz = .true.` writes `prefix_centres.xyz` as wannier90 does: atoms
+  from `atoms_frac` or `atoms_cart` (in Angstrom or Bohr), labelled by their
+  element symbol, and centres moved into the home cell with
+  `translate_home_cell = .true.` (#30).
+- Each run of `symwannier wannierize` is logged to `prefix.log` in the output
+  directory, with the version, the command and everything printed (#30).
 - Warnings when the representation matrices are not unitary (a degenerate
   multiplet cut by `num_bands`) and when the outer window reaches above the
   bands the expansion reproduces (#15, #16).
