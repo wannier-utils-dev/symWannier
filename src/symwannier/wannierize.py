@@ -13,9 +13,12 @@ import scipy.linalg
 import itertools
 import textwrap
 import datetime
+import importlib.metadata
 import argparse
+import shlex
 import os
 import sys
+import traceback
 import logging
 
 from symwannier.win import Win
@@ -95,6 +98,7 @@ class Wannierize:
     ----------
     prefix : str
         Prefix for input/output files (e.g., ``prefix.win``, ``prefix.mmn``).
+        It is the only positional argument; the others are given by name.
     lsym : bool, optional
         Use symmetry-aware inputs (``*.isym``, ``*.immn``, ``*.iamn``, ``*.ieig``).
     lsite_sym : bool, optional
@@ -125,9 +129,16 @@ class Wannierize:
         too, and calling comm.Abort() on an exception. An error found at one
         k-point is raised only on the rank that holds it, and the others would wait
         for that rank in their next exchange for as long as the job runs.
+    snap_kp : bool, optional
+        Snap the k-points of prefix.nnkp to the exact i/mp_grid rationals of the
+        Monkhorst-Pack grid (default: True).
+    output_dir : str, optional
+        Directory for prefix_hr.dat, prefix_tb.dat, prefix_u.mat and
+        prefix_u_dis.mat, made when they are written. Default: symwan, or
+        symwan_sa with lsite_sym, in the directory of prefix.
     """
 
-    def __init__(self, prefix, lsym=False, lsite_sym=False, prec=False, optimize_memory_usage=False, projectability_disentangle=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg"):
+    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, optimize_memory_usage=False, projectability_disentangle=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None):
         self.log = log or logging.getLogger(__name__)
         if not self.log.handlers:
             # Determine log level
@@ -231,10 +242,18 @@ class Wannierize:
         self._validate_inputs()
         self.Umat_opt = None
 
-        self.file_hr_dat = prefix + "_py_hr.dat"
-        self.file_tb_dat = prefix + "_py_tb.dat"
-        self.file_u_mat = prefix + "_py_u.mat"
-        self.file_u_dis_mat = prefix + "_py_u_dis.mat"
+        # the output has wannier90's file names, in a directory of its own so that it
+        # is not taken for (or overwritten by) the output of wannier90.x: symwan/, or
+        # symwan_sa/ for the symmetry-adapted functions of -S, next to the inputs
+        if output_dir is None:
+            output_dir = default_output_dir(prefix, self.lsite_sym)
+        self.output_dir = output_dir
+        seedname = os.path.join(output_dir, os.path.basename(prefix))
+        self.file_hr_dat = seedname + "_hr.dat"
+        self.file_tb_dat = seedname + "_tb.dat"
+        self.file_u_mat = seedname + "_u.mat"
+        self.file_u_dis_mat = seedname + "_u_dis.mat"
+        self.file_centres_xyz = seedname + "_centres.xyz"
 
         self.disentangle = (self.num_bands > self.num_wann)
 
@@ -322,6 +341,9 @@ class Wannierize:
         self.write_tb()
         if self.win.write_u_matrices:
             self.write_u_matrices()
+        if self.win.write_xyz:
+            self.write_xyz()
+        self.log.info("Output written to %s", os.path.join(self.output_dir, ""))
         self.time.show_all()
 
     def _validate_inputs(self):
@@ -1002,15 +1024,29 @@ class Wannierize:
         ham_r = self.kd.sum(np.einsum("kij,kr->ijr", ham_k, fac, optimize=True))/self.nk
         return ham_r, fac
 
+    def _open_output(self, file_name):
+        """Open an output file (on rank 0), making its directory if needed."""
+        os.makedirs(os.path.dirname(file_name) or ".", exist_ok=True)
+        return open(file_name, "w")
+
+    def _header(self):
+        """First line of the output files, exactly as wannier90 writes it.
+
+        Nothing is added to it: TRIQS reads hr.dat and tb.dat by skipping the five
+        words of this line, and TRIQS DFTTools takes any line of u.mat with two
+        dots for a matrix element. Which program wrote the files is told by the
+        directory they are in.
+        """
+        return " written {}\n".format(datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S'))
+
     def write_hr(self):
         self.calc_irvec()
         ham_r, _ = self.calc_ham_r()
         if not self.kd.is_root:
             return
 
-        t = datetime.datetime.now()
-        with open(self.file_hr_dat, "w") as fp:
-            fp.write(" written {}\n".format(t.strftime('on %d%b%Y at %H:%M:%S')))
+        with self._open_output(self.file_hr_dat) as fp:
+            fp.write(self._header())
             fp.write("{:12d}\n{:12d}\n".format(self.num_wann, len(self.ndegen)))
             fp.write(textwrap.fill("".join(["{:5d}".format(x) for x in self.ndegen]), 75, drop_whitespace=False))
             fp.write("\n")
@@ -1037,9 +1073,8 @@ class Wannierize:
         if not self.kd.is_root:
             return
 
-        t = datetime.datetime.now()
-        with open(self.file_tb_dat, "w") as fp:
-            fp.write(" written {}\n".format(t.strftime('on %d%b%Y at %H:%M:%S')))
+        with self._open_output(self.file_tb_dat) as fp:
+            fp.write(self._header())
             fp.write(" {0[0]:15.8f} {0[1]:15.8f} {0[2]:15.8f}\n".format(self.nnkp.a[0,:]))
             fp.write(" {0[0]:15.8f} {0[1]:15.8f} {0[2]:15.8f}\n".format(self.nnkp.a[1,:]))
             fp.write(" {0[0]:15.8f} {0[1]:15.8f} {0[2]:15.8f}\n".format(self.nnkp.a[2,:]))
@@ -1075,8 +1110,52 @@ class Wannierize:
                         line += "".join([" {:15.8e} {:15.8e}".format(x.real, x.imag) for x in rr2[:,j,i,irpts]])
                     fp.write(line + "\n")
 
+    def write_xyz(self):
+        """Write prefix_centres.xyz as wannier90's write_xyz = .true. does.
+
+        The Wannier centres, labelled X and moved into the home cell with
+        translate_home_cell = .true., then the atoms of the win file, all in
+        Cartesian Angstrom. As in wannier90 3.1 (param_get_atoms), the atoms are
+        grouped by their label, case ignored, in the order the labels first
+        appear, and written with the element symbol: the first two characters of
+        the label, the first capitalized and the second dropped unless it is a
+        letter (fe1 -> Fe, C_a -> C, si -> Si).
+        """
+        if not self.kd.is_root:
+            return
+        win = self.win
+        cart = win.atoms_cart if win.atoms_cart is not None else win.atoms_frac @ self.nnkp.a
+        labels = [x.lower() for x in win.atoms_symbol]
+        centres = self.r.real.copy()
+        if win.translate_home_cell:
+            centres = np.array([self._translate_home(r) for r in centres])
+        with self._open_output(self.file_centres_xyz) as fp:
+            fp.write("{:6d}\n".format(self.num_wann + len(labels)))
+            # wannier90 writes " Wannier centres, written by Wannier90 on<date> at <time>"
+            fp.write(" Wannier centres, written by symWannier {}\n".format(
+                datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S')))
+            for r in centres:
+                fp.write("X      " + "   ".join("{:14.8f}".format(x) for x in r) + "\n")
+            for sp in dict.fromkeys(labels):
+                symbol = sp[:1].upper() + (sp[1:2] if sp[1:2].isalpha() and sp[1:2].isascii() else "")
+                for label, pos in zip(labels, cart):
+                    if label == sp:
+                        fp.write("{:2s}     ".format(symbol) + "   ".join("{:14.8f}".format(x) for x in pos) + "\n")
+
+    def _translate_home(self, r):
+        """A Cartesian vector moved into the home cell, as wannier90's
+        utility_translate_home does: a negative fractional coordinate is raised
+        by ceiling(|f|), one above 1 lowered by int(f), and 0 and 1 are kept."""
+        f = np.linalg.solve(self.nnkp.a.T, r)
+        for i in range(3):
+            if f[i] < 0:
+                f[i] += np.ceil(abs(f[i]))
+            if f[i] > 1:
+                f[i] -= int(f[i])
+        return f @ self.nnkp.a
+
     def write_u_matrices(self):
-        """Write prefix_py_u.mat and, with disentanglement, prefix_py_u_dis.mat.
+        """Write prefix_u.mat and, with disentanglement, prefix_u_dis.mat.
 
         The format is that of wannier90's write_u_matrices = .true. (plot_u_matrices):
         U(k) is num_wann x num_wann, and U_dis(k) has num_bands rows of which the
@@ -1111,11 +1190,11 @@ class Wannierize:
         if not self.kd.is_root:
             return
 
-        header = " written {}\n".format(datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S'))
+        header = self._header()
 
         def write(file_mat, mat):
             nrow, ncol = mat.shape[1:]
-            with open(file_mat, "w") as fp:
+            with self._open_output(file_mat) as fp:
                 fp.write(header)
                 fp.write("{:12d}{:12d}{:12d}\n".format(self.nk, ncol, nrow))
                 for ik in range(self.nk):
@@ -1140,10 +1219,33 @@ class Wannierize:
             write(self.file_u_dis_mat, compact)
 
 
+def default_output_dir(prefix, lsite_sym):
+    """symwan/, or symwan_sa/ for the symmetry-adapted functions, next to the inputs."""
+    return os.path.join(os.path.dirname(prefix), "symwan_sa" if lsite_sym else "symwan")
+
+
+class _Tee:
+    """Writes to a stream and to the log file."""
+    def __init__(self, stream, fp):
+        self.stream, self.fp = stream, fp
+
+    def write(self, text):
+        self.stream.write(text)
+        self.fp.write(text)
+        return len(text)
+
+    def flush(self):
+        self.stream.flush()
+        self.fp.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
 def main(argv=None, for_cli=False):
     if argv is None:
         argv = sys.argv[1:]
-    progname = "symmwanier wannierize" if for_cli else "python wannierize.py"
+    progname = "symwannier wannierize" if for_cli else "python wannierize.py"
 
     parser = argparse.ArgumentParser(
         prog=progname,
@@ -1210,6 +1312,14 @@ def main(argv=None, for_cli=False):
     )
 
     parser.add_argument(
+        "-o", "--output-dir",
+        default=None, metavar="DIR",
+        help="Directory for prefix_hr.dat, prefix_tb.dat, prefix_u.mat and "
+             "prefix_u_dis.mat, the names wannier90.x uses (default: symwan, or "
+             "symwan_sa with -S, in the directory of prefix). It is made if needed"
+    )
+
+    parser.add_argument(
         "prefix",
         help="Prefix name of input/output files"
     )
@@ -1220,22 +1330,83 @@ def main(argv=None, for_cli=False):
     # reports, and the others keep their errors
     comm = world_comm()
     log_level = args.log_level
-    if comm is not None and comm.Get_rank() != 0:
+    is_root = comm is None or comm.Get_rank() == 0
+    stdout = sys.stdout
+    if not is_root:
         sys.stdout = open(os.devnull, "w")
         log_level = "ERROR"
+    # basicConfig sets up the console when nothing else has; that too is undone
+    # at the end, for a caller that runs main() and goes on
+    root = logging.getLogger()
+    root_level, root_handlers = root.level, list(root.handlers)
+    logging.basicConfig(level=getattr(logging, log_level), format="%(message)s")
 
+    # rank 0 keeps what it prints and logs in output_dir/prefix.log, as wannier90.x
+    # keeps prefix.wout (whose format this is not, hence the other name). The
+    # level is set on symWannier's own loggers rather than on the root logger, so
+    # that the log gets the run's messages whatever logging is set up already,
+    # and is put back afterwards, as is sys.stdout
+    loggers = [logging.getLogger(name) for name in dict.fromkeys(["symwannier", __name__])
+               if name == "symwannier" or not name.startswith("symwannier.")]
+    levels = [logger.level for logger in loggers]
+    log_fp = None
+    handler = None
     try:
-        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, optimize_memory_usage=args.optimize_memory_usage, projectability_disentangle=args.projectability_disentangle, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer)
+        for logger in loggers:
+            logger.setLevel(getattr(logging, log_level))
+        if is_root:
+            # inside the try: under MPI, a file that cannot be written must end
+            # every rank through comm.Abort rather than leave them waiting
+            out_dir = args.output_dir if args.output_dir is not None else default_output_dir(args.prefix, args.site_symmetry)
+            os.makedirs(out_dir, exist_ok=True)
+            log_fp = open(os.path.join(out_dir, os.path.basename(args.prefix) + ".log"), "w")
+            try:
+                version = importlib.metadata.version("symwannier")
+            except importlib.metadata.PackageNotFoundError:
+                version = "unknown"
+            log_fp.write(" symWannier {}\n".format(version))
+            log_fp.write(" started on {}\n".format(datetime.datetime.now().strftime('%d%b%Y at %H:%M:%S')))
+            log_fp.write(" command: {}\n".format(shlex.join(progname.split() + list(argv))))
+            log_fp.write(" directory: {}\n".format(os.getcwd()))
+            if comm is not None:
+                log_fp.write(" MPI ranks: {}\n".format(comm.Get_size()))
+            log_fp.write("\n")
+            sys.stdout = _Tee(stdout, log_fp)
+            handler = logging.StreamHandler(log_fp)
+            handler.setFormatter(logging.Formatter("%(message)s"))
+            for logger in loggers:
+                logger.addHandler(handler)
+
+        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, optimize_memory_usage=args.optimize_memory_usage, projectability_disentangle=args.projectability_disentangle, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir)
         wann.run()
+        if log_fp is not None:
+            log_fp.write("\n finished on {}\n".format(datetime.datetime.now().strftime('%d%b%Y at %H:%M:%S')))
     except Exception:
+        if log_fp is not None:
+            traceback.print_exc(file=log_fp)
+            log_fp.flush()
         if comm is None:
             raise
         # an error found at one k-point is raised only on the rank that holds it, and
         # the others would wait for it in their next sum for as long as the job runs
-        import traceback
         traceback.print_exc()
         sys.stderr.flush()
         comm.Abort(1)
+    finally:
+        if sys.stdout is not stdout:
+            if not is_root:
+                sys.stdout.close()
+            sys.stdout = stdout
+        for logger, level in zip(loggers, levels):
+            logger.setLevel(level)
+            if handler is not None:
+                logger.removeHandler(handler)
+        if log_fp is not None:
+            log_fp.close()
+        for h in root.handlers[:]:
+            if h not in root_handlers:
+                root.removeHandler(h)
+        root.setLevel(root_level)
 
 
 if __name__ == '__main__':

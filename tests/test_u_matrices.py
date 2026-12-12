@@ -1,4 +1,4 @@
-"""prefix_py_u.mat / prefix_py_u_dis.mat, written as wannier90's write_u_matrices = .true."""
+"""prefix_u.mat / prefix_u_dis.mat, written as wannier90's write_u_matrices = .true."""
 import numpy as np
 import pytest
 
@@ -26,14 +26,14 @@ WRITE_U = "write_u_matrices = .true."
 def test_no_u_matrices_by_default(run_wannier):
     wann, workdir = run_wannier("diamond", lsym=True)
     assert not wann.win.write_u_matrices
-    assert not (workdir / "diamond_py_u.mat").exists()
+    assert not (workdir / wann.output_dir / "diamond_u.mat").exists()
 
 
 def test_u_mat_without_disentanglement(run_wannier):
     wann, workdir = run_wannier("diamond", lsym=True, win_extra=WRITE_U)
 
-    kpts, u = _read_mat(workdir / "diamond_py_u.mat")
-    assert not (workdir / "diamond_py_u_dis.mat").exists()
+    kpts, u = _read_mat(workdir / wann.output_dir / "diamond_u.mat")
+    assert not (workdir / wann.output_dir / "diamond_u_dis.mat").exists()
     assert u.shape == (wann.nk, wann.num_wann, wann.num_wann)
     assert np.allclose(kpts, wann.kpts, atol=1e-10)
     assert np.allclose(u, wann.Umat, atol=1e-9)
@@ -55,8 +55,8 @@ def test_u_mat_with_disentanglement(run_wannier, site_sym, projectability):
     # in the window depending on k
     wann, workdir = run_wannier("Ni_atom_proj", win_extra=WRITE_U + "\ndis_win_max = 86.0", **kw)
 
-    kpts, u = _read_mat(workdir / "Ni_atom_proj_py_u.mat")
-    kpts_dis, u_dis = _read_mat(workdir / "Ni_atom_proj_py_u_dis.mat")
+    kpts, u = _read_mat(workdir / wann.output_dir / "Ni_atom_proj_u.mat")
+    kpts_dis, u_dis = _read_mat(workdir / wann.output_dir / "Ni_atom_proj_u_dis.mat")
     nk, nb, nw = wann.nk, wann.num_bands, wann.num_wann
     assert u.shape == (nk, nw, nw)
     assert u_dis.shape == (nk, nb, nw)

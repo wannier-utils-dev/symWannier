@@ -100,15 +100,33 @@ functions are a saddle point of the spread - the atom-centred s, p, d orbitals o
 bcc Fe are one - it can leave them for symmetry-broken orbitals of lower spread.
 Use ```-S``` to keep them.
 
-The Hamiltonian is written to prefix_py_hr.dat and prefix_py_tb.dat. With
+The output has the file names of wannier90 and is written to a directory of its
+own, so that it is not mistaken for, or overwritten by, the output of wannier90.x:
+```symwan/``` (```symwan_sa/``` with ```-S```) in the directory of prefix. The
+files themselves are in wannier90's format down to the first line, which some
+readers parse word by word, so it is the directory that tells which program
+wrote them.
+```--output-dir DIR``` (```-o DIR```) writes to DIR instead; ```-o .``` writes to
+the current directory, as wannier90.x does. Earlier versions wrote
+prefix_py_hr.dat, prefix_py_tb.dat, prefix_py_u.mat and prefix_py_u_dis.mat next
+to the input files.
+
+The Hamiltonian is written to symwan/prefix_hr.dat and symwan/prefix_tb.dat. With
 ```write_u_matrices = .true.``` in the win file, the U matrices are also written,
-in wannier90's format, to prefix_py_u.mat and, with disentanglement,
-prefix_py_u_dis.mat. As in wannier90, the rows of U_dis(k) are the bands inside the
+in wannier90's format, to symwan/prefix_u.mat and, with disentanglement,
+symwan/prefix_u_dis.mat. As in wannier90, the rows of U_dis(k) are the bands inside the
 outer window at k, lowest first, followed by zeros, and U_dis(k) holds the
 eigenvectors of the Hamiltonian in the disentangled subspace (with ```-S```, as in
 wannier90's symmetry-adapted mode, the disentangled subspace without that rotation).
 U_dis(k) U(k), with its rows put back on the bands of the outer window at k, is the
 rotation the Hamiltonian is built from.
+
+```write_xyz = .true.``` writes symwan/prefix_centres.xyz, the Wannier centres
+(moved into the home cell with ```translate_home_cell = .true.```) and the atoms of
+the win file in wannier90's format. ```symwannier wannierize``` also
+keeps what it prints in symwan/prefix.log, with the version and the command (and
+so the options) that produced the files next to it, and the error if the run
+fails; its format is not that of wannier90's prefix.wout, hence the other name.
 
 ### Running on several MPI ranks
 

@@ -66,6 +66,47 @@ def test_win_keywords_survive_a_comment(tmp_path, line, attr, expected):
 
 
 @pytest.mark.parametrize(
+    "line, attr, expected",
+    [
+        # wannier90 also takes a blank as the separator, and keywords in any case.
+        # Both used to be missed, and the default was used without a word: no outer
+        # window for the first line, 200 iterations for the second
+        ("dis_win_max 20.5", "dis_win_max", 20.5),
+        ("num_iter   50", "num_iter", 50),
+        ("Num_Iter = 50", "num_iter", 50),
+        ("DIS_WIN_MAX : 20.5", "dis_win_max", 20.5),
+        ("dis_win_max=20.5", "dis_win_max", 20.5),
+        ("dis_win_max\t20.5", "dis_win_max", 20.5),
+        # a longer keyword that begins with this one is another keyword
+        ("dis_win_max_typo = 1.0", "dis_win_max", 100000),
+    ],
+)
+def test_win_keyword_spellings(tmp_path, line, attr, expected):
+    """A keyword is matched as wannier90's param_get_keyword matches it."""
+    (tmp_path / "a.win").write_text("num_wann = 4\nnum_bands = 8\nmp_grid : 2 2 2\n" + line + "\n")
+    assert getattr(Win(str(tmp_path / "a")), attr) == expected
+
+
+@pytest.mark.parametrize("line, message", [
+    ("num_iter", "num_iter has no value"),
+    ("num_iter =", "num_iter has no value"),
+    ("num_iter = 50\nNUM_ITER 60", "num_iter is defined more than once"),
+])
+def test_win_refuses_a_keyword_without_one_value(tmp_path, line, message):
+    """As wannier90 does: a bare keyword used to leave the default in place."""
+    (tmp_path / "a.win").write_text("num_wann = 4\nnum_bands = 8\nmp_grid : 2 2 2\n" + line + "\n")
+    with pytest.raises(ValueError, match=message):
+        Win(str(tmp_path / "a"))
+
+
+def test_win_reads_uppercase_mp_grid(tmp_path):
+    (tmp_path / "a.win").write_text("NUM_WANN = 4\nNUM_BANDS = 8\nMP_GRID = 2 3 4\n")
+    win = Win(str(tmp_path / "a"))
+    assert (win.num_wann, win.num_bands) == (4, 8)
+    assert list(win.mp_grid) == [2, 3, 4]
+
+
+@pytest.mark.parametrize(
     "line, guided",
     [
         ("", True),                                  # on unless the win says otherwise
