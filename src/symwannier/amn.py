@@ -7,6 +7,25 @@ import logging
 
 from symwannier.io_utils import open_text_or_gz
 
+
+def svd(m, full_matrices=True, log=None):
+    """scipy.linalg.svd with LAPACK's gesdd, retried with gesvd when gesdd fails.
+
+    gesdd (divide and conquer, scipy's default) can stop with "SVD did not
+    converge" on matrices whose singular values all coincide, which is exactly
+    the form of an already unitary U(k). This was seen with MKL 2023.1 run on one
+    thread, for a 182 x 72 U(k) with all singular values equal to 1 within 1e-13;
+    the same matrix succeeds on four threads, with gesvd, or after a perturbation
+    of 1e-14. gesvd (QR iteration) is the more robust of the two, and for the
+    sizes met here the cost of the retry is negligible.
+    """
+    try:
+        return scipy.linalg.svd(m, full_matrices=full_matrices)
+    except np.linalg.LinAlgError:
+        (log or logging.getLogger(__name__)).info(
+            "gesdd did not converge for a %d x %d matrix; retrying with gesvd", *m.shape)
+        return scipy.linalg.svd(m, full_matrices=full_matrices, lapack_driver="gesvd")
+
 class Amn():
     """Reader and processor for Amn files
     Amn(k) = <psi_mk|g_n>
@@ -176,7 +195,7 @@ class Amn():
         """
         dev = 0.0
         for k in range(Umat.shape[0]):
-            u, s, v = scipy.linalg.svd(Umat[k, :, :], full_matrices=False)
+            u, s, v = svd(Umat[k, :, :], full_matrices=False, log=self.log)
             Umat[k, :, :] = np.matmul(u, v)
             dev = max(dev, np.max(np.abs(s - 1)))
         self.log.info("nearest unitary: max |sigma - 1| = %.5e", dev)
@@ -233,17 +252,17 @@ class Amn():
                 m = self.amn[k,:,:]
                 if index_win is not None:
                     m[~index_win[k,:],:] = 0   # m = 0 for outside of index window
-                    u, s, v = scipy.linalg.svd(m)
+                    u, s, v = svd(m, log=self.log)
                     Umat[k,index_win[k,:],:] = np.matmul(u[index_win[k,:],:self.num_wann], v)
                 else:
-                    u, s, v = scipy.linalg.svd(m)
+                    u, s, v = svd(m, log=self.log)
                     Umat[k,:,:] = np.matmul(u[:,:self.num_wann], v)
 
         else:  # Umat after disentanglement
             Umat = np.zeros([self.nk, self.num_wann, self.num_wann], dtype=complex)
             for k in range(self.nk):
                 m = np.einsum("lm,ln->mn", np.conj(Umat_opt[k,:,:]), self.amn[k,:,:], optimize=True)
-                u, s, v = scipy.linalg.svd(m)
+                u, s, v = svd(m, log=self.log)
                 Umat[k,:,:] = np.matmul(u, v)
         if self.sym is not None:
             Umat = self.Umat_symmetrize( Umat, Umat_opt )
