@@ -8,8 +8,8 @@ def test_wannierize_diamond_basic(run_wannier):
     wann, workdir = run_wannier("diamond", lsym=True)
 
     # Files written
-    assert (workdir / "diamond_py_hr.dat").exists()
-    assert (workdir / "diamond_py_tb.dat").exists()
+    assert (workdir / "symwan" / "diamond_hr.dat").exists()
+    assert (workdir / "symwan" / "diamond_tb.dat").exists()
 
     # Quantitative checks. The minimum, reached in 4 of the 20 iterations the win
     # file allows; wannier90 gives 2.33178042 in total. The earlier steepest descent,

@@ -7,8 +7,8 @@ def test_wannierize_sn(run_wannier):
     wann, workdir = run_wannier("Sn", lsym=True)
 
     # Output files
-    assert (workdir / "Sn_py_hr.dat").exists()
-    assert (workdir / "Sn_py_tb.dat").exists()
+    assert (workdir / "symwan" / "Sn_hr.dat").exists()
+    assert (workdir / "symwan" / "Sn_tb.dat").exists()
 
     # Expected reference values
     expected_spreads = np.array([

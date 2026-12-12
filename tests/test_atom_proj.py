@@ -41,8 +41,8 @@ def test_atom_proj_ibz_wannierize(
     assert wann.sym.centers.shape == (num_wann, 3)
     assert np.allclose(wann.sym.centers, 0.0, atol=1e-12)
 
-    assert (workdir / f"{material}_py_hr.dat").exists()
-    assert (workdir / f"{material}_py_tb.dat").exists()
+    assert (workdir / "symwan" / f"{material}_hr.dat").exists()
+    assert (workdir / "symwan" / f"{material}_tb.dat").exists()
     assert np.isclose(
         np.sum(wann.spreads),
         expected_total_spread,
@@ -79,8 +79,8 @@ def test_fe_atom_proj_ibz_projectability(run_wannier):
     assert (np.min(wann.ndimfroz), np.max(wann.ndimfroz)) == (12, 16)
     assert (np.min(wann.ndimwin), np.max(wann.ndimwin)) == (18, 28)
 
-    assert (workdir / "Fe_atom_proj_py_hr.dat").exists()
-    assert (workdir / "Fe_atom_proj_py_tb.dat").exists()
+    assert (workdir / "symwan" / "Fe_atom_proj_hr.dat").exists()
+    assert (workdir / "symwan" / "Fe_atom_proj_tb.dat").exists()
     assert np.isclose(
         np.sum(wann.spreads),
         17.33392368582627,
