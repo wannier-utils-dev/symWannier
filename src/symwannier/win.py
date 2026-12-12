@@ -61,6 +61,9 @@ class Win:
         else:
             self.guiding_centres = self._as_logical("guiding_centres", guiding)
 
+        write_u = self._get_param_keyword("write_u_matrices", None, dtype=str)
+        self.write_u_matrices = False if write_u is None else self._as_logical("write_u_matrices", write_u)
+
         p = self._get_param_keyword("mp_grid", dtype = str)
         if p is not None:
             self.mp_grid = np.array([ int(x) for x in p.split() ])

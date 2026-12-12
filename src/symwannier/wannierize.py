@@ -233,6 +233,8 @@ class Wannierize:
 
         self.file_hr_dat = prefix + "_py_hr.dat"
         self.file_tb_dat = prefix + "_py_tb.dat"
+        self.file_u_mat = prefix + "_py_u.mat"
+        self.file_u_dis_mat = prefix + "_py_u_dis.mat"
 
         self.disentangle = (self.num_bands > self.num_wann)
 
@@ -318,6 +320,8 @@ class Wannierize:
         self.show_spreads()
         self.write_hr()
         self.write_tb()
+        if self.win.write_u_matrices:
+            self.write_u_matrices()
         self.time.show_all()
 
     def _validate_inputs(self):
@@ -1070,6 +1074,70 @@ class Wannierize:
                     else:
                         line += "".join([" {:15.8e} {:15.8e}".format(x.real, x.imag) for x in rr2[:,j,i,irpts]])
                     fp.write(line + "\n")
+
+    def write_u_matrices(self):
+        """Write prefix_py_u.mat and, with disentanglement, prefix_py_u_dis.mat.
+
+        The format is that of wannier90's write_u_matrices = .true. (plot_u_matrices):
+        U(k) is num_wann x num_wann, and U_dis(k) has num_bands rows of which the
+        first ndimwin(k) are the bands inside the outer window, lowest first, and the
+        rest are zero, as wannier90 stores u_matrix_opt. Their product, with the rows
+        of U_dis put back on their bands, is the final self.Umat that hr.dat and
+        tb.dat are built from.
+
+        post_process has merged the two factors, so they are taken apart again, in
+        the gauge wannier90 leaves U_dis in at the end of dis_extract (its general
+        branch; wannier90's gamma_only branch, which symWannier does not have,
+        differs with site symmetry):
+        - without -S, U_dis(k) are the eigenvectors of the Hamiltonian in the
+          disentangled subspace, lowest first, and U = U_dis^dagger Umat;
+        - with -S, as in wannier90's symmetry-adapted mode, U_dis is not rotated to
+          the eigenvectors, since U_dis(gk) has to stay related to U_dis(k). It is
+          kept as the disentangled subspace: U = nearest unitary to U_opt^dagger Umat
+          (Umat has been symmetrized after the minimization) and U_dis = Umat U^dagger.
+        """
+        if self.disentangle:
+            if self.lsite_sym:
+                u = self.amn.nearest_unitary(np.einsum("kmi,kmj->kij", np.conj(self.Umat_opt), self.Umat, optimize=True))
+            else:
+                ham = np.einsum("kmi,km,kmj->kij", np.conj(self.Umat), self.kd.local(self.eig.eig), self.Umat, optimize=True)
+                _, z = np.linalg.eigh(ham)
+                u = np.conj(z).swapaxes(1, 2)
+            u_dis = np.einsum("kmj,kij->kmi", self.Umat, np.conj(u), optimize=True)
+            u_dis = self.kd.allgather(u_dis)
+        else:
+            u = self.Umat
+        u = self.kd.allgather(u)
+        if not self.kd.is_root:
+            return
+
+        header = " written {}\n".format(datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S'))
+
+        def write(file_mat, mat):
+            nrow, ncol = mat.shape[1:]
+            with open(file_mat, "w") as fp:
+                fp.write(header)
+                fp.write("{:12d}{:12d}{:12d}\n".format(self.nk, ncol, nrow))
+                for ik in range(self.nk):
+                    fp.write("\n")
+                    fp.write("{:15.10f}{:+15.10f}{:+15.10f}\n".format(*self.kpts[ik]))
+                    for j, i in itertools.product(range(ncol), range(nrow)):
+                        fp.write("{:15.10f}{:+15.10f}\n".format(mat[ik, i, j].real, mat[ik, i, j].imag))
+
+        write(self.file_u_mat, u)
+        if self.disentangle:
+            # the compact rows hold only the bands in the window; weight on any other
+            # band would be lost. The disentanglement puts none there, and the -S
+            # symmetrization none as long as the window does not cut a multiplet
+            outside = max((np.max(np.abs(u_dis[ik, ~self.index_win[ik], :])) for ik in range(self.nk)
+                           if not np.all(self.index_win[ik])), default=0.0)
+            if outside > 1e-8:
+                self.log.warning("Warning: U has weight %.3e on bands outside the outer window, which %s "
+                                 "cannot hold; the files miss it", outside, self.file_u_dis_mat)
+            compact = np.zeros_like(u_dis)
+            for ik in range(self.nk):
+                compact[ik, :self.ndimwin[ik], :] = u_dis[ik, self.index_win[ik], :]
+            write(self.file_u_dis_mat, compact)
 
 
 def main(argv=None, for_cli=False):
