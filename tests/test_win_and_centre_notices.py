@@ -87,6 +87,18 @@ def test_win_keyword_spellings(tmp_path, line, attr, expected):
     assert getattr(Win(str(tmp_path / "a")), attr) == expected
 
 
+@pytest.mark.parametrize("line, message", [
+    ("num_iter", "num_iter has no value"),
+    ("num_iter =", "num_iter has no value"),
+    ("num_iter = 50\nNUM_ITER 60", "num_iter is defined more than once"),
+])
+def test_win_refuses_a_keyword_without_one_value(tmp_path, line, message):
+    """As wannier90 does: a bare keyword used to leave the default in place."""
+    (tmp_path / "a.win").write_text("num_wann = 4\nnum_bands = 8\nmp_grid : 2 2 2\n" + line + "\n")
+    with pytest.raises(ValueError, match=message):
+        Win(str(tmp_path / "a"))
+
+
 def test_win_reads_uppercase_mp_grid(tmp_path):
     (tmp_path / "a.win").write_text("NUM_WANN = 4\nNUM_BANDS = 8\nMP_GRID = 2 3 4\n")
     win = Win(str(tmp_path / "a"))

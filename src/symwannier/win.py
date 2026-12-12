@@ -99,12 +99,19 @@ class Win:
             if not line.lower().startswith(keyword):
                 continue
             rest = line[len(keyword):]
-            if rest[:1] not in ("=", ":", " ", "\t"):
+            if rest[:1] not in ("=", ":", " ", "\t", ""):
                 continue
-            assert data is None, keyword + " is defined more than once"
+            # raised rather than asserted, so that python -O does not quietly take
+            # the last one
+            if data is not None:
+                raise ValueError(keyword + " is defined more than once")
             rest = rest.strip()
             if rest[:1] in ("=", ":"):
-                rest = rest[1:]
+                rest = rest[1:].strip()
+            # wannier90 stops on a keyword without a value; the default must not
+            # be used in its place
+            if not rest:
+                raise ValueError(keyword + " has no value")
             data = rest
         if data is None:
             data = default_value
