@@ -1,0 +1,85 @@
+# Changelog
+
+## 2.0.0 (unreleased)
+
+2.0.0 changes where `symwannier wannierize` writes its output, and several
+defaults that can change the results. Check the first two sections before
+updating scripts or comparing with results of 1.1.0.
+
+### Changed: where the output goes (#26)
+
+- `symwannier wannierize` writes wannier90's file names into a directory of its
+  own, next to the input files: `symwan/` (`symwan_sa/` with `-S`).
+
+  | 1.1.0 (next to the inputs) | 2.0.0 |
+  |---|---|
+  | `prefix_py_hr.dat` | `symwan/prefix_hr.dat` |
+  | `prefix_py_tb.dat` | `symwan/prefix_tb.dat` |
+  | `prefix_py_u.mat`, `prefix_py_u_dis.mat` | `symwan/prefix_u.mat`, `symwan/prefix_u_dis.mat` |
+
+- `--output-dir DIR` (`-o DIR`) writes to DIR instead. `-o .` writes to the
+  current directory, as wannier90.x does, and then overwrites wannier90.x's files
+  of the same name.
+- The files keep wannier90's format down to the first line, which TRIQS reads
+  word by word; the version and the options of a run are recorded in
+  `symwan/prefix.log` (#30).
+- `Wannierize(...)` takes its options by keyword only: `Wannierize("Fe", True)`
+  must become `Wannierize("Fe", lsym=True)` (#29).
+
+### Changed: defaults and behaviour that can change the results
+
+- The spread is minimized by conjugate gradients with wannier90's line search
+  (`--minimizer cg`, the default; `sd` and `lbfgs` are also available).
+  1.1.0 used steepest descent with the step capped at 1, which could stop before
+  convergence; runs that had converged give the same spread to 1e-8 (#21).
+- With `-S`, every step of the minimization respects the crystal symmetry (#21).
+- After the little-group average, `U(k)` is projected onto the nearest unitary
+  matrix; the average left it non-unitary by up to 4e-5, which went into hr.dat
+  and tb.dat (#22).
+- The branch of `Im ln M_nn` is taken closest to the projection centres
+  (wannier90's `guiding_centres`, on by default here; `guiding_centres = .false.`
+  in the win file restores the principal branch) (#19).
+- The k-points of the `.nnkp` are snapped to the exact rationals of the
+  Monkhorst-Pack grid (`--snap-kp false` keeps them as written). This changes
+  nothing on grids whose k-points are exact in 8 decimals, such as 4x4x4 or
+  8x8x8 (#10).
+- Amn is checked for little-group symmetry when it is read, with a warning,
+  instead of being symmetrized (#15).
+- win keywords are matched as in wannier90: in any case, followed by `=`, `:`
+  or a blank. 1.1.0 missed `num_iter 50` and `NUM_ITER = 50` and used the
+  default. A keyword given twice, or given without a value, is now an error
+  (#28).
+
+### Added
+
+- Distribution of `symwannier wannierize` over k-points with MPI
+  (`pip install symWannier[mpi]`, `mpirun -n N symwannier wannierize ...`) (#20).
+- Projectability disentanglement, `-P`, with `dis_proj_min` / `dis_proj_max`,
+  and the `atom_proj` interface of the bundled QE 7.4.1 / 7.6 pw2wannier90
+  patches (#13). It refuses to run when the projections are not orthonormal
+  (#18).
+- `symwannier expand --dmn` writes wannier90's `.dmn` file, and `--spn` expands
+  `prefix.ispn` to `prefix.spn` (#16, #17).
+- `write_u_matrices = .true.` writes `prefix_u.mat` and `prefix_u_dis.mat` in
+  wannier90's format (#23).
+- `write_xyz = .true.` writes `prefix_centres.xyz` as wannier90 does: atoms
+  from `atoms_frac` or `atoms_cart` (in Angstrom or Bohr), labelled by their
+  element symbol, and centres moved into the home cell with
+  `translate_home_cell = .true.` (#30).
+- Each run of `symwannier wannierize` is logged to `prefix.log` in the output
+  directory, with the version, the command and everything printed (#30).
+- Warnings when the representation matrices are not unitary (a degenerate
+  multiplet cut by `num_bands`) and when the outer window reaches above the
+  bands the expansion reproduces (#15, #16).
+
+### Fixed
+
+- Full-BZ `.mmn` files whose neighbour blocks are ordered differently at the zone
+  boundary are read correctly (#12).
+- The SVD is retried with LAPACK's `gesvd` when `gesdd` does not converge (#25).
+- The example scripts use the current commands (#27).
+
+### Performance
+
+- Batched contractions through BLAS and vectorized k-point lookups: the test
+  suite ran 5.6 times faster, with unchanged results (#14).
