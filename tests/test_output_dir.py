@@ -239,3 +239,10 @@ def test_main_leaves_an_unconfigured_root_logger_as_it_was(tmp_path, copy_inputs
         for h in saved[0]:
             root.addHandler(h)
         root.setLevel(saved[1])
+
+
+def test_options_are_keyword_only():
+    """Only prefix is positional: Wannierize("diamond", True) is refused at once,
+    instead of being read against an order of arguments that may change."""
+    with pytest.raises(TypeError):
+        Wannierize("diamond", True)

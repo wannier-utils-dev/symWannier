@@ -145,12 +145,27 @@ class Win:
             # line: a trailing comment would be parsed as part of the value, silently
             # for a string keyword, and an indented keyword would be missed entirely.
             line = line.split("!")[0].split("#")[0].strip()
-            if line.startswith(keyword):
-                assert data is None, keyword + " is defined more than once"
-                if len(line.split("=")) > 1:
-                    data = line.split("=")[1]
-                elif len(line.split(":")) > 1:
-                    data = line.split(":")[1]
+            # as in wannier90's param_get_keyword: the keyword is case-insensitive
+            # and is followed by "=", ":" or a blank. A bare prefix match would also
+            # take a longer keyword that begins with this one, and missed the
+            # uppercase and "num_iter 50" spellings, leaving the default in place
+            if not line.lower().startswith(keyword):
+                continue
+            rest = line[len(keyword):]
+            if rest[:1] not in ("=", ":", " ", "\t", ""):
+                continue
+            # raised rather than asserted, so that python -O does not quietly take
+            # the last one
+            if data is not None:
+                raise ValueError(keyword + " is defined more than once")
+            rest = rest.strip()
+            if rest[:1] in ("=", ":"):
+                rest = rest[1:].strip()
+            # wannier90 stops on a keyword without a value; the default must not
+            # be used in its place
+            if not rest:
+                raise ValueError(keyword + " has no value")
+            data = rest
         if data is None:
             data = default_value
         if data is None:
