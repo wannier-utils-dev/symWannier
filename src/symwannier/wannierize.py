@@ -95,6 +95,7 @@ class Wannierize:
     ----------
     prefix : str
         Prefix for input/output files (e.g., ``prefix.win``, ``prefix.mmn``).
+        It is the only positional argument; the others are given by name.
     lsym : bool, optional
         Use symmetry-aware inputs (``*.isym``, ``*.immn``, ``*.iamn``, ``*.ieig``).
     lsite_sym : bool, optional
@@ -125,9 +126,16 @@ class Wannierize:
         too, and calling comm.Abort() on an exception. An error found at one
         k-point is raised only on the rank that holds it, and the others would wait
         for that rank in their next exchange for as long as the job runs.
+    snap_kp : bool, optional
+        Snap the k-points of prefix.nnkp to the exact i/mp_grid rationals of the
+        Monkhorst-Pack grid (default: True).
+    output_dir : str, optional
+        Directory for prefix_hr.dat, prefix_tb.dat, prefix_u.mat and
+        prefix_u_dis.mat, made when they are written. Default: symwan, or
+        symwan_sa with lsite_sym, in the directory of prefix.
     """
 
-    def __init__(self, prefix, lsym=False, lsite_sym=False, prec=False, optimize_memory_usage=False, projectability_disentangle=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None):
+    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, optimize_memory_usage=False, projectability_disentangle=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None):
         self.log = log or logging.getLogger(__name__)
         if not self.log.handlers:
             # Determine log level
