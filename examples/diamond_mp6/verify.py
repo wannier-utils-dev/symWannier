@@ -48,7 +48,9 @@ from symwannier.wannierize import Wannierize
 # Build the symmetry-adapted Wannier model.  snap_kp only affects the Fourier
 # phases below (U and the DFT eigenvalues come from DFT), so we read the raw
 # .nnkp k here and form the exact rationals ourselves.
-w = Wannierize(prefix="diamond_mp6", lsym=True, lsite_sym=True, snap_kp=False)
+# Its hr.dat / tb.dat go to verify/, so that they do not overwrite those of
+# test.sh in symwan_sa/.
+w = Wannierize(prefix="diamond_mp6", lsym=True, lsite_sym=True, snap_kp=False, output_dir="verify")
 w.run()
 
 eps_dft = np.sort(w.eig.eig, axis=1)     # DFT band energies from QE (.ieig), in eV

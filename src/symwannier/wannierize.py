@@ -13,7 +13,6 @@ import scipy.linalg
 import itertools
 import textwrap
 import datetime
-import importlib.metadata
 import argparse
 import os
 import sys
@@ -1025,24 +1024,14 @@ class Wannierize:
         return open(file_name, "w")
 
     def _header(self):
-        """First line of the output files: when, and by which program and options."""
-        try:
-            version = importlib.metadata.version("symwannier")
-        except importlib.metadata.PackageNotFoundError:
-            version = "unknown"
-        flags = []
-        if self.lsite_sym:
-            flags.append("-S")
-        elif self.lsym:
-            flags.append("-s")
-        if self.projectability_disentangle:
-            flags.append("-P")
-        if self.prec:
-            flags.append("-H")
-        flags.append("--minimizer " + self.minimizer)
-        t = datetime.datetime.now()
-        return " written {} by symWannier {} ({})\n".format(
-            t.strftime('on %d%b%Y at %H:%M:%S'), version, " ".join(flags))
+        """First line of the output files, exactly as wannier90 writes it.
+
+        Nothing is added to it: TRIQS reads hr.dat and tb.dat by skipping the five
+        words of this line, and TRIQS DFTTools takes any line of u.mat with two
+        dots for a matrix element. Which program wrote the files is told by the
+        directory they are in.
+        """
+        return " written {}\n".format(datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S'))
 
     def write_hr(self):
         self.calc_irvec()
@@ -1183,7 +1172,7 @@ class Wannierize:
 def main(argv=None, for_cli=False):
     if argv is None:
         argv = sys.argv[1:]
-    progname = "symmwanier wannierize" if for_cli else "python wannierize.py"
+    progname = "symwannier wannierize" if for_cli else "python wannierize.py"
 
     parser = argparse.ArgumentParser(
         prog=progname,
