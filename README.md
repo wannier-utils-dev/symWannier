@@ -121,6 +121,13 @@ wannier90's symmetry-adapted mode, the disentangled subspace without that rotati
 U_dis(k) U(k), with its rows put back on the bands of the outer window at k, is the
 rotation the Hamiltonian is built from.
 
+```write_xyz = .true.``` writes symwan/prefix_centres.xyz, the Wannier centres
+(moved into the home cell with ```translate_home_cell = .true.```) and the atoms of
+the win file in wannier90's format. ```symwannier wannierize``` also
+keeps what it prints in symwan/prefix.log, with the version and the command (and
+so the options) that produced the files next to it, and the error if the run
+fails; its format is not that of wannier90's prefix.wout, hence the other name.
+
 ### Running on several MPI ranks
 
 ```symwannier wannierize``` distributes the k-points of the full mesh over MPI

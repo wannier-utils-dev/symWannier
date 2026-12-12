@@ -4,6 +4,9 @@ import numpy as np
 import os
 import logging
 
+# wannier90's default (CODATA 2006), constants.F90
+BOHR_ANGSTROM = 0.52917720859
+
 class Win:
     """Reader for wannier90 .win input files."""
     def __init__(self, prefix, log=None):
@@ -64,11 +67,61 @@ class Win:
         write_u = self._get_param_keyword("write_u_matrices", None, dtype=str)
         self.write_u_matrices = False if write_u is None else self._as_logical("write_u_matrices", write_u)
 
+        write_xyz = self._get_param_keyword("write_xyz", None, dtype=str)
+        self.write_xyz = False if write_xyz is None else self._as_logical("write_xyz", write_xyz)
+        if self.write_xyz:
+            self.atoms_symbol, self.atoms_frac, self.atoms_cart = self._read_atoms()
+        translate = self._get_param_keyword("translate_home_cell", None, dtype=str)
+        self.translate_home_cell = False if translate is None else self._as_logical("translate_home_cell", translate)
+
         p = self._get_param_keyword("mp_grid", dtype = str)
         if p is not None:
             self.mp_grid = np.array([ int(x) for x in p.split() ])
         else:
             raise Exception('mp_grid is not defined')
+
+    def _get_block(self, name):
+        """The lines between "begin name" and "end name", comments removed, or None."""
+        block = None
+        for line in self.lines:
+            line = line.split("!")[0].split("#")[0].strip()
+            words = line.lower().split()
+            if words == ["begin", name]:
+                block = []
+            elif words == ["end", name]:
+                return block
+            elif block is not None and line:
+                block.append(line)
+        if block is not None:
+            raise ValueError("begin {} has no end {}".format(name, name))
+        return None
+
+    def _read_atoms(self):
+        """Atom symbols and positions from atoms_frac or atoms_cart.
+
+        Returns (labels, frac, cart): one of frac and cart is None, and cart is in
+        Angstrom, converted from Bohr when the block's first line says bohr. With
+        neither block, as wannier90 allows, there are no atoms.
+        """
+        frac = self._get_block("atoms_frac")
+        cart = self._get_block("atoms_cart")
+        if frac is not None and cart is not None:
+            raise ValueError("the win file gives both atoms_frac and atoms_cart")
+        if frac is None and cart is None:
+            return [], None, np.zeros([0, 3])
+        lines = frac if frac is not None else cart
+        scale = 1.0
+        if cart is not None and lines and len(lines[0].split()) == 1:
+            unit = lines.pop(0).lower()
+            if unit.startswith("bohr"):
+                scale = BOHR_ANGSTROM
+            elif not unit.startswith("ang"):
+                raise ValueError("unknown unit {} in atoms_cart".format(unit))
+        symbols = [line.split()[0] for line in lines]
+        pos = np.array([[float(x) for x in line.split()[1:4]] for line in lines]).reshape(-1, 3)
+        if frac is not None:
+            return symbols, pos, None
+        return symbols, None, pos * scale
 
     @staticmethod
     def _as_logical(keyword, value):

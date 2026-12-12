@@ -1,6 +1,7 @@
 """Where the output goes: wannier90's file names, in a directory of their own."""
 import os
 
+import numpy as np
 import pytest
 
 from symwannier.wannierize import Wannierize, main
@@ -57,6 +58,187 @@ def test_output_dir_option(tmp_path, copy_inputs):
     assert (tmp_path / "diamond_hr.dat").exists()
     assert (tmp_path / "diamond_tb.dat").exists()
     assert not (tmp_path / "symwan").exists()
+
+
+def test_log_keeps_what_the_run_printed(tmp_path, copy_inputs):
+    """main() keeps the output of the run in output_dir/prefix.log; the API does not."""
+    copy_inputs("diamond", tmp_path)
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        main(["-s", "diamond"])
+    finally:
+        os.chdir(here)
+
+    log = (tmp_path / "symwan" / "diamond.log").read_text()
+    assert log.startswith(" symWannier ")
+    assert " command: python wannierize.py -s diamond\n" in log
+    assert "! Final:" in log
+    assert log.rstrip().splitlines()[-1].startswith(" finished on ")
+
+
+def test_log_keeps_the_error(tmp_path, copy_inputs):
+    copy_inputs("diamond", tmp_path)
+    os.remove(tmp_path / "diamond.immn")
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        with pytest.raises(FileNotFoundError):
+            main(["-s", "diamond"])
+    finally:
+        os.chdir(here)
+
+    log = (tmp_path / "symwan" / "diamond.log").read_text()
+    assert "Traceback" in log and "FileNotFoundError" in log
+    assert " finished on " not in log
+
+
+def test_no_log_through_the_api(run_wannier):
+    _, workdir = run_wannier("diamond", lsym=True)
+    assert not (workdir / "symwan" / "diamond.log").exists()
+
+
+def _xyz(path):
+    lines = path.read_text().splitlines()
+    rows = [(l.split()[0], [float(x) for x in l.split()[1:]]) for l in lines[2:]]
+    return int(lines[0]), lines[1], rows
+
+
+def test_centres_xyz(run_wannier):
+    """write_xyz = .true. writes the centres and the atoms of atoms_frac, in Angstrom."""
+    wann, workdir = run_wannier("diamond", lsym=True, win_extra="write_xyz = .true.")
+
+    n, title, rows = _xyz(workdir / "symwan" / "diamond_centres.xyz")
+    assert n == 4 + 2 == len(rows)
+    assert title.startswith(" Wannier centres, written by symWannier on ")
+    assert [r[0] for r in rows] == ["X"] * 4 + ["C"] * 2
+    assert np.allclose([r[1] for r in rows[:4]], wann.r.real, atol=1e-8)
+    frac = np.array([[-0.125, -0.125, -0.125], [0.125, 0.125, 0.125]])
+    assert np.allclose([r[1] for r in rows[4:]], frac @ wann.nnkp.a, atol=1e-8)
+
+
+def test_centres_xyz_atoms_cart(tmp_path, copy_inputs):
+    """atoms_cart in Bohr, symbols in any case, species grouped in the order they
+    first appear: as wannier90.x 3.1 writes the same win file (checked by hand)."""
+    copy_inputs("diamond", tmp_path)
+    win = tmp_path / "diamond.win"
+    text = win.read_text()
+    i, j = text.index("begin atoms_frac"), text.index("end atoms_frac") + len("end atoms_frac")
+    win.write_text(text[:i] + "begin atoms_cart\nbohr\nc 1.0 2.0 3.0\nsi 1000.0 0.25 0.125\n"
+                   "C -1.0 -2.0 -3.0\nend atoms_cart" + text[j:] + "\nwrite_xyz = .true.\n")
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        Wannierize(prefix="diamond", lsym=True, log_level="ERROR").run()
+    finally:
+        os.chdir(here)
+
+    lines = (tmp_path / "symwan" / "diamond_centres.xyz").read_text().splitlines()
+    assert lines[-3:] == [
+        "C          0.52917721       1.05835442       1.58753163",
+        "C         -0.52917721      -1.05835442      -1.58753163",
+        "Si       529.17720859       0.13229430       0.06614715",
+    ]
+
+
+def test_log_gets_the_messages_whatever_logging_is_set_up(tmp_path, copy_inputs):
+    """With a root logger already set to WARNING, basicConfig does nothing; the log
+    still gets the INFO messages of the run, and the logging set up before main()
+    and sys.stdout are as they were afterwards."""
+    import logging
+    import sys
+
+    copy_inputs("diamond", tmp_path)
+    root = logging.getLogger()
+    handler = logging.NullHandler()
+    root.addHandler(handler)
+    root_level = root.level
+    root.setLevel(logging.WARNING)
+    stdout = sys.stdout
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        main(["-s", "diamond"])
+    finally:
+        os.chdir(here)
+        root.removeHandler(handler)
+        root.setLevel(root_level)
+
+    assert "Output written to symwan/" in (tmp_path / "symwan" / "diamond.log").read_text()
+    assert logging.getLogger("symwannier").level == logging.NOTSET
+    assert not logging.getLogger("symwannier").handlers
+    assert sys.stdout is stdout
+
+
+def _run_xyz(tmp_path, copy_inputs, atoms_block, extra=""):
+    copy_inputs("diamond", tmp_path)
+    win = tmp_path / "diamond.win"
+    text = win.read_text()
+    i, j = text.index("begin atoms_frac"), text.index("end atoms_frac") + len("end atoms_frac")
+    win.write_text(text[:i] + atoms_block + text[j:] + "\nwrite_xyz = .true.\n" + extra)
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        wann = Wannierize(prefix="diamond", lsym=True, log_level="ERROR")
+        wann.run()
+    finally:
+        os.chdir(here)
+    return wann, (tmp_path / "symwan" / "diamond_centres.xyz").read_text().splitlines()
+
+
+def test_centres_xyz_labels(tmp_path, copy_inputs):
+    """Grouped by the whole label, written with the element symbol (wannier90 3.1)."""
+    block = ("begin atoms_frac\nC_a 0 0 0\nsi 0.5 0 0\nc_b 0 0.5 0\nFe1 0 0 0.5\n"
+             "C_A 0.5 0.5 0\nend atoms_frac")
+    _, lines = _run_xyz(tmp_path, copy_inputs, block)
+    assert int(lines[0]) == 4 + 5
+    assert [l.split()[0] for l in lines[6:]] == ["C", "C", "Si", "C", "Fe"]
+    # C_a and C_A are one species, written together, before si
+    assert [float(l.split()[1]) for l in lines[6:8]] == pytest.approx(
+        [0.0, 0.5 * -1.613990], abs=1e-8)
+
+
+def test_centres_xyz_without_atoms(tmp_path, copy_inputs):
+    """wannier90 allows a win file without atoms; the file then has the centres only."""
+    _, lines = _run_xyz(tmp_path, copy_inputs, "")
+    assert int(lines[0]) == 4 and len(lines) == 2 + 4
+
+
+def test_centres_xyz_translate_home_cell(tmp_path, copy_inputs):
+    wann, lines = _run_xyz(tmp_path, copy_inputs, "begin atoms_frac\nC 0 0 0\nend atoms_frac",
+                           "translate_home_cell = .true.\n")
+    centres = np.array([[float(x) for x in l.split()[1:]] for l in lines[2:6]])
+    frac = np.linalg.solve(wann.nnkp.a.T, centres.T).T
+    assert np.all(frac > -1e-8) and np.all(frac < 1 + 1e-8)
+    # the same points up to lattice vectors
+    shift = np.linalg.solve(wann.nnkp.a.T, (centres - wann.r.real).T).T
+    assert np.allclose(shift, np.round(shift), atol=1e-6)
+    assert not np.allclose(centres, wann.r.real, atol=1e-6)   # something was moved
+
+
+def test_main_leaves_an_unconfigured_root_logger_as_it_was(tmp_path, copy_inputs):
+    """basicConfig gives main() its console output; the handler and level it set
+    are taken back at the end."""
+    import logging
+
+    copy_inputs("diamond", tmp_path)
+    root = logging.getLogger()
+    saved = list(root.handlers), root.level
+    for h in saved[0]:             # pytest's own, so that basicConfig acts
+        root.removeHandler(h)
+    root.setLevel(logging.WARNING)
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        main(["-s", "--log-level", "DEBUG", "diamond"])
+        assert root.handlers == [] and root.level == logging.WARNING
+    finally:
+        os.chdir(here)
+        for h in root.handlers[:]:
+            root.removeHandler(h)
+        for h in saved[0]:
+            root.addHandler(h)
+        root.setLevel(saved[1])
 
 
 def test_options_are_keyword_only():
