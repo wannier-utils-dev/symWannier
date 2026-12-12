@@ -32,14 +32,26 @@ def _numbers(path):
         return np.array([float(x) for x in _NUMBER.findall(fp.read())])
 
 
-def _mpirun(n, args, cwd):
-    cmd = [MPIRUN]
-    if "Open MPI" in subprocess.run([MPIRUN, "--version"], capture_output=True, text=True).stdout:
-        cmd.append("--oversubscribe")
-    cmd += ["-n", str(n), sys.executable, "-c", "from symwannier.cli import main; main()"] + args
+def _launch_env():
+    """The environment for mpirun: one thread per rank, and more ranks than slots allowed.
+
+    The tests start up to 4 ranks, more than a CI runner has slots. Oversubscription
+    is allowed through the environment, which an MPI that does not know the variable
+    ignores, rather than through --oversubscribe: that is an Open MPI option, and
+    telling Open MPI from its version text fails where the text is missing, as with
+    Ubuntu's Open MPI 5.0.10, whose mpirun --version prints only a "couldn't open the
+    help file" notice on stderr. A value already set by the user is kept.
+    """
     env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
                PYTHONPATH=os.pathsep.join(sys.path))
-    r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
+    env.setdefault("OMPI_MCA_rmaps_base_oversubscribe", "1")                  # Open MPI 4
+    env.setdefault("PRTE_MCA_rmaps_default_mapping_policy", ":oversubscribe")  # Open MPI 5 (PRRTE)
+    return env
+
+
+def _mpirun(n, args, cwd):
+    cmd = [MPIRUN, "-n", str(n), sys.executable, "-c", "from symwannier.cli import main; main()"] + args
+    r = subprocess.run(cmd, cwd=cwd, env=_launch_env(), capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     return r.stdout
 
@@ -115,13 +127,8 @@ def test_an_error_on_one_rank_stops_every_rank(tmp_path, copy_inputs):
     lines = [l for l in win.read_text().splitlines() if not l.startswith("dis_froz_max")]
     win.write_text("\n".join(lines) + "\ndis_froz_max = -100\ndis_win_min = -3.75\ndis_win_max = 13.75\n")
 
-    cmd = [MPIRUN]
-    if "Open MPI" in subprocess.run([MPIRUN, "--version"], capture_output=True, text=True).stdout:
-        cmd.append("--oversubscribe")
-    cmd += ["-n", "2", sys.executable, "-c", "from symwannier.cli import main; main()",
-            "wannierize", "-s", "Sb"]
-    env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
-               PYTHONPATH=os.pathsep.join(sys.path))
-    r = subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    cmd = [MPIRUN, "-n", "2", sys.executable, "-c", "from symwannier.cli import main; main()",
+           "wannierize", "-s", "Sb"]
+    r = subprocess.run(cmd, cwd=tmp_path, env=_launch_env(), capture_output=True, text=True, timeout=120)
     assert r.returncode != 0
     assert "could not be broadcast" in r.stderr
