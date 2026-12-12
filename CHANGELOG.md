@@ -20,8 +20,9 @@ updating scripts or comparing with results of 1.1.0.
 - `--output-dir DIR` (`-o DIR`) writes to DIR instead. `-o .` writes to the
   current directory, as wannier90.x does, and then overwrites wannier90.x's files
   of the same name.
-- The first line of every output file names symWannier, its version and the
-  options.
+- The files keep wannier90's format down to the first line, which TRIQS reads
+  word by word; the version and the options of a run are recorded in
+  `symwan/prefix.log` (#30).
 - `Wannierize(...)` takes its options by keyword only: `Wannierize("Fe", True)`
   must become `Wannierize("Fe", lsym=True)` (#29).
 
