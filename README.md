@@ -103,7 +103,8 @@ Use ```-S``` to keep them.
 The output has the file names of wannier90 and is written to a directory of its
 own, so that it is not mistaken for, or overwritten by, the output of wannier90.x:
 ```symwan/``` (```symwan_sa/``` with ```-S```) in the directory of prefix. The first
-line of every file says that symWannier wrote it, its version and the options.
+line of every file says that symWannier wrote it, its version and the options
+that change the result.
 ```--output-dir DIR``` (```-o DIR```) writes to DIR instead; ```-o .``` writes to
 the current directory, as wannier90.x does. Earlier versions wrote
 prefix_py_hr.dat, prefix_py_tb.dat, prefix_py_u.mat and prefix_py_u_dis.mat next

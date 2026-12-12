@@ -16,6 +16,8 @@ def test_site_symmetry_writes_to_symwan_sa(run_wannier):
         first = (workdir / "symwan_sa" / name).read_text().splitlines()[0]
         assert first.startswith(" written on ")
         assert "by symWannier" in first and "(-S --minimizer cg)" in first
+        # TRIQS DFTTools takes a line of u.mat with two dots for a matrix element
+        assert "." not in first
 
 
 def test_default_dir_is_next_to_the_inputs(tmp_path, copy_inputs):
@@ -44,7 +46,7 @@ def test_output_dir_option(tmp_path, copy_inputs):
     try:
         os.chdir(tmp_path)
         main(["-s", "-H", "--output-dir", "out/run1", "diamond"])
-        main(["-s", "-o", ".", "diamond"])
+        main(["-s", "--snap-kp", "false", "-o", ".", "diamond"])
     finally:
         os.chdir(here)
 
@@ -52,5 +54,6 @@ def test_output_dir_option(tmp_path, copy_inputs):
     assert (tmp_path / "out" / "run1" / "diamond_tb.dat").exists()
     assert "(-s -H --minimizer cg)" in (tmp_path / "out" / "run1" / "diamond_hr.dat").read_text().splitlines()[0]
     assert (tmp_path / "diamond_hr.dat").exists()
+    assert "(-s --snap-kp false --minimizer cg)" in (tmp_path / "diamond_hr.dat").read_text().splitlines()[0]
     assert (tmp_path / "diamond_tb.dat").exists()
     assert not (tmp_path / "symwan").exists()
