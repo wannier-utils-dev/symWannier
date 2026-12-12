@@ -13,6 +13,7 @@ import scipy.linalg
 import itertools
 import textwrap
 import datetime
+import importlib.metadata
 import argparse
 import shlex
 import os
@@ -1116,7 +1117,9 @@ class Wannierize:
         symbols = [x[:1].upper() + x[1:2].lower() for x in win.atoms_symbol]
         with self._open_output(self.file_centres_xyz) as fp:
             fp.write("{:6d}\n".format(self.num_wann + len(symbols)))
-            fp.write(" Wannier centres," + self._header())
+            # wannier90 writes " Wannier centres, written by Wannier90 on<date> at <time>"
+            fp.write(" Wannier centres, written by symWannier {}\n".format(
+                datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S')))
             for iw in range(self.num_wann):
                 fp.write("X      " + "   ".join("{:14.8f}".format(x) for x in self.r[iw].real) + "\n")
             for sp in dict.fromkeys(symbols):

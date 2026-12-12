@@ -110,7 +110,7 @@ def test_centres_xyz(run_wannier):
 
     n, title, rows = _xyz(workdir / "symwan" / "diamond_centres.xyz")
     assert n == 4 + 2 == len(rows)
-    assert title.startswith(" Wannier centres, written on ") and "symWannier" in title
+    assert title.startswith(" Wannier centres, written by symWannier on ")
     assert [r[0] for r in rows] == ["X"] * 4 + ["C"] * 2
     assert np.allclose([r[1] for r in rows[:4]], wann.r.real, atol=1e-8)
     frac = np.array([[-0.125, -0.125, -0.125], [0.125, 0.125, 0.125]])

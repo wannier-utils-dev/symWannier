@@ -123,9 +123,9 @@ rotation the Hamiltonian is built from.
 
 ```write_xyz = .true.``` writes symwan/prefix_centres.xyz, the Wannier centres and
 the atoms of the win file in wannier90's format. ```symwannier wannierize``` also
-keeps what it prints in symwan/prefix.log, with the command, the version and the
-error if the run fails; its format is not that of wannier90's prefix.wout, hence
-the other name.
+keeps what it prints in symwan/prefix.log, with the version and the command (and
+so the options) that produced the files next to it, and the error if the run
+fails; its format is not that of wannier90's prefix.wout, hence the other name.
 
 ### Running on several MPI ranks
 
