@@ -127,7 +127,7 @@ class Wannierize:
         for that rank in their next exchange for as long as the job runs.
     """
 
-    def __init__(self, prefix, lsym=False, lsite_sym=False, prec=False, optimize_memory_usage=False, projectability_disentangle=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg"):
+    def __init__(self, prefix, lsym=False, lsite_sym=False, prec=False, optimize_memory_usage=False, projectability_disentangle=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None):
         self.log = log or logging.getLogger(__name__)
         if not self.log.handlers:
             # Determine log level
@@ -231,10 +231,17 @@ class Wannierize:
         self._validate_inputs()
         self.Umat_opt = None
 
-        self.file_hr_dat = prefix + "_py_hr.dat"
-        self.file_tb_dat = prefix + "_py_tb.dat"
-        self.file_u_mat = prefix + "_py_u.mat"
-        self.file_u_dis_mat = prefix + "_py_u_dis.mat"
+        # the output has wannier90's file names, in a directory of its own so that it
+        # is not taken for (or overwritten by) the output of wannier90.x: symwan/, or
+        # symwan_sa/ for the symmetry-adapted functions of -S, next to the inputs
+        if output_dir is None:
+            output_dir = os.path.join(os.path.dirname(prefix), "symwan_sa" if self.lsite_sym else "symwan")
+        self.output_dir = output_dir
+        seedname = os.path.join(output_dir, os.path.basename(prefix))
+        self.file_hr_dat = seedname + "_hr.dat"
+        self.file_tb_dat = seedname + "_tb.dat"
+        self.file_u_mat = seedname + "_u.mat"
+        self.file_u_dis_mat = seedname + "_u_dis.mat"
 
         self.disentangle = (self.num_bands > self.num_wann)
 
@@ -322,6 +329,7 @@ class Wannierize:
         self.write_tb()
         if self.win.write_u_matrices:
             self.write_u_matrices()
+        self.log.info("Output written to %s", os.path.join(self.output_dir, ""))
         self.time.show_all()
 
     def _validate_inputs(self):
@@ -1002,15 +1010,29 @@ class Wannierize:
         ham_r = self.kd.sum(np.einsum("kij,kr->ijr", ham_k, fac, optimize=True))/self.nk
         return ham_r, fac
 
+    def _open_output(self, file_name):
+        """Open an output file (on rank 0), making its directory if needed."""
+        os.makedirs(os.path.dirname(file_name) or ".", exist_ok=True)
+        return open(file_name, "w")
+
+    def _header(self):
+        """First line of the output files, exactly as wannier90 writes it.
+
+        Nothing is added to it: TRIQS reads hr.dat and tb.dat by skipping the five
+        words of this line, and TRIQS DFTTools takes any line of u.mat with two
+        dots for a matrix element. Which program wrote the files is told by the
+        directory they are in.
+        """
+        return " written {}\n".format(datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S'))
+
     def write_hr(self):
         self.calc_irvec()
         ham_r, _ = self.calc_ham_r()
         if not self.kd.is_root:
             return
 
-        t = datetime.datetime.now()
-        with open(self.file_hr_dat, "w") as fp:
-            fp.write(" written {}\n".format(t.strftime('on %d%b%Y at %H:%M:%S')))
+        with self._open_output(self.file_hr_dat) as fp:
+            fp.write(self._header())
             fp.write("{:12d}\n{:12d}\n".format(self.num_wann, len(self.ndegen)))
             fp.write(textwrap.fill("".join(["{:5d}".format(x) for x in self.ndegen]), 75, drop_whitespace=False))
             fp.write("\n")
@@ -1037,9 +1059,8 @@ class Wannierize:
         if not self.kd.is_root:
             return
 
-        t = datetime.datetime.now()
-        with open(self.file_tb_dat, "w") as fp:
-            fp.write(" written {}\n".format(t.strftime('on %d%b%Y at %H:%M:%S')))
+        with self._open_output(self.file_tb_dat) as fp:
+            fp.write(self._header())
             fp.write(" {0[0]:15.8f} {0[1]:15.8f} {0[2]:15.8f}\n".format(self.nnkp.a[0,:]))
             fp.write(" {0[0]:15.8f} {0[1]:15.8f} {0[2]:15.8f}\n".format(self.nnkp.a[1,:]))
             fp.write(" {0[0]:15.8f} {0[1]:15.8f} {0[2]:15.8f}\n".format(self.nnkp.a[2,:]))
@@ -1076,7 +1097,7 @@ class Wannierize:
                     fp.write(line + "\n")
 
     def write_u_matrices(self):
-        """Write prefix_py_u.mat and, with disentanglement, prefix_py_u_dis.mat.
+        """Write prefix_u.mat and, with disentanglement, prefix_u_dis.mat.
 
         The format is that of wannier90's write_u_matrices = .true. (plot_u_matrices):
         U(k) is num_wann x num_wann, and U_dis(k) has num_bands rows of which the
@@ -1111,11 +1132,11 @@ class Wannierize:
         if not self.kd.is_root:
             return
 
-        header = " written {}\n".format(datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S'))
+        header = self._header()
 
         def write(file_mat, mat):
             nrow, ncol = mat.shape[1:]
-            with open(file_mat, "w") as fp:
+            with self._open_output(file_mat) as fp:
                 fp.write(header)
                 fp.write("{:12d}{:12d}{:12d}\n".format(self.nk, ncol, nrow))
                 for ik in range(self.nk):
@@ -1143,7 +1164,7 @@ class Wannierize:
 def main(argv=None, for_cli=False):
     if argv is None:
         argv = sys.argv[1:]
-    progname = "symmwanier wannierize" if for_cli else "python wannierize.py"
+    progname = "symwannier wannierize" if for_cli else "python wannierize.py"
 
     parser = argparse.ArgumentParser(
         prog=progname,
@@ -1210,6 +1231,14 @@ def main(argv=None, for_cli=False):
     )
 
     parser.add_argument(
+        "-o", "--output-dir",
+        default=None, metavar="DIR",
+        help="Directory for prefix_hr.dat, prefix_tb.dat, prefix_u.mat and "
+             "prefix_u_dis.mat, the names wannier90.x uses (default: symwan, or "
+             "symwan_sa with -S, in the directory of prefix). It is made if needed"
+    )
+
+    parser.add_argument(
         "prefix",
         help="Prefix name of input/output files"
     )
@@ -1225,7 +1254,7 @@ def main(argv=None, for_cli=False):
         log_level = "ERROR"
 
     try:
-        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, optimize_memory_usage=args.optimize_memory_usage, projectability_disentangle=args.projectability_disentangle, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer)
+        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, optimize_memory_usage=args.optimize_memory_usage, projectability_disentangle=args.projectability_disentangle, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir)
         wann.run()
     except Exception:
         if comm is None:

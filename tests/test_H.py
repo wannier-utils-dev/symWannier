@@ -132,8 +132,8 @@ def test_wannierize_run_basic(run_wannier):
     wann, workdir = run_wannier("H", lsym=True, num_iter=2)
 
     # Check output files were created
-    assert (workdir / "H_py_hr.dat").exists()
-    assert (workdir / "H_py_tb.dat").exists()
+    assert (workdir / "symwan" / "H_hr.dat").exists()
+    assert (workdir / "symwan" / "H_tb.dat").exists()
 
     # Check spreads and centers were calculated
     assert hasattr(wann, 'spreads')
