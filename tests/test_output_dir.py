@@ -5,7 +5,7 @@ from symwannier.wannierize import Wannierize, main
 
 
 def test_site_symmetry_writes_to_symwan_sa(run_wannier):
-    """-S writes to symwan_sa/, not to symwan/ or next to the inputs, and says so."""
+    """-S writes to symwan_sa/, not to symwan/ or next to the inputs."""
     wann, workdir = run_wannier("diamond", lsite_sym=True)
 
     assert (workdir / "symwan_sa" / "diamond_hr.dat").exists()
@@ -14,10 +14,10 @@ def test_site_symmetry_writes_to_symwan_sa(run_wannier):
     assert not (workdir / "diamond_hr.dat").exists()
     for name in ("diamond_hr.dat", "diamond_tb.dat"):
         first = (workdir / "symwan_sa" / name).read_text().splitlines()[0]
+        # wannier90's line, unchanged: TRIQS skips its five words to read hr.dat /
+        # tb.dat, and TRIQS DFTTools takes a line of u.mat with two dots for data
         assert first.startswith(" written on ")
-        assert "by symWannier" in first and "(-S --minimizer cg)" in first
-        # TRIQS DFTTools takes a line of u.mat with two dots for a matrix element
-        assert "." not in first
+        assert len(first.split()) == 5 and "." not in first
 
 
 def test_default_dir_is_next_to_the_inputs(tmp_path, copy_inputs):
@@ -46,14 +46,12 @@ def test_output_dir_option(tmp_path, copy_inputs):
     try:
         os.chdir(tmp_path)
         main(["-s", "-H", "--output-dir", "out/run1", "diamond"])
-        main(["-s", "--snap-kp", "false", "-o", ".", "diamond"])
+        main(["-s", "-o", ".", "diamond"])
     finally:
         os.chdir(here)
 
     assert (tmp_path / "out" / "run1" / "diamond_hr.dat").exists()
     assert (tmp_path / "out" / "run1" / "diamond_tb.dat").exists()
-    assert "(-s -H --minimizer cg)" in (tmp_path / "out" / "run1" / "diamond_hr.dat").read_text().splitlines()[0]
     assert (tmp_path / "diamond_hr.dat").exists()
-    assert "(-s --snap-kp false --minimizer cg)" in (tmp_path / "diamond_hr.dat").read_text().splitlines()[0]
     assert (tmp_path / "diamond_tb.dat").exists()
     assert not (tmp_path / "symwan").exists()

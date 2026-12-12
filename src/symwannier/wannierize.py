@@ -13,7 +13,6 @@ import scipy.linalg
 import itertools
 import textwrap
 import datetime
-import importlib.metadata
 import argparse
 import os
 import sys
@@ -153,7 +152,6 @@ class Wannierize:
         self.lsym = lsym
         self.lsite_sym = lsite_sym
         self.prec = prec
-        self.snap_kp = snap_kp
         self.optimize_memory_usage = optimize_memory_usage
         self.projectability_disentangle = projectability_disentangle
         if self.lsite_sym:
@@ -1018,31 +1016,14 @@ class Wannierize:
         return open(file_name, "w")
 
     def _header(self):
-        """First line of the output files: when, and by which program and options.
+        """First line of the output files, exactly as wannier90 writes it.
 
-        The line holds no ".": TRIQS DFTTools reads u.mat by taking the lines with
-        two dots as matrix elements and those with three as k-points, so a version
-        written as 2.0.0 would be read as data. It is written as 2_0_0.
+        Nothing is added to it: TRIQS reads hr.dat and tb.dat by skipping the five
+        words of this line, and TRIQS DFTTools takes any line of u.mat with two
+        dots for a matrix element. Which program wrote the files is told by the
+        directory they are in.
         """
-        try:
-            version = importlib.metadata.version("symwannier").replace(".", "_")
-        except importlib.metadata.PackageNotFoundError:
-            version = "unknown"
-        flags = []
-        if self.lsite_sym:
-            flags.append("-S")
-        elif self.lsym:
-            flags.append("-s")
-        if self.projectability_disentangle:
-            flags.append("-P")
-        if self.prec:
-            flags.append("-H")
-        if not self.snap_kp:
-            flags.append("--snap-kp false")
-        flags.append("--minimizer " + self.minimizer)
-        t = datetime.datetime.now()
-        return " written {} by symWannier {} ({})\n".format(
-            t.strftime('on %d%b%Y at %H:%M:%S'), version, " ".join(flags))
+        return " written {}\n".format(datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S'))
 
     def write_hr(self):
         self.calc_irvec()
