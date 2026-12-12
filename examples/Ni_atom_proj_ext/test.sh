@@ -4,8 +4,8 @@ MPIRUN="mpirun -n 16"
 QE_PWX="path/to/pw.x"
 QE_PW2WANNIER="path/to/pw2wannier90.x"
 WANNIER="path/to/wannier90.x"
-# symwannier is the command installed by "pip install ../.." (from the top of
-# this repository)
+# symwannier is the command installed by "pip install ." at the top of this
+# repository (from here: pip install ../..)
 
 python make_atom_proj.py
 
