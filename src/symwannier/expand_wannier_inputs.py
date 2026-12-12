@@ -29,7 +29,7 @@ def main(argv=None, for_cli=False):
     """
     if argv is None:
         argv = sys.argv[1:]
-    progname = "symmwanier expand" if for_cli else "python expand_wannier_inputs.py"
+    progname = "symwannier expand" if for_cli else "python expand_wannier_inputs.py"
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     log = logging.getLogger(__name__)

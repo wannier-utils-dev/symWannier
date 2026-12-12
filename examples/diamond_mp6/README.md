@@ -68,9 +68,11 @@ evaluates back at the exact mesh k.
 Equivalently, run the Wannierization both ways and compare the Hamiltonian:
 
 ```
-python -m symwannier.wannierize -S -H --snap-kp true  diamond_mp6   # exact rationals (prints a note)
-python -m symwannier.wannierize -S -H --snap-kp false diamond_mp6   # finite-digit .nnkp k
+symwannier wannierize -S -H --snap-kp true  -o snap   diamond_mp6   # exact rationals (prints a note)
+symwannier wannierize -S -H --snap-kp false -o nosnap diamond_mp6   # finite-digit .nnkp k
 ```
+
+and compare `snap/diamond_mp6_hr.dat` with `nosnap/diamond_mp6_hr.dat`.
 
 `--snap-kp` defaults to `true`; pass `--snap-kp false` to keep the raw
 `.nnkp` values.

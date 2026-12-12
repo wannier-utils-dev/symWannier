@@ -1164,7 +1164,7 @@ class Wannierize:
 def main(argv=None, for_cli=False):
     if argv is None:
         argv = sys.argv[1:]
-    progname = "symmwanier wannierize" if for_cli else "python wannierize.py"
+    progname = "symwannier wannierize" if for_cli else "python wannierize.py"
 
     parser = argparse.ArgumentParser(
         prog=progname,
