@@ -214,3 +214,28 @@ def test_centres_xyz_translate_home_cell(tmp_path, copy_inputs):
     shift = np.linalg.solve(wann.nnkp.a.T, (centres - wann.r.real).T).T
     assert np.allclose(shift, np.round(shift), atol=1e-6)
     assert not np.allclose(centres, wann.r.real, atol=1e-6)   # something was moved
+
+
+def test_main_leaves_an_unconfigured_root_logger_as_it_was(tmp_path, copy_inputs):
+    """basicConfig gives main() its console output; the handler and level it set
+    are taken back at the end."""
+    import logging
+
+    copy_inputs("diamond", tmp_path)
+    root = logging.getLogger()
+    saved = list(root.handlers), root.level
+    for h in saved[0]:             # pytest's own, so that basicConfig acts
+        root.removeHandler(h)
+    root.setLevel(logging.WARNING)
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        main(["-s", "--log-level", "DEBUG", "diamond"])
+        assert root.handlers == [] and root.level == logging.WARNING
+    finally:
+        os.chdir(here)
+        for h in root.handlers[:]:
+            root.removeHandler(h)
+        for h in saved[0]:
+            root.addHandler(h)
+        root.setLevel(saved[1])

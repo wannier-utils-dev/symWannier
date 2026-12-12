@@ -1327,6 +1327,10 @@ def main(argv=None, for_cli=False):
     if not is_root:
         sys.stdout = open(os.devnull, "w")
         log_level = "ERROR"
+    # basicConfig sets up the console when nothing else has; that too is undone
+    # at the end, for a caller that runs main() and goes on
+    root = logging.getLogger()
+    root_level, root_handlers = root.level, list(root.handlers)
     logging.basicConfig(level=getattr(logging, log_level), format="%(message)s")
 
     # rank 0 keeps what it prints and logs in output_dir/prefix.log, as wannier90.x
@@ -1391,6 +1395,10 @@ def main(argv=None, for_cli=False):
                 logger.removeHandler(handler)
         if log_fp is not None:
             log_fp.close()
+        for h in root.handlers[:]:
+            if h not in root_handlers:
+                root.removeHandler(h)
+        root.setLevel(root_level)
 
 
 if __name__ == '__main__':
