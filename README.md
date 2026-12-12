@@ -128,6 +128,16 @@ keeps what it prints in symwan/prefix.log, with the version and the command (and
 so the options) that produced the files next to it, and the error if the run
 fails; its format is not that of wannier90's prefix.wout, hence the other name.
 
+What a run prints comes in sections - INPUT, PARAMETERS (the settings of the run),
+DISENTANGLE, WANNIERISE, FINAL STATE, OUTPUT and TIMING - and the tables use
+wannier90's lines: one ```<-- DIS``` line per disentanglement iteration, one
+```<-- CONV``` and one ```<-- SPRD``` line per minimization step (```grep CONV
+symwan/prefix.log``` gives the history), and ```WF centre and spread``` and
+```Omega Total``` in the final state. The centres are printed at the start and at
+the end; ```num_print_cycles = n``` in the win file prints them every n steps as
+well. Warnings start with ```WARNING:```, including one when the minimization or the
+disentanglement stops at num_iter / dis_num_iter without converging.
+
 ### Running on several MPI ranks
 
 ```symwannier wannierize``` distributes the k-points of the full mesh over MPI

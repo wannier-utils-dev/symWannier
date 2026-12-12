@@ -39,7 +39,7 @@ class Mmn:
         ibz = file_mmn.endswith(".immn")
 
         fp, used_path = open_text_or_gz(file_mmn, desc="mmn file")
-        self.log.debug(f"Reading mmn from {used_path}")
+        self.log.info(f"Reading {used_path}")
         with fp:
             self._read_mmn(fp, ibz)
 
@@ -118,12 +118,12 @@ class Mmn:
             # no energy is safe when some k-point has no reproduced band at all
             e_max = min(covered) if len(covered) == len(affected) else None
         self.log.warning(
-            "  Warning: the symmetry expansion does not reproduce the highest bands at "
+            "the symmetry expansion does not reproduce the highest bands at "
             "%d of %d k-points (as few as %d of %d bands); a degenerate multiplet is cut "
             "by num_bands there", len(affected), self.nk, n_bands.min(), self.num_bands)
         if e_max is not None:
             self.log.warning(
-                "           every band below %.4f eV is reproduced at every k-point; keep "
+                "  every band below %.4f eV is reproduced at every k-point; keep "
                 "the outer window dis_win_max below that value", e_max)
         return n_bands, e_max
 
@@ -173,14 +173,9 @@ class Mmn:
         if not first_line:
             raise ValueError("Empty mmn file")
 
-        if ibz:
-            # immn requires symmetry information
-            if self.sym is None:
-                raise Exception("IBZ Mmn requires symmetry information.")
-            self.log.info("Reading IBZ mmn file")
-        else:
-            # Regular mmn can be used with or without symmetry
-            self.log.info("Reading mmn file")
+        # immn requires symmetry information; a regular mmn can be used with or without
+        if ibz and self.sym is None:
+            raise Exception("IBZ Mmn requires symmetry information.")
 
         header = fp.readline()
         if not header:

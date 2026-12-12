@@ -38,25 +38,21 @@ class TimeData:
         clock_name : str
             Name of the clock.
         """
-        total = self.clock_total[clock_name]
+        total = self.clock_total.get(clock_name, 0)
         count = self.clock_count[clock_name]
-        self.log.info(f"{clock_name:25s}: {total/60:12.2f}m  ({total/count:12.2f}s for each call)")
+        self.log.info(f"  {clock_name:25s}: {total:10.2f} s  ({count} call{'' if count == 1 else 's'}, {total/count:.2f} s each)")
 
     def show_time(self):
         """Display total elapsed time."""
         tot_time = time.time() - self.start_time
-        self.log.info(f"total time               : {tot_time/60:12.2f}m")
+        self.log.info(f"  {'total':25s}: {tot_time:10.2f} s")
 
     def get_time(self):
         return time.time() - self.start_time
 
     def show_all(self):
         """Display all timing statistics."""
-        tot_time = time.time() - self.start_time
-        self.log.info("")
-        self.log.info(f"total time               : {tot_time/60:12.2f}m")
+        self.show_time()
         for key in self.clock_count.keys():
-            key_tot = self.clock_total.get(key, 0)
-            key_count = self.clock_count.get(key, 1)
-            self.log.info(f"{key:25s}: {key_tot/60:12.2f}m  ({key_tot/key_count:12.2f}s for each call)")
+            self.show_clock(key)
 

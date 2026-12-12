@@ -46,7 +46,7 @@ class Sym:
             fp.readline()  # skip first line
             nsym, spinors = [int(x) for x in fp.readline().split()]  # second line
             self.spinors = (spinors == 1)
-            self.log.info(f"num of symmetry ops.: {nsym}")
+            self.log.info(f"  symmetry operations: {nsym}")
             #
             # read symmetry operation
             #
@@ -79,7 +79,7 @@ class Sym:
             klist = np.zeros([nks,3])
             for ik in range(nks):
                 klist[ik,:] = [ float(x) for x in fp.readline().split() ]
-            self.log.info(f"num of irr. k-points: {nks}")
+            self.log.info(f"  irreducible k-points: {nks}")
             #
             # read Representation matrix
             #
@@ -262,14 +262,14 @@ class Sym:
                 continue
             k = self.irr_kpoints[iks]
             self.log.warning(
-                "  Warning: representation matrices are not unitary at irreducible "
+                "representation matrices are not unitary at irreducible "
                 "k-point %d, k = (%8.5f,%8.5f,%8.5f)", iks+1, k[0], k[1], k[2])
             for n in bands:
                 self.log.warning(
-                    "           band %d keeps only %.4f of its norm under G_k; its "
+                    "  band %d keeps only %.4f of its norm under G_k; its "
                     "degenerate multiplet is cut by num_bands = %d", n+1, worst[n], self.nbnd)
             self.log.warning(
-                "           symmetrization of Amn/Umat is not exact for these bands")
+                "  symmetrization of Amn/Umat is not exact for these bands")
 
     def search_ik_full(self, k):
         """
