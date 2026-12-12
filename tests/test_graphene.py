@@ -8,8 +8,8 @@ def test_wannierize_graphene_runs(run_wannier):
     wann, workdir = run_wannier("graphene", lsym=True)
 
     # Output files should be written
-    assert (workdir / "graphene_py_hr.dat").exists()
-    assert (workdir / "graphene_py_tb.dat").exists()
+    assert (workdir / "symwan" / "graphene_hr.dat").exists()
+    assert (workdir / "symwan" / "graphene_tb.dat").exists()
 
     # Expected reference values
     expected_spreads = np.array([0.96090325, 0.96090325, 0.57808270, 0.57808270, 0.57808270])

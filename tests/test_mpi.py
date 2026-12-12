@@ -106,9 +106,9 @@ def test_mpi_matches_serial(tmp_path, copy_inputs, material, nproc, flags, kw):
     omega = float(re.search(r"! Final:\s+omega_tot =\s+(\S+)", out).group(1))
     assert omega == pytest.approx(np.sum(wann.spreads), abs=1e-8)
 
-    for suffix in ("_py_hr.dat", "_py_tb.dat"):
-        a = _numbers(ser / (material + suffix))
-        b = _numbers(par / (material + suffix))
+    for suffix in ("_hr.dat", "_tb.dat"):
+        a = _numbers(ser / wann.output_dir / (material + suffix))
+        b = _numbers(par / wann.output_dir / (material + suffix))
         assert a.shape == b.shape
         assert np.max(np.abs(a - b)) < 1e-9, suffix
 
@@ -156,8 +156,8 @@ def test_mpi_u_matrices(tmp_path, copy_inputs, nproc, flags, kw):
 
     v = {}
     for d in (ser, par):
-        _, u = _read_mat(d / f"{material}_py_u.mat")
-        _, u_dis = _read_mat(d / f"{material}_py_u_dis.mat")
+        _, u = _read_mat(d / wann.output_dir / f"{material}_u.mat")
+        _, u_dis = _read_mat(d / wann.output_dir / f"{material}_u_dis.mat")
         v[d] = u_dis @ u
     assert np.max(np.abs(v[ser] - v[par])) < 1e-8
     for ik in range(wann.nk):
