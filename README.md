@@ -100,6 +100,15 @@ functions are a saddle point of the spread - the atom-centred s, p, d orbitals o
 bcc Fe are one - it can leave them for symmetry-broken orbitals of lower spread.
 Use ```-S``` to keep them.
 
+The Hamiltonian is written to prefix_py_hr.dat and prefix_py_tb.dat. With
+```write_u_matrices = .true.``` in the win file, the U matrices are also written,
+in wannier90's format, to prefix_py_u.mat and, with disentanglement,
+prefix_py_u_dis.mat. As in wannier90, the rows of U_dis(k) are the bands inside the
+outer window at k, lowest first, followed by zeros, and U_dis(k) holds the
+eigenvectors of the Hamiltonian in the disentangled subspace (with ```-S```, as in
+wannier90's symmetry-adapted mode, the disentangled subspace without that rotation).
+U_dis(k) U(k) is the rotation the Hamiltonian is built from.
+
 ### Running on several MPI ranks
 
 ```symwannier wannierize``` distributes the k-points of the full mesh over MPI

@@ -34,8 +34,12 @@ def run_wannier(copy_inputs, tmp_path):
         lsite_sym: bool = False,
         num_iter=None,
         projectability_disentangle: bool = False,
+        win_extra: str = "",
     ):
         copy_inputs(material, tmp_path)
+        if win_extra:
+            with open(tmp_path / f"{material}.win", "a") as fp:
+                fp.write("\n" + win_extra + "\n")
         cwd = os.getcwd()
         try:
             os.chdir(tmp_path)

@@ -125,3 +125,33 @@ def test_an_error_on_one_rank_stops_every_rank(tmp_path, copy_inputs):
     r = subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
     assert r.returncode != 0
     assert "could not be broadcast" in r.stderr
+
+
+@pytest.mark.parametrize("nproc, flags, kw", [(2, ["-s"], dict(lsym=True)), (3, ["-S"], dict(lsite_sym=True))])
+def test_mpi_u_matrices(tmp_path, copy_inputs, nproc, flags, kw):
+    """u.mat and u_dis.mat are split per rank and gathered: the same as the serial ones.
+
+    The split into U_dis and U is fixed only up to phases (and rotations among
+    degenerate states), so what is compared is their product, the final U.
+    """
+    from test_u_matrices import _read_mat
+
+    material = "Ni_atom_proj"
+    ser, par = tmp_path / "serial", tmp_path / "mpi"
+    for d in (ser, par):
+        d.mkdir()
+        copy_inputs(material, d)
+        with open(d / f"{material}.win", "a") as fp:
+            fp.write("\nwrite_u_matrices = .true.\ndis_win_max = 86.0\n")
+
+    wann = _serial(material, ser, **kw)
+    _mpirun(nproc, ["wannierize"] + flags + [material], par)
+
+    v = {}
+    for d in (ser, par):
+        _, u = _read_mat(d / f"{material}_py_u.mat")
+        _, u_dis = _read_mat(d / f"{material}_py_u_dis.mat")
+        v[d] = u_dis @ u
+    assert np.max(np.abs(v[ser] - v[par])) < 1e-8
+    for ik in range(wann.nk):
+        assert np.allclose(v[ser][ik, :wann.ndimwin[ik]], wann.Umat[ik, wann.index_win[ik]], atol=1e-9)
