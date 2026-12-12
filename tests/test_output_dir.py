@@ -139,3 +139,78 @@ def test_centres_xyz_atoms_cart(tmp_path, copy_inputs):
         "C         -0.52917721      -1.05835442      -1.58753163",
         "Si       529.17720859       0.13229430       0.06614715",
     ]
+
+
+def test_log_gets_the_messages_whatever_logging_is_set_up(tmp_path, copy_inputs):
+    """With a root logger already set to WARNING, basicConfig does nothing; the log
+    still gets the INFO messages of the run, and the logging set up before main()
+    and sys.stdout are as they were afterwards."""
+    import logging
+    import sys
+
+    copy_inputs("diamond", tmp_path)
+    root = logging.getLogger()
+    handler = logging.NullHandler()
+    root.addHandler(handler)
+    root_level = root.level
+    root.setLevel(logging.WARNING)
+    stdout = sys.stdout
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        main(["-s", "diamond"])
+    finally:
+        os.chdir(here)
+        root.removeHandler(handler)
+        root.setLevel(root_level)
+
+    assert "Output written to symwan/" in (tmp_path / "symwan" / "diamond.log").read_text()
+    assert logging.getLogger("symwannier").level == logging.NOTSET
+    assert not logging.getLogger("symwannier").handlers
+    assert sys.stdout is stdout
+
+
+def _run_xyz(tmp_path, copy_inputs, atoms_block, extra=""):
+    copy_inputs("diamond", tmp_path)
+    win = tmp_path / "diamond.win"
+    text = win.read_text()
+    i, j = text.index("begin atoms_frac"), text.index("end atoms_frac") + len("end atoms_frac")
+    win.write_text(text[:i] + atoms_block + text[j:] + "\nwrite_xyz = .true.\n" + extra)
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        wann = Wannierize(prefix="diamond", lsym=True, log_level="ERROR")
+        wann.run()
+    finally:
+        os.chdir(here)
+    return wann, (tmp_path / "symwan" / "diamond_centres.xyz").read_text().splitlines()
+
+
+def test_centres_xyz_labels(tmp_path, copy_inputs):
+    """Grouped by the whole label, written with the element symbol (wannier90 3.1)."""
+    block = ("begin atoms_frac\nC_a 0 0 0\nsi 0.5 0 0\nc_b 0 0.5 0\nFe1 0 0 0.5\n"
+             "C_A 0.5 0.5 0\nend atoms_frac")
+    _, lines = _run_xyz(tmp_path, copy_inputs, block)
+    assert int(lines[0]) == 4 + 5
+    assert [l.split()[0] for l in lines[6:]] == ["C", "C", "Si", "C", "Fe"]
+    # C_a and C_A are one species, written together, before si
+    assert [float(l.split()[1]) for l in lines[6:8]] == pytest.approx(
+        [0.0, 0.5 * -1.613990], abs=1e-8)
+
+
+def test_centres_xyz_without_atoms(tmp_path, copy_inputs):
+    """wannier90 allows a win file without atoms; the file then has the centres only."""
+    _, lines = _run_xyz(tmp_path, copy_inputs, "")
+    assert int(lines[0]) == 4 and len(lines) == 2 + 4
+
+
+def test_centres_xyz_translate_home_cell(tmp_path, copy_inputs):
+    wann, lines = _run_xyz(tmp_path, copy_inputs, "begin atoms_frac\nC 0 0 0\nend atoms_frac",
+                           "translate_home_cell = .true.\n")
+    centres = np.array([[float(x) for x in l.split()[1:]] for l in lines[2:6]])
+    frac = np.linalg.solve(wann.nnkp.a.T, centres.T).T
+    assert np.all(frac > -1e-8) and np.all(frac < 1 + 1e-8)
+    # the same points up to lattice vectors
+    shift = np.linalg.solve(wann.nnkp.a.T, (centres - wann.r.real).T).T
+    assert np.allclose(shift, np.round(shift), atol=1e-6)
+    assert not np.allclose(centres, wann.r.real, atol=1e-6)   # something was moved

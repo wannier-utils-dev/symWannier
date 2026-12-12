@@ -1105,27 +1105,46 @@ class Wannierize:
     def write_xyz(self):
         """Write prefix_centres.xyz as wannier90's write_xyz = .true. does.
 
-        The Wannier centres, as they are (wannier90's default translate_home_cell =
-        .false.), labelled X, then the atoms of the win file grouped by species in
-        the order the species first appear, all in Cartesian Angstrom.
+        The Wannier centres, labelled X and moved into the home cell with
+        translate_home_cell = .true., then the atoms of the win file, all in
+        Cartesian Angstrom. As in wannier90 3.1 (param_get_atoms), the atoms are
+        grouped by their label, case ignored, in the order the labels first
+        appear, and written with the element symbol: the first two characters of
+        the label, the first capitalized and the second dropped unless it is a
+        letter (fe1 -> Fe, C_a -> C, si -> Si).
         """
         if not self.kd.is_root:
             return
         win = self.win
         cart = win.atoms_cart if win.atoms_cart is not None else win.atoms_frac @ self.nnkp.a
-        # wannier90 reads the symbols in any case and writes them as Fe, Si
-        symbols = [x[:1].upper() + x[1:2].lower() for x in win.atoms_symbol]
+        labels = [x.lower() for x in win.atoms_symbol]
+        centres = self.r.real.copy()
+        if win.translate_home_cell:
+            centres = np.array([self._translate_home(r) for r in centres])
         with self._open_output(self.file_centres_xyz) as fp:
-            fp.write("{:6d}\n".format(self.num_wann + len(symbols)))
+            fp.write("{:6d}\n".format(self.num_wann + len(labels)))
             # wannier90 writes " Wannier centres, written by Wannier90 on<date> at <time>"
             fp.write(" Wannier centres, written by symWannier {}\n".format(
                 datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S')))
-            for iw in range(self.num_wann):
-                fp.write("X      " + "   ".join("{:14.8f}".format(x) for x in self.r[iw].real) + "\n")
-            for sp in dict.fromkeys(symbols):
-                for sym, pos in zip(symbols, cart):
-                    if sym == sp:
-                        fp.write("{:2s}     ".format(sym) + "   ".join("{:14.8f}".format(x) for x in pos) + "\n")
+            for r in centres:
+                fp.write("X      " + "   ".join("{:14.8f}".format(x) for x in r) + "\n")
+            for sp in dict.fromkeys(labels):
+                symbol = sp[:1].upper() + (sp[1:2] if sp[1:2].isalpha() and sp[1:2].isascii() else "")
+                for label, pos in zip(labels, cart):
+                    if label == sp:
+                        fp.write("{:2s}     ".format(symbol) + "   ".join("{:14.8f}".format(x) for x in pos) + "\n")
+
+    def _translate_home(self, r):
+        """A Cartesian vector moved into the home cell, as wannier90's
+        utility_translate_home does: a negative fractional coordinate is raised
+        by ceiling(|f|), one above 1 lowered by int(f), and 0 and 1 are kept."""
+        f = np.linalg.solve(self.nnkp.a.T, r)
+        for i in range(3):
+            if f[i] < 0:
+                f[i] += np.ceil(abs(f[i]))
+            if f[i] > 1:
+                f[i] -= int(f[i])
+        return f @ self.nnkp.a
 
     def write_u_matrices(self):
         """Write prefix_u.mat and, with disentanglement, prefix_u_dis.mat.
@@ -1304,36 +1323,48 @@ def main(argv=None, for_cli=False):
     comm = world_comm()
     log_level = args.log_level
     is_root = comm is None or comm.Get_rank() == 0
+    stdout = sys.stdout
     if not is_root:
         sys.stdout = open(os.devnull, "w")
         log_level = "ERROR"
     logging.basicConfig(level=getattr(logging, log_level), format="%(message)s")
 
     # rank 0 keeps what it prints and logs in output_dir/prefix.log, as wannier90.x
-    # keeps prefix.wout (whose format this is not, hence the other name)
+    # keeps prefix.wout (whose format this is not, hence the other name). The
+    # level is set on symWannier's own loggers rather than on the root logger, so
+    # that the log gets the run's messages whatever logging is set up already,
+    # and is put back afterwards, as is sys.stdout
+    loggers = [logging.getLogger(name) for name in dict.fromkeys(["symwannier", __name__])
+               if name == "symwannier" or not name.startswith("symwannier.")]
+    levels = [logger.level for logger in loggers]
     log_fp = None
-    if is_root:
-        out_dir = args.output_dir if args.output_dir is not None else default_output_dir(args.prefix, args.site_symmetry)
-        os.makedirs(out_dir, exist_ok=True)
-        log_fp = open(os.path.join(out_dir, os.path.basename(args.prefix) + ".log"), "w")
-        try:
-            version = importlib.metadata.version("symwannier")
-        except importlib.metadata.PackageNotFoundError:
-            version = "unknown"
-        log_fp.write(" symWannier {}\n".format(version))
-        log_fp.write(" started on {}\n".format(datetime.datetime.now().strftime('%d%b%Y at %H:%M:%S')))
-        log_fp.write(" command: {}\n".format(shlex.join(progname.split() + list(argv))))
-        log_fp.write(" directory: {}\n".format(os.getcwd()))
-        if comm is not None:
-            log_fp.write(" MPI ranks: {}\n".format(comm.Get_size()))
-        log_fp.write("\n")
-        stdout = sys.stdout
-        sys.stdout = _Tee(stdout, log_fp)
-        handler = logging.StreamHandler(log_fp)
-        handler.setFormatter(logging.Formatter("%(message)s"))
-        logging.getLogger().addHandler(handler)
-
+    handler = None
     try:
+        for logger in loggers:
+            logger.setLevel(getattr(logging, log_level))
+        if is_root:
+            # inside the try: under MPI, a file that cannot be written must end
+            # every rank through comm.Abort rather than leave them waiting
+            out_dir = args.output_dir if args.output_dir is not None else default_output_dir(args.prefix, args.site_symmetry)
+            os.makedirs(out_dir, exist_ok=True)
+            log_fp = open(os.path.join(out_dir, os.path.basename(args.prefix) + ".log"), "w")
+            try:
+                version = importlib.metadata.version("symwannier")
+            except importlib.metadata.PackageNotFoundError:
+                version = "unknown"
+            log_fp.write(" symWannier {}\n".format(version))
+            log_fp.write(" started on {}\n".format(datetime.datetime.now().strftime('%d%b%Y at %H:%M:%S')))
+            log_fp.write(" command: {}\n".format(shlex.join(progname.split() + list(argv))))
+            log_fp.write(" directory: {}\n".format(os.getcwd()))
+            if comm is not None:
+                log_fp.write(" MPI ranks: {}\n".format(comm.Get_size()))
+            log_fp.write("\n")
+            sys.stdout = _Tee(stdout, log_fp)
+            handler = logging.StreamHandler(log_fp)
+            handler.setFormatter(logging.Formatter("%(message)s"))
+            for logger in loggers:
+                logger.addHandler(handler)
+
         wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, optimize_memory_usage=args.optimize_memory_usage, projectability_disentangle=args.projectability_disentangle, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir)
         wann.run()
         if log_fp is not None:
@@ -1350,9 +1381,15 @@ def main(argv=None, for_cli=False):
         sys.stderr.flush()
         comm.Abort(1)
     finally:
-        if log_fp is not None:
+        if sys.stdout is not stdout:
+            if not is_root:
+                sys.stdout.close()
             sys.stdout = stdout
-            logging.getLogger().removeHandler(handler)
+        for logger, level in zip(loggers, levels):
+            logger.setLevel(level)
+            if handler is not None:
+                logger.removeHandler(handler)
+        if log_fp is not None:
             log_fp.close()
 
 

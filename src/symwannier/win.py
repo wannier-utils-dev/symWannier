@@ -71,6 +71,8 @@ class Win:
         self.write_xyz = False if write_xyz is None else self._as_logical("write_xyz", write_xyz)
         if self.write_xyz:
             self.atoms_symbol, self.atoms_frac, self.atoms_cart = self._read_atoms()
+        translate = self._get_param_keyword("translate_home_cell", None, dtype=str)
+        self.translate_home_cell = False if translate is None else self._as_logical("translate_home_cell", translate)
 
         p = self._get_param_keyword("mp_grid", dtype = str)
         if p is not None:
@@ -97,13 +99,16 @@ class Win:
     def _read_atoms(self):
         """Atom symbols and positions from atoms_frac or atoms_cart.
 
-        Returns (symbols, frac, cart): one of frac and cart is None, and cart is in
-        Angstrom, converted from Bohr when the block's first line says bohr.
+        Returns (labels, frac, cart): one of frac and cart is None, and cart is in
+        Angstrom, converted from Bohr when the block's first line says bohr. With
+        neither block, as wannier90 allows, there are no atoms.
         """
         frac = self._get_block("atoms_frac")
         cart = self._get_block("atoms_cart")
-        if (frac is None) == (cart is None):
-            raise ValueError("write_xyz needs exactly one of atoms_frac and atoms_cart in the win file")
+        if frac is not None and cart is not None:
+            raise ValueError("the win file gives both atoms_frac and atoms_cart")
+        if frac is None and cart is None:
+            return [], None, np.zeros([0, 3])
         lines = frac if frac is not None else cart
         scale = 1.0
         if cart is not None and lines and len(lines[0].split()) == 1:
