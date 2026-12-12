@@ -1,6 +1,8 @@
 """Where the output goes: wannier90's file names, in a directory of their own."""
 import os
 
+import pytest
+
 from symwannier.wannierize import Wannierize, main
 
 
@@ -54,3 +56,10 @@ def test_output_dir_option(tmp_path, copy_inputs):
     assert (tmp_path / "diamond_hr.dat").exists()
     assert (tmp_path / "diamond_tb.dat").exists()
     assert not (tmp_path / "symwan").exists()
+
+
+def test_options_are_keyword_only():
+    """Only prefix is positional: Wannierize("diamond", True) is refused at once,
+    instead of being read against an order of arguments that may change."""
+    with pytest.raises(TypeError):
+        Wannierize("diamond", True)
