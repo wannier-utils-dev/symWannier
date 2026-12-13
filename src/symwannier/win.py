@@ -45,7 +45,9 @@ class Win:
         # default); symWannier prints them at the start and the end only, unless
         # the win file sets it
         self.num_print_cycles = self._get_param_keyword("num_print_cycles", 0, dtype=int)
-        self.dis_win_min = self._get_param_keyword("dis_win_min", -100000, dtype=float)
+        dis_win_min = self._get_param_keyword("dis_win_min", None, dtype=float)
+        win_min_given = dis_win_min is not None
+        self.dis_win_min = -100000 if dis_win_min is None else dis_win_min
         # as in wannier90: the frozen window is there only with dis_froz_max, and
         # its bottom is dis_win_min unless dis_froz_min says otherwise
         dis_froz_min = self._get_param_keyword("dis_froz_min", None, dtype=float)
@@ -64,11 +66,14 @@ class Win:
         # wannier90; +100000 stands for that, and must not be quoted as a value
         self.has_dis_win_max = dis_win_max is not None
         self.dis_win_max = +100000 if dis_win_max is None else dis_win_max
-        # wannier90 stops on windows upside down
-        if self.dis_win_max < self.dis_win_min:
+        # wannier90 stops on windows upside down. A bound not given stands for the
+        # lowest or highest eigenvalue there, which the placeholders are not, so
+        # only bounds given are compared
+        if self.has_dis_win_max and win_min_given and self.dis_win_max < self.dis_win_min:
             raise ValueError("{}: dis_win_max = {:g} is below dis_win_min = {:g}".format(
                 file_win, self.dis_win_max, self.dis_win_min))
-        if self.has_dis_froz_window and self.dis_froz_max < self.dis_froz_min:
+        if (self.has_dis_froz_window and (froz_min_given or win_min_given)
+                and self.dis_froz_max < self.dis_froz_min):
             raise ValueError("{}: dis_froz_max = {:g} is below dis_froz_min = {:g}{}".format(
                 file_win, self.dis_froz_max, self.dis_froz_min,
                 "" if froz_min_given else " (dis_win_min, its default)"))

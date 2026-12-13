@@ -159,11 +159,12 @@ def test_second_run_reports_itself_only(run_wannier, monkeypatch):
     assert iterations == list(range(len(iterations)))
 
 
-def _fe_energy_window(tmp_path, copy_inputs, run=True, **keywords):
+def _fe_energy_window(tmp_path, copy_inputs, run=True, proj=None, **keywords):
     """Fe_atom_proj with energy windows (-s), the frozen-window keywords set as given.
 
     Fe_atom_proj.win has dis_win_min = -20, dis_froz_min = -20, dis_froz_max = 25.4091;
-    a keyword given as None is removed.
+    a keyword given as None is removed. proj = (dis_proj_min, dis_proj_max) runs -P
+    with these thresholds instead.
     """
     tmp_path.mkdir()
     copy_inputs("Fe_atom_proj", tmp_path)
@@ -177,9 +178,13 @@ def _fe_energy_window(tmp_path, copy_inputs, run=True, **keywords):
     cwd = os.getcwd()
     try:
         os.chdir(tmp_path)
-        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, log_level="WARNING")
+        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, log_level="WARNING",
+                          projectability_disentangle=proj is not None)
         if run:
-            wann.dis_window()
+            if proj is not None:
+                wann.dis_window_projectability(dis_proj_min=proj[0], dis_proj_max=proj[1])
+            else:
+                wann.dis_window()
             wann.dis_project()
             wann.dis_extract()
     finally:
@@ -252,7 +257,7 @@ def test_windows_upside_down_are_an_error(tmp_path, copy_inputs, keywords, messa
 
 
 def test_window_bounds_belong_to_the_windows(tmp_path, copy_inputs):
-    """A band exactly at dis_froz_max or dis_win_max is inside, as in wannier90."""
+    """A band exactly at a bound of either window is inside, as in wannier90."""
     wann = _fe_energy_window(tmp_path / "a", copy_inputs, run=False)
     eig = wann.eig.eig
     # bounds at eigenvalues of the first k-point, at the top of a multiplet
@@ -266,6 +271,14 @@ def test_window_bounds_belong_to_the_windows(tmp_path, copy_inputs):
     assert wann.index_win[0, nw] and not wann.index_win[0, nw+1]
     assert np.array_equal(wann.index_win, (eig >= wann.win.dis_win_min) & (eig <= e_win))
 
+    # the lower bounds, at the bottom of a multiplet
+    nb = [n + 1 for n in top if n + 1 >= 12][0]
+    wann.win.dis_win_min = wann.win.dis_froz_min = eig[0, nb]
+    wann.win.dis_froz_max = e_win
+    wann.dis_window()
+    assert wann.index_win[0, nb] and not wann.index_win[0, nb-1]
+    assert wann.index_froz[0, nb] and not wann.index_froz[0, nb-1]
+
 
 @pytest.mark.parametrize("keywords, message", [
     (dict(dis_win_max=0), r"the outer window holds \d+ states at k-point \d+, fewer than num_wann = 18"),
@@ -275,3 +288,23 @@ def test_window_band_counts_are_checked(tmp_path, copy_inputs, keywords, message
     """wannier90's dis_windows checks, instead of a shape mismatch in the projection."""
     with pytest.raises(ValueError, match=message):
         _fe_energy_window(tmp_path / "a", copy_inputs, **keywords)
+
+
+@pytest.mark.parametrize("proj, message", [
+    ((1.0, 1.0), r"the outer window holds \d+ states at k-point \d+, fewer than num_wann = 18; lower dis_proj_min"),
+    ((0.0, 0.0), r"the frozen window holds \d+ states at k-point \d+, more than num_wann = 18; raise dis_proj_max"),
+])
+def test_window_band_counts_are_checked_with_projectability(tmp_path, copy_inputs, proj, message):
+    """The same checks for -P, whose windows the projectability thresholds decide."""
+    with pytest.raises(ValueError, match=message):
+        _fe_energy_window(tmp_path / "a", copy_inputs, proj=proj, dis_froz_min=None, dis_froz_max=None)
+
+
+def test_bounds_not_given_are_not_compared(tmp_path, copy_inputs):
+    """A bound not given stands for the lowest or highest eigenvalue; its placeholder
+    is not compared with the other bound."""
+    wann = _fe_energy_window(tmp_path / "a", copy_inputs, run=False, dis_win_max=None, dis_win_min=200000)
+    assert not wann.win.has_dis_win_max
+    wann = _fe_energy_window(tmp_path / "b", copy_inputs, run=False,
+                             dis_win_min=None, dis_froz_min=None, dis_froz_max=-200000)
+    assert wann.win.dis_froz_max == -200000
