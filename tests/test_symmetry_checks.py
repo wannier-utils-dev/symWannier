@@ -97,3 +97,23 @@ def test_amn_is_checked_not_symmetrized_on_read(test_data_dir, caplog):
     # band 16 is left out of the G_k check (test_cut_multiplet.py), and the rest of
     # Amn is G_k symmetric
     assert "Amn is not symmetric under G_k" not in caplog.text
+
+
+def test_search_ik_full_raises_off_the_mesh(test_data_dir):
+    """A k-point that is not on the full mesh is an error, not index -1 (the last k-point)."""
+    sym = read_sym(test_data_dir, "graphene")
+    assert sym.search_ik_full(sym.full_kpoints[3] + [1, 0, -1]) == 3
+    with pytest.raises(ValueError, match="not in the full k-mesh"):
+        sym.search_ik_full(np.array([0.01, 0.0, 0.0]))
+
+
+def test_unreadable_nnkp_raises(tmp_path, test_data_dir):
+    """A .nnkp that cannot be parsed stops with an error naming the file, instead of a
+    printed message and a half-filled Nnkp."""
+    lines = (test_data_dir / "graphene.nnkp").read_text().splitlines(keepends=True)
+    i = next(i for i, line in enumerate(lines) if "begin kpoints" in line)
+    lines[i + 1] = "many\n"
+    bad = tmp_path / "graphene.nnkp"
+    bad.write_text("".join(lines))
+    with pytest.raises(ValueError, match="failed to read .*graphene.nnkp"):
+        Nnkp(file_nnkp=str(bad))

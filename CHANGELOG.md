@@ -123,6 +123,12 @@ updating scripts or comparing with results of 1.1.0.
   in wannier90. An outer window with fewer states than `num_wann`, or a frozen
   window with more, is reported at the k-point where it happens instead of
   stopping on a shape or LAPACK error (#36).
+- A `.nnkp` file that cannot be parsed stops with an error naming the file,
+  instead of a printed message and a run that fails later elsewhere. A k-point
+  missing from the full mesh is an error instead of index -1. The debugging
+  prints of the symmetry code are gone, or are log messages. `requests`, which
+  was not used, is no longer a dependency, and `requires-python = ">=3.10"`
+  states the versions CI tests (#41).
 
 ### Performance
 
