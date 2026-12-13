@@ -41,6 +41,10 @@ class Win:
         else:
             self.dis_num_iter = 0
         self.num_iter = self._get_param_keyword("num_iter", 200, dtype=int)
+        # wannier90 prints the centres every num_print_cycles iterations (1 by
+        # default); symWannier prints them at the start and the end only, unless
+        # the win file sets it
+        self.num_print_cycles = self._get_param_keyword("num_print_cycles", 0, dtype=int)
         self.dis_froz_min = self._get_param_keyword("dis_froz_min", -100000, dtype=float)
         dis_froz_max = self._get_param_keyword("dis_froz_max", None, dtype=float)
         self.has_dis_froz_window = dis_froz_max is not None

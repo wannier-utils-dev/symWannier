@@ -55,13 +55,12 @@ class Amn():
         self._reported_lattice_shifts = False
 
         fp, used_path = open_text_or_gz(file_amn, desc="amn file")
-        self.log.debug(f"Reading amn from {used_path}")
+        self.log.info(f"Reading {used_path}")
         with fp:
             self._read_amn(fp)
 
     def _read_amn(self, fp):
         """Read amn contents from an open file-like object."""
-        self.log.info("Reading amn file")
         lines = fp.readlines()
         num_bands, nk, num_wann = [ int(x) for x in lines[1].split() ]
         flat = np.fromstring("".join(lines[2:]), sep=" ")
@@ -107,7 +106,7 @@ class Amn():
         diff = np.linalg.norm(amn_sym - amn) / norm if norm > 0 else 0.0
         if diff > thr:
             self.log.warning(
-                "  Warning: Amn is not symmetric under G_k (relative deviation %.5e)", diff)
+                "Amn is not symmetric under G_k (relative deviation %.5e)", diff)
         else:
             self.log.info("Amn G_k symmetry: relative deviation = %.5e", diff)
         return diff
@@ -355,8 +354,9 @@ class Amn():
         centers = np.unique(np.round(pos, 6), axis=0)
         self.log.info(
             "projection centers: %d of %d symmetry operations move a projection by a "
-            "lattice vector (%d distinct center%s); the expansion carries a phase for "
-            "those. Putting the origin on the site the projections sit at removes it "
-            "where the space group allows",
+            "lattice vector (%d distinct center%s)",
             nsym_moved, Rshift.shape[0], len(centers), "" if len(centers) == 1 else "s")
+        self.log.info(
+            "  the expansion carries a phase for those; putting the origin on the site "
+            "the projections sit at removes it where the space group allows")
 

@@ -1,0 +1,155 @@
+"""What a run of wannierize reports: the sections of prefix.log and prefix.json."""
+import json
+import os
+import re
+
+import pytest
+
+from symwannier.wannierize import Wannierize, _window, main
+
+
+def _run_main(tmp_path, copy_inputs, args, material="diamond", win_extra="", **keywords):
+    """Run main() on a copy of the inputs, with the win keywords given set to new values."""
+    copy_inputs(material, tmp_path)
+    win = tmp_path / f"{material}.win"
+    for key, value in keywords.items():
+        text, n = re.subn(rf"(?mi)^\s*{key}\b.*$", f"{key} = {value}", win.read_text())
+        assert n == 1, key
+        win.write_text(text)
+    if win_extra:
+        with open(win, "a") as fp:
+            fp.write("\n" + win_extra + "\n")
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        main(args + [material])
+    finally:
+        os.chdir(here)
+    out_dir = tmp_path / ("symwan_sa" if "-S" in args else "symwan")
+    return (out_dir / f"{material}.log").read_text(), json.loads((out_dir / f"{material}.json").read_text())
+
+
+def _table(log, header):
+    """The rows of the table under the line that starts with header, up to a line that is not a row."""
+    lines = log.splitlines()
+    start = next(n for n, line in enumerate(lines) if line.strip().startswith(header))
+    rows = []
+    for line in lines[start + 1:]:
+        if not re.match(r"^ +\d+ ", line):
+            break
+        rows.append(line.split())
+    return rows
+
+
+def test_log_sections_and_tables(tmp_path, copy_inputs):
+    log, data = _run_main(tmp_path, copy_inputs, ["-S"])
+
+    titles = re.findall(r"^== (.+) ==$", log, flags=re.M)
+    assert titles == ["Input", "Parameters", "Spread minimization", "Wannier functions", "Output", "Timing [s]"]
+    assert re.search(r"^  num_wann +4$", log, flags=re.M)
+    assert re.search(r"^  k-mesh +4 x 4 x 4 \(64 k-points, 8 irreducible\)$", log, flags=re.M)
+    assert re.search(r"^  mode +symmetry-adapted \(-S\)$", log, flags=re.M)
+
+    # one row per iteration from 0; the first has no change and no gradient
+    rows = _table(log, "iter      Omega [Ang^2]")
+    assert [int(r[0]) for r in rows] == list(range(len(rows)))
+    assert rows[0][2:4] == ["-", "-"]
+    assert "converged after {} iterations".format(len(rows) - 1) in log
+
+    # the centres at the start and the end; the last Omega is the Final one
+    assert log.count("    WF     x [Ang]") == 2
+    final = float(re.search(r"! Final:\s+omega_tot =\s+(\S+)", log).group(1))
+    omega = float(re.search(r"^  Omega +(\S+) Ang\^2$", log, flags=re.M).group(1))
+    assert omega == pytest.approx(final, abs=1e-7)
+    assert "! Initial:" in log
+    assert "WARNING" not in log
+    assert "-0.000000" not in log
+
+    assert re.search(r"^  total +\d+\.\d\d$", log, flags=re.M)
+    assert "\n  diamond_hr.dat\n  diamond_tb.dat\n  diamond.json\n" in log
+    # nothing about -P when -P is not used
+    assert "projectability" not in log
+
+    # prefix.json holds the same
+    assert data["parameters"]["mode"] == "symmetry-adapted (-S)"
+    assert data["parameters"]["num_irreducible_kpoints"] == 8
+    assert data["minimization"]["status"] == "converged"
+    assert [h["iteration"] for h in data["minimization"]["history"]] == list(range(len(rows)))
+    assert data["spread"]["omega"] == pytest.approx(final, abs=1e-7)
+    parts = data["spread"]
+    assert parts["omega_i"] + parts["omega_d"] + parts["omega_od"] == pytest.approx(parts["omega"])
+    assert sum(data["wannier_functions"]["spreads"]) == pytest.approx(parts["omega"], abs=1e-10)
+    assert len(data["wannier_functions"]["centres"]) == 4
+    assert data["disentanglement"] is None
+    assert data["files"] == ["diamond_hr.dat", "diamond_tb.dat", "diamond.json"]
+
+
+def test_num_print_cycles_prints_the_centres(tmp_path, copy_inputs):
+    log, _ = _run_main(tmp_path, copy_inputs, ["-s"], win_extra="num_print_cycles = 1")
+    cycles = [int(c) for c in re.findall(r"^  centres and spreads at iteration (\d+)$", log, flags=re.M)]
+    assert cycles and cycles == list(range(1, len(cycles) + 1))
+    assert log.count("    WF     x [Ang]") == len(cycles) + 2
+
+
+def test_warning_when_the_spread_does_not_converge(tmp_path, copy_inputs):
+    log, data = _run_main(tmp_path, copy_inputs, ["-s"], num_iter=1)
+    assert re.search(r"^WARNING: the spread did not converge in num_iter = 1 iterations", log, flags=re.M)
+    assert data["minimization"]["status"] == "not converged"
+
+
+def test_disentanglement_table(tmp_path, copy_inputs):
+    log, data = _run_main(tmp_path, copy_inputs, ["-s", "-P"], material="Fe_atom_proj")
+    assert "== Disentanglement ==" in log
+    rows = _table(log, "iter    Omega_I [Ang^2]")
+    assert rows and [int(r[0]) for r in rows] == list(range(1, len(rows) + 1))
+    assert re.search(r"^  converged after {} iterations: Omega_I = \d+\.\d{{10}} Ang\^2$".format(len(rows)), log, flags=re.M)
+    assert re.search(r"^  disentanglement +projectability \(-P\)$", log, flags=re.M)
+    assert "projectability stats" in log
+    # the warnings of the inputs carry their level
+    assert re.search(r"^WARNING: dis_win_max = 100 of Fe_atom_proj.win is above", log, flags=re.M)
+
+    # this input disentangles only (num_iter = 0): not run, which is not a failure
+    assert data["parameters"]["num_iter"] == 0
+    assert data["minimization"]["status"] == "not run"
+    assert [h["iteration"] for h in data["minimization"]["history"]] == [0]
+    assert "did not converge" not in log
+
+    dis = data["disentanglement"]
+    assert dis["converged"] is True
+    assert len(dis["history"]) == len(rows)
+    assert dis["history"][-1]["omega_i"] == pytest.approx(data["spread"]["omega_i"], abs=1e-8)
+    params = data["parameters"]
+    assert params["dis_win"] == [-20.0, 100.0]
+    assert params["dis_froz"] == [-20.0, 25.4091]
+    # the settings that change the result are recorded, the thresholds as used
+    assert (params["dis_proj_min"], params["dis_proj_max"]) == (0.01, 0.90)
+    assert params["dis_mix_ratio"] == 0.5
+    assert params["snap_kp"] is True and params["guiding_centres"] is True
+
+
+def test_no_disentanglement_iterations_and_a_large_window(tmp_path, copy_inputs):
+    """dis_num_iter = 0 is reported as not run; an explicit bound of 100001 eV is kept."""
+    log, data = _run_main(tmp_path, copy_inputs, ["-s", "-P"], material="Fe_atom_proj",
+                          dis_num_iter=0, dis_win_max=100001)
+    assert data["disentanglement"] == {"converged": None, "history": []}
+    assert data["parameters"]["dis_win"] == [-20.0, 100001.0]
+    assert re.search(r"^  outer window +-20.0000 to 100001.0000 eV$", log, flags=re.M)
+    assert "did not converge" not in log
+
+
+def test_window_bounds():
+    """Only Win's default on its own side means no bound."""
+    assert _window(-100000, 100000) == "-inf to +inf eV"
+    assert _window(100000, 100001) == "100000.0000 to 100001.0000 eV"
+    assert _window(-20, -100000) == "-20.0000 to -100000.0000 eV"
+
+
+def test_second_run_reports_itself_only(run_wannier, monkeypatch):
+    wann, workdir = run_wannier("diamond", lsym=True)
+    monkeypatch.chdir(workdir)   # the output directory is relative to it
+    wann.run()
+    wann.write_json()
+    data = json.loads((workdir / "symwan" / "diamond.json").read_text())
+    assert data["files"] == ["diamond_hr.dat", "diamond_tb.dat", "diamond.json"]
+    iterations = [h["iteration"] for h in data["minimization"]["history"]]
+    assert iterations == list(range(len(iterations)))

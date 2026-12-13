@@ -212,7 +212,7 @@ class Dmn():
                                 np.conj(self.d_matrix_wann[i,iks]), optimize=True)
                 diff = max(diff, np.max(np.abs(a2 - rhs)))
         if diff > thr:
-            self.log.warning("  Warning: dmn is not consistent with Amn (max deviation %.5e)", diff)
+            self.log.warning("dmn is not consistent with Amn (max deviation %.5e)", diff)
         else:
             self.log.info("dmn vs Amn: max deviation = %.5e", diff)
         return diff
