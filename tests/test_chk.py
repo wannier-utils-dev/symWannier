@@ -1,0 +1,135 @@
+"""prefix.chk, wannier90's checkpoint file, as param_write_chkpt (wannier90 3.x) writes it.
+
+Read back here record by record. Outside the test suite it was checked with the
+programs themselves: wannier90.x restart = plot reads it and writes an hr.dat
+whose H(k) on the mesh is the one of symWannier's hr.dat (diamond, Fe_atom_proj,
+Sn, GaAs, graphene; -s, -S, -P), and postw90.x geninterp reads it as well.
+"""
+import os
+
+import numpy as np
+import pytest
+
+import symwannier.wannierize as wannierize_module
+from symwannier.wannierize import Wannierize
+
+
+def read_chk(path):
+    """The records of a Fortran unformatted sequential file (4-byte markers)."""
+    raw = open(path, "rb").read()
+    out, p = [], 0
+    while p < len(raw):
+        n = int(np.frombuffer(raw[p:p+4], np.int32)[0])
+        assert int(np.frombuffer(raw[p+4+n:p+8+n], np.int32)[0]) == n
+        out.append(raw[p+4:p+4+n])
+        p += n + 8
+    return out
+
+
+def parse(records):
+    """The fields of param_write_chkpt, arrays in numpy's index order."""
+    r = iter(records)
+    i4 = lambda: np.frombuffer(next(r), np.int32)
+    f8 = lambda: np.frombuffer(next(r), float)
+    c16 = lambda: np.frombuffer(next(r), complex)
+    chk = {"header": next(r).decode()}
+    chk["num_bands"] = int(i4()[0])
+    chk["num_exclude"] = int(i4()[0])
+    chk["exclude_bands"] = i4().tolist()
+    chk["real_lattice"] = f8().reshape(3, 3, order="F")
+    chk["recip_lattice"] = f8().reshape(3, 3, order="F")
+    nk = chk["num_kpts"] = int(i4()[0])
+    chk["mp_grid"] = i4().tolist()
+    chk["kpt_latt"] = f8().reshape(nk, 3)
+    nnt = chk["nntot"] = int(i4()[0])
+    nw = chk["num_wann"] = int(i4()[0])
+    chk["checkpoint"] = next(r).decode().strip()
+    chk["have_disentangled"] = bool(i4()[0])
+    nb = chk["num_bands"]
+    if chk["have_disentangled"]:
+        chk["omega_invariant"] = float(f8()[0])
+        chk["lwindow"] = i4().reshape(nk, nb).astype(bool)
+        chk["ndimwin"] = i4()
+        chk["u_matrix_opt"] = c16().reshape(nk, nw, nb).transpose(0, 2, 1)
+    chk["u_matrix"] = c16().reshape(nk, nw, nw).transpose(0, 2, 1)
+    chk["m_matrix"] = c16().reshape(nk, nnt, nw, nw).transpose(0, 1, 3, 2)
+    chk["centres"] = f8().reshape(nw, 3)
+    chk["spreads"] = f8()
+    assert next(r, None) is None
+    return chk
+
+
+def run(material, tmp_path, copy_inputs, **kw):
+    copy_inputs(material, tmp_path)
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        wann = Wannierize(prefix=material, log_level="WARNING", **kw)
+        wann.run()
+    finally:
+        os.chdir(cwd)
+    return wann, parse(read_chk(os.path.join(tmp_path, wann.output_dir, material + ".chk")))
+
+
+def check_common(wann, chk):
+    assert len(chk["header"]) == 33 and chk["header"].startswith("written on ")
+    assert chk["checkpoint"] == "postwann"
+    assert chk["num_bands"] == wann.num_bands and chk["num_wann"] == wann.num_wann
+    assert chk["exclude_bands"] == wann.nnkp.exclude_bands
+    assert chk["num_exclude"] == len(wann.nnkp.exclude_bands)
+    assert np.array_equal(chk["real_lattice"], wann.nnkp.a)       # row i: vector i
+    assert np.array_equal(chk["recip_lattice"], wann.nnkp.b)
+    assert chk["num_kpts"] == wann.nk and chk["mp_grid"] == list(wann.win.mp_grid)
+    assert np.array_equal(chk["kpt_latt"], wann.kpts)
+    assert chk["nntot"] == wann.nnkp.nb
+    assert np.allclose(chk["m_matrix"], wann.mmn, atol=1e-14)
+    assert np.allclose(chk["centres"], wann.r.real, atol=1e-14)
+    assert np.allclose(chk["spreads"], wann.spreads.real, atol=1e-14)
+
+
+def test_chk_without_disentanglement(tmp_path, copy_inputs):
+    wann, chk = run("diamond", tmp_path, copy_inputs, lsym=True)
+    check_common(wann, chk)
+    assert not chk["have_disentangled"] and "u_matrix_opt" not in chk
+    assert np.allclose(chk["u_matrix"], wann.Umat, atol=1e-14)
+
+
+@pytest.mark.parametrize("kw", [dict(lsym=True), dict(lsite_sym=True)])
+def test_chk_with_disentanglement(tmp_path, copy_inputs, kw):
+    """Sn: 10 bands excluded by pw2wannier90, and disentanglement."""
+    wann, chk = run("Sn", tmp_path, copy_inputs, **kw)
+    check_common(wann, chk)
+    assert chk["exclude_bands"] == list(range(1, 11))
+    assert chk["have_disentangled"]
+    assert chk["omega_invariant"] == pytest.approx(wann.omega_parts[0], abs=1e-12)
+    assert np.array_equal(chk["lwindow"], wann.index_win)
+    assert np.array_equal(chk["ndimwin"], wann.ndimwin)
+
+    # u_matrix_opt holds the bands of the window in its first ndimwin rows; with
+    # them put back on their bands, u_matrix_opt u_matrix is the U of hr.dat
+    eig = wann.eig.eig
+    for ik in range(wann.nk):
+        n = wann.ndimwin[ik]
+        u_opt = chk["u_matrix_opt"][ik]
+        assert np.all(u_opt[n:] == 0)
+        v = u_opt[:n] @ chk["u_matrix"][ik]
+        assert np.allclose(v, wann.Umat[ik, wann.index_win[ik]], atol=1e-10)
+        # u_matrix_opt diagonalizes H in the disentangled space also with -S, as
+        # wannier90.x assumes unless it runs with site_symmetry
+        h = u_opt[:n].conj().T @ (eig[ik, wann.index_win[ik], None] * u_opt[:n])
+        assert np.allclose(h, np.diag(np.diag(h).real), atol=1e-10)
+
+
+def test_chk_too_large_is_left_out(tmp_path, copy_inputs, monkeypatch, caplog):
+    monkeypatch.setattr(wannierize_module, "_MAX_RECORD", 1000)
+    copy_inputs("diamond", tmp_path)
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        wann = Wannierize(prefix="diamond", lsym=True, log_level="WARNING")
+        with caplog.at_level("WARNING"):
+            wann.run()
+    finally:
+        os.chdir(cwd)
+    assert "diamond.chk is not written" in caplog.text
+    assert not (tmp_path / wann.output_dir / "diamond.chk").exists()

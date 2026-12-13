@@ -121,6 +121,15 @@ wannier90's symmetry-adapted mode, the disentangled subspace without that rotati
 U_dis(k) U(k), with its rows put back on the bands of the outer window at k, is the
 rotation the Hamiltonian is built from.
 
+symwan/prefix.chk is wannier90's checkpoint file (the format of wannier90 3.x, as
+gfortran writes it), so that postw90.x, ```wannier90.x``` with ```restart = plot```,
+WannierBerri and other programs that read it can go on from the result. It holds
+U_dis(k) in the gauge of the eigenvectors also with ```-S```, which wannier90.x
+assumes unless it runs with ```site_symmetry = .true.```. Copy it next to the
+prefix.win and prefix.eig (from ```symwannier expand```) that the program reads;
+keywords it does not know, such as ```dis_proj_min```, have to be taken out of the
+win file for wannier90.x 3.x.
+
 ```write_xyz = .true.``` writes symwan/prefix_centres.xyz, the Wannier centres
 (moved into the home cell with ```translate_home_cell = .true.```) and the atoms of
 the win file in wannier90's format. ```symwannier wannierize``` also
