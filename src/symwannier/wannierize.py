@@ -998,11 +998,13 @@ class Wannierize:
         """Define energy windows for disentanglement."""
         # array with self.nband size. Without dis_froz_max there is no frozen
         # window, as in wannier90 (its +100000 placeholder would freeze every band)
+        self.index_win = (self.eig.eig > self.win.dis_win_min) & (self.eig.eig < self.win.dis_win_max)
         if self.win.has_dis_froz_window:
-            self.index_froz = (self.eig.eig > self.win.dis_froz_min) & (self.eig.eig < self.win.dis_froz_max)
+            # frozen bands are taken from the outer window only, as in wannier90
+            self.index_froz = (self.index_win & (self.eig.eig > self.win.dis_froz_min)
+                               & (self.eig.eig < self.win.dis_froz_max))
         else:
             self.index_froz = np.zeros(self.eig.eig.shape, dtype=bool)
-        self.index_win = (self.eig.eig > self.win.dis_win_min) & (self.eig.eig < self.win.dis_win_max)
         self.index_nfroz = self.index_win & (~self.index_froz)
         self.len_nfroz = np.sum(self.index_nfroz, axis=1)
         self.ndimwin = np.sum(self.index_win, axis=1)

@@ -45,11 +45,19 @@ class Win:
         # default); symWannier prints them at the start and the end only, unless
         # the win file sets it
         self.num_print_cycles = self._get_param_keyword("num_print_cycles", 0, dtype=int)
-        self.dis_froz_min = self._get_param_keyword("dis_froz_min", -100000, dtype=float)
-        dis_froz_max = self._get_param_keyword("dis_froz_max", None, dtype=float)
-        self.has_dis_froz_window = dis_froz_max is not None
-        self.dis_froz_max = +100000 if dis_froz_max is None else dis_froz_max
         self.dis_win_min = self._get_param_keyword("dis_win_min", -100000, dtype=float)
+        # as in wannier90: the frozen window is there only with dis_froz_max, and
+        # its bottom is dis_win_min unless dis_froz_min says otherwise
+        dis_froz_min = self._get_param_keyword("dis_froz_min", None, dtype=float)
+        dis_froz_max = self._get_param_keyword("dis_froz_max", None, dtype=float)
+        if dis_froz_min is not None and dis_froz_max is None:
+            raise ValueError("{}: dis_froz_min is given but not dis_froz_max; "
+                             "wannier90 rejects this too".format(file_win))
+        self.has_dis_froz_window = dis_froz_max is not None
+        if dis_froz_min is None:
+            dis_froz_min = self.dis_win_min if self.has_dis_froz_window else -100000
+        self.dis_froz_min = dis_froz_min
+        self.dis_froz_max = +100000 if dis_froz_max is None else dis_froz_max
         dis_win_max = self._get_param_keyword("dis_win_max", None, dtype=float)
         # without dis_win_max the outer window reaches the highest eigenvalue, as in
         # wannier90; +100000 stands for that, and must not be quoted as a value
