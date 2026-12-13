@@ -41,12 +41,10 @@ class Sym:
         file_sym : str
             Path to symmetry file.
         """
-        self.log.info(f"Reading {file_sym}")
         with open(file_sym) as fp:
             fp.readline()  # skip first line
             nsym, spinors = [int(x) for x in fp.readline().split()]  # second line
             self.spinors = (spinors == 1)
-            self.log.info(f"  symmetry operations: {nsym}")
             #
             # read symmetry operation
             #
@@ -79,7 +77,7 @@ class Sym:
             klist = np.zeros([nks,3])
             for ik in range(nks):
                 klist[ik,:] = [ float(x) for x in fp.readline().split() ]
-            self.log.info(f"  irreducible k-points: {nks}")
+            self.log.info(f"Reading {file_sym}: {nsym} symmetry operations, {nks} irreducible k-points")
             #
             # read Representation matrix
             #

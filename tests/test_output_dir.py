@@ -71,10 +71,10 @@ def test_log_keeps_what_the_run_printed(tmp_path, copy_inputs):
         os.chdir(here)
 
     log = (tmp_path / "symwan" / "diamond.log").read_text()
-    assert log.startswith(" symWannier ")
-    assert " command: python wannierize.py -s diamond\n" in log
+    assert log.startswith("symWannier ")
+    assert "\ncommand    python wannierize.py -s diamond\n" in log
     assert "! Final:" in log
-    assert log.rstrip().splitlines()[-1].startswith(" finished on ")
+    assert log.rstrip().splitlines()[-1].startswith("finished   ")
 
 
 def test_log_keeps_the_error(tmp_path, copy_inputs):
@@ -90,7 +90,7 @@ def test_log_keeps_the_error(tmp_path, copy_inputs):
 
     log = (tmp_path / "symwan" / "diamond.log").read_text()
     assert "Traceback" in log and "FileNotFoundError" in log
-    assert " finished on " not in log
+    assert "\nfinished " not in log
 
 
 def test_no_log_through_the_api(run_wannier):

@@ -68,13 +68,15 @@ updating scripts or comparing with results of 1.1.0.
   `translate_home_cell = .true.` (#30).
 - Each run of `symwannier wannierize` is logged to `prefix.log` in the output
   directory, with the version, the command and everything printed (#30).
-- What `symwannier wannierize` prints is arranged in sections, starting with a
-  table of the run's parameters, and its tables use wannier90's lines
-  (`<-- DIS`, `<-- CONV`, `<-- SPRD`, `WF centre and spread`, `Omega Total`).
-  Centres are printed at the start and the end, or every `num_print_cycles`
-  steps; warnings start with `WARNING:`, and a run that stops at `num_iter` or
-  `dis_num_iter` without converging says so. The `! Initial:` and `! Final:`
-  lines are kept; the `n-th` lines and the per-step `OmegaI` lines are not (#33).
+- What `symwannier wannierize` prints is arranged in sections (`== Title ==`),
+  starting with a table of the run's parameters, with one table row per
+  iteration. Centres are printed at the start and the end, or every
+  `num_print_cycles` iterations; warnings start with `WARNING:`, and a run that
+  stops at `num_iter` or `dis_num_iter` without converging says so. The
+  `! Initial:` and `! Final:` lines are kept; the `n-th` lines and the per-step
+  `OmegaI` lines are not (#33).
+- `prefix.json` in the output directory: the parameters, the convergence history
+  and the final centres, spreads and Omega of the run, for scripts (#33).
 - Warnings when the representation matrices are not unitary (a degenerate
   multiplet cut by `num_bands`) and when the outer window reaches above the
   bands the expansion reproduces (#15, #16).

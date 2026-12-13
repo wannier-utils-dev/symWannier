@@ -40,12 +40,13 @@ class TimeData:
         """
         total = self.clock_total.get(clock_name, 0)
         count = self.clock_count[clock_name]
-        self.log.info(f"  {clock_name:25s}: {total:10.2f} s  ({count} call{'' if count == 1 else 's'}, {total/count:.2f} s each)")
+        calls = "" if count == 1 else f"  ({count} calls)"
+        self.log.info(f"  {clock_name:<16s} {total:8.2f}{calls}")
 
     def show_time(self):
         """Display total elapsed time."""
         tot_time = time.time() - self.start_time
-        self.log.info(f"  {'total':25s}: {tot_time:10.2f} s")
+        self.log.info(f"  {'total':<16s} {tot_time:8.2f}")
 
     def get_time(self):
         return time.time() - self.start_time
