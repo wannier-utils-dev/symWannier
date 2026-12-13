@@ -58,7 +58,7 @@ updating scripts or comparing with results of 1.1.0.
   bands differed from wannier90's by up to 0.18 eV (Sb) and 0.017 eV
   (graphene). H(k) on the k-points of the mesh does not change. `ws_search_size`
   and `ws_distance_tol` are read from the win file, and the lattice is taken from
-  `unit_cell_cart` rather than from the 7 decimals of `prefix.nnkp`.
+  `unit_cell_cart` rather than from the 7 decimals of `prefix.nnkp` (#39).
 
 ### Added
 
