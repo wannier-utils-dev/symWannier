@@ -78,7 +78,9 @@ def check_common(wann, chk):
     assert chk["exclude_bands"] == wann.nnkp.exclude_bands
     assert chk["num_exclude"] == len(wann.nnkp.exclude_bands)
     assert np.array_equal(chk["real_lattice"], wann.nnkp.a)       # row i: vector i
-    assert np.array_equal(chk["recip_lattice"], wann.nnkp.b)
+    # reciprocal to the last bits, which WannierBerri's reader asserts (to 1e-14)
+    assert np.allclose(chk["recip_lattice"], wann.nnkp.b, atol=1e-6)
+    assert np.linalg.norm(chk["real_lattice"] @ chk["recip_lattice"].T / (2 * np.pi) - np.eye(3)) < 1e-14
     assert chk["num_kpts"] == wann.nk and chk["mp_grid"] == list(wann.win.mp_grid)
     assert np.array_equal(chk["kpt_latt"], wann.kpts)
     assert chk["nntot"] == wann.nnkp.nb
@@ -104,6 +106,10 @@ def test_chk_with_disentanglement(tmp_path, copy_inputs, kw):
     assert chk["omega_invariant"] == pytest.approx(wann.omega_parts[0], abs=1e-12)
     assert np.array_equal(chk["lwindow"], wann.index_win)
     assert np.array_equal(chk["ndimwin"], wann.ndimwin)
+    # with energy windows the window is one block of bands, as WannierBerri asks
+    for lw in chk["lwindow"]:
+        n = np.flatnonzero(lw)
+        assert np.all(lw[n[0]:n[-1] + 1])
 
     # u_matrix_opt holds the bands of the window in its first ndimwin rows; with
     # them put back on their bands, u_matrix_opt u_matrix is the U of hr.dat
@@ -122,6 +128,8 @@ def test_chk_with_disentanglement(tmp_path, copy_inputs, kw):
 
 def test_chk_too_large_is_left_out(tmp_path, copy_inputs, monkeypatch, caplog):
     monkeypatch.setattr(wannierize_module, "_MAX_RECORD", 1000)
+    # nothing is gathered for a file that is not written
+    monkeypatch.setattr(Wannierize, "_u_matrices", lambda self, **kw: pytest.fail("gathered"))
     copy_inputs("diamond", tmp_path)
     cwd = os.getcwd()
     try:
@@ -133,3 +141,21 @@ def test_chk_too_large_is_left_out(tmp_path, copy_inputs, monkeypatch, caplog):
         os.chdir(cwd)
     assert "diamond.chk is not written" in caplog.text
     assert not (tmp_path / wann.output_dir / "diamond.chk").exists()
+
+
+def test_chk_window_with_gaps(tmp_path, copy_inputs, caplog):
+    """-P leaves bands out of the middle of the window; lwindow says so, as wannier90
+    and postw90 read it, and the log notes that WannierBerri will not."""
+    copy_inputs("Fe_atom_proj", tmp_path)
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, projectability_disentangle=True,
+                          log_level="WARNING")
+        with caplog.at_level("INFO"):
+            wann.run()
+    finally:
+        os.chdir(cwd)
+    chk = parse(read_chk(os.path.join(tmp_path, wann.output_dir, "Fe_atom_proj.chk")))
+    assert np.array_equal(chk["lwindow"], wann.index_win)
+    assert "WannierBerri does not read such a file" in caplog.text

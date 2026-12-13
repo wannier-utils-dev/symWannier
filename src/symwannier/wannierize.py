@@ -1483,7 +1483,6 @@ class Wannierize:
         split into subrecords, is not written: the file is left out with a warning.
         Collective under MPI; rank 0 writes, M is passed to it one rank at a time.
         """
-        u, u_dis = self._u_matrices(eigen_gauge=True)
         nw, nb, nk = self.num_wann, self.num_bands, self.nk
         size_m = nk * self.nnkp.nb * nw * nw * 16
         size_opt = nk * nb * nw * 16
@@ -1493,6 +1492,7 @@ class Wannierize:
                                  "the 2 GiB a Fortran record holds without subrecords",
                                  os.path.basename(self.file_chk), max(size_m, size_opt) / 2**30)
             return
+        u, u_dis = self._u_matrices(eigen_gauge=True)
 
         def record(fp, *arrays):
             data = [np.asarray(a) for a in arrays]
@@ -1513,9 +1513,14 @@ class Wannierize:
             record(fp, i4(nb))
             record(fp, i4(len(self.nnkp.exclude_bands)))
             record(fp, i4(*self.nnkp.exclude_bands))
-            # real_lattice(i,j) is component j of vector i, as the rows of nnkp.a
-            record(fp, np.asarray(self.nnkp.a, dtype=float).ravel(order="F"))
-            record(fp, np.asarray(self.nnkp.b, dtype=float).ravel(order="F"))
+            # real_lattice(i,j) is component j of vector i, as the rows of nnkp.a. The
+            # reciprocal lattice is made from it, as wannier90 does, rather than read
+            # from prefix.nnkp, whose 7 decimals leave the two reciprocal to only 1e-8;
+            # WannierBerri asks for 1e-14
+            real_lattice = np.asarray(self.nnkp.a, dtype=float)
+            recip_lattice = 2 * np.pi * np.linalg.inv(real_lattice).T
+            record(fp, real_lattice.ravel(order="F"))
+            record(fp, recip_lattice.ravel(order="F"))
             record(fp, i4(nk))
             record(fp, i4(*self.win.mp_grid))
             record(fp, np.asarray(self.kpts, dtype=float))          # kpt_latt(i, k)
@@ -1524,6 +1529,14 @@ class Wannierize:
             record(fp, np.frombuffer(b"postwann".ljust(20), dtype=np.uint8))
             record(fp, i4(1 if self.disentangle else 0))            # a logical
             if self.disentangle:
+                gaps = sum(1 for w in self.index_win if np.any(w)
+                           and not np.all(w[np.flatnonzero(w)[0]:np.flatnonzero(w)[-1] + 1]))
+                if gaps:
+                    # -P can leave bands out of the middle of the window; wannier90 and
+                    # postw90 follow lwindow, WannierBerri's reader asks for one block
+                    self.log.info("%s: the outer window is not one block of bands at %d "
+                                  "k-points (-P); WannierBerri does not read such a file",
+                                  os.path.basename(self.file_chk), gaps)
                 record(fp, np.array([self.omega_parts[0]], dtype=float))
                 record(fp, self.index_win.astype(np.int32))         # lwindow(i, k)
                 record(fp, np.asarray(self.ndimwin, dtype=np.int32))

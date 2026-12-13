@@ -128,7 +128,9 @@ U_dis(k) in the gauge of the eigenvectors also with ```-S```, which wannier90.x
 assumes unless it runs with ```site_symmetry = .true.```. Copy it next to the
 prefix.win and prefix.eig (from ```symwannier expand```) that the program reads;
 keywords it does not know, such as ```dis_proj_min```, have to be taken out of the
-win file for wannier90.x 3.x.
+win file for wannier90.x 3.x. With ```-P``` the outer window can leave bands out of
+its middle; wannier90.x and postw90.x follow it, but WannierBerri reads only windows
+that are one block of bands.
 
 ```write_xyz = .true.``` writes symwan/prefix_centres.xyz, the Wannier centres
 (moved into the home cell with ```translate_home_cell = .true.```) and the atoms of
