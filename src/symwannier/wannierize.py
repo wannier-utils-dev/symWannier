@@ -252,6 +252,7 @@ class Wannierize:
         self.file_tb_dat = seedname + "_tb.dat"
         self.file_u_mat = seedname + "_u.mat"
         self.file_u_dis_mat = seedname + "_u_dis.mat"
+        self.file_chk = seedname + ".chk"
         self.file_centres_xyz = seedname + "_centres.xyz"
         self.file_json = seedname + ".json"
 
@@ -449,6 +450,7 @@ class Wannierize:
         self.write_tb()
         if self.win.write_u_matrices:
             self.write_u_matrices()
+        self.write_chk()
         if self.win.write_xyz:
             self.write_xyz()
         self.write_json()
@@ -1404,18 +1406,7 @@ class Wannierize:
           kept as the disentangled subspace: U = nearest unitary to U_opt^dagger Umat
           (Umat has been symmetrized after the minimization) and U_dis = Umat U^dagger.
         """
-        if self.disentangle:
-            if self.lsite_sym:
-                u = self.amn.nearest_unitary(np.einsum("kmi,kmj->kij", np.conj(self.Umat_opt), self.Umat, optimize=True))
-            else:
-                ham = np.einsum("kmi,km,kmj->kij", np.conj(self.Umat), self.kd.local(self.eig.eig), self.Umat, optimize=True)
-                _, z = np.linalg.eigh(ham)
-                u = np.conj(z).swapaxes(1, 2)
-            u_dis = np.einsum("kmj,kij->kmi", self.Umat, np.conj(u), optimize=True)
-            u_dis = self.kd.allgather(u_dis)
-        else:
-            u = self.Umat
-        u = self.kd.allgather(u)
+        u, u_dis = self._u_matrices()
         if not self.kd.is_root:
             return
 
@@ -1434,24 +1425,177 @@ class Wannierize:
 
         write(self.file_u_mat, u)
         if self.disentangle:
+            write(self.file_u_dis_mat, u_dis)
+
+    def _u_matrices(self, eigen_gauge=False):
+        """U and U_dis as wannier90 stores u_matrix and u_matrix_opt, on rank 0.
+
+        See write_u_matrices for the gauge; eigen_gauge takes U_dis to the
+        eigenvectors also with -S. U_dis is compact: its first ndimwin(k) rows are
+        the bands of the outer window. Returns (u, u_dis), u_dis None without
+        disentanglement; (None, None) on the other ranks. Collective.
+        """
+        if self.disentangle:
+            if self.lsite_sym and not eigen_gauge:
+                u = self.amn.nearest_unitary(np.einsum("kmi,kmj->kij", np.conj(self.Umat_opt), self.Umat, optimize=True))
+            else:
+                ham = np.einsum("kmi,km,kmj->kij", np.conj(self.Umat), self.kd.local(self.eig.eig), self.Umat, optimize=True)
+                _, z = np.linalg.eigh(ham)
+                u = np.conj(z).swapaxes(1, 2)
+            u_dis = np.einsum("kmj,kij->kmi", self.Umat, np.conj(u), optimize=True)
+            u_dis = self.kd.allgather(u_dis)
+        else:
+            u, u_dis = self.Umat, None
+        u = self.kd.allgather(u)
+        if not self.kd.is_root:
+            return None, None
+        if u_dis is not None:
             # the compact rows hold only the bands in the window; weight on any other
             # band would be lost. The disentanglement puts none there, and the -S
             # symmetrization none as long as the window does not cut a multiplet
             outside = max((np.max(np.abs(u_dis[ik, ~self.index_win[ik], :])) for ik in range(self.nk)
                            if not np.all(self.index_win[ik])), default=0.0)
             if outside > 1e-8:
-                self.log.warning("U has weight %.3e on bands outside the outer window, which %s "
-                                 "cannot hold; the files miss it", outside, self.file_u_dis_mat)
+                self.log.warning("U has weight %.3e on bands outside the outer window, which "
+                                 "u_matrix_opt (prefix_u_dis.mat, prefix.chk) cannot hold; "
+                                 "the files miss it", outside)
             compact = np.zeros_like(u_dis)
             for ik in range(self.nk):
                 compact[ik, :self.ndimwin[ik], :] = u_dis[ik, self.index_win[ik], :]
-            write(self.file_u_dis_mat, compact)
+            u_dis = compact
+        return u, u_dis
+
+    def _chk_b_order(self):
+        """For each k-point, the index in nnkp.bvec of wannier90's nn-th neighbour.
+
+        symWannier keeps the b-vectors in one order at every k-point (nnkp.bvec, taken
+        from the first k-point); wannier90 keeps them in the order of the nnkp file,
+        which changes from one k-point to the next.
+        """
+        nnkp = self.nnkp
+        order = np.zeros((nnkp.nk, nnkp.nb), dtype=int)
+        for ik, d in enumerate(nnkp.nnkpts):
+            b = nnkp.kpoints[d[:, 1] - 1] - nnkp.kpoints[d[:, 0] - 1] + d[:, 2:5]
+            match = np.all(np.isclose(b[:, None, :], nnkp.bvec_crys[None, :, :], atol=1e-6), axis=2)
+            if not np.all(match.sum(axis=1) == 1):
+                raise RuntimeError("the b-vectors of the nnkp file at k-point {} differ from "
+                                   "those of the first k-point".format(ik + 1))
+            order[ik] = match.argmax(axis=1)
+        return order
+
+    def write_chk(self):
+        """Write prefix.chk, the checkpoint file of wannier90 (3.x), for postw90.x,
+        wannier90.x restart = plot or wannierise, WannierBerri and the like.
+
+        Fortran unformatted sequential, as gfortran writes it (a 4-byte length before
+        and after each record, native byte order), with the records of wannier90's
+        param_write_chkpt at checkpoint "postwann": lattices in Angstrom, the k-points
+        in crystal coordinates, u_matrix_opt (compact, see _u_matrices) and
+        u_matrix, whose product is the final U of hr.dat, M_mn(k,b) in that gauge
+        with the b-vectors in the order of prefix.nnkp, and the centres and spreads.
+        U_dis is in the gauge of its eigenvectors also with -S (unlike
+        prefix_u_dis.mat): wannier90.x builds H(k) on that assumption unless it runs
+        with site_symmetry, and the product U_dis U, which postw90.x uses, is the
+        same in either gauge.
+        Arrays go out in Fortran order. A record over 2 GiB, which gfortran would
+        split into subrecords, is not written: the file is left out with a warning.
+        Collective under MPI; rank 0 writes, M is passed to it one rank at a time.
+        """
+        nw, nb, nk = self.num_wann, self.num_bands, self.nk
+        size_m = nk * self.nnkp.nb * nw * nw * 16
+        size_opt = nk * nb * nw * 16
+        if max(size_m, size_opt) > _MAX_RECORD:
+            if self.kd.is_root:
+                self.log.warning("%s is not written: a record of it would be %.1f GiB, over "
+                                 "the 2 GiB a Fortran record holds without subrecords",
+                                 os.path.basename(self.file_chk), max(size_m, size_opt) / 2**30)
+            return
+        # on every rank and before the file is opened, so that an error stops them all
+        order = self._chk_b_order()
+        u, u_dis = self._u_matrices(eigen_gauge=True)
+
+        def record(fp, *arrays):
+            data = [np.asarray(a) for a in arrays]
+            n = sum(a.nbytes for a in data)
+            np.array([n], dtype=np.int32).tofile(fp)
+            for a in data:
+                a.tofile(fp)
+            np.array([n], dtype=np.int32).tofile(fp)
+
+        fp = None
+        if self.kd.is_root:
+            os.makedirs(os.path.dirname(self.file_chk) or ".", exist_ok=True)
+            self._written.append(self.file_chk)
+            fp = open(self.file_chk, "wb")
+            header = datetime.datetime.now().strftime("written on %d%b%Y at %H:%M:%S")
+            i4 = lambda *x: np.array(x, dtype=np.int32)
+            record(fp, np.frombuffer(header.ljust(33)[:33].encode(), dtype=np.uint8))
+            record(fp, i4(nb))
+            record(fp, i4(len(self.nnkp.exclude_bands)))
+            record(fp, i4(*self.nnkp.exclude_bands))
+            # real_lattice(i,j) is component j of vector i, as the rows of nnkp.a. The
+            # reciprocal lattice is made from it, as wannier90 does, rather than read
+            # from prefix.nnkp, whose 7 decimals leave the two reciprocal to only 1e-8;
+            # WannierBerri asks for 1e-14
+            real_lattice = np.asarray(self.nnkp.a, dtype=float)
+            recip_lattice = 2 * np.pi * np.linalg.inv(real_lattice).T
+            record(fp, real_lattice.ravel(order="F"))
+            record(fp, recip_lattice.ravel(order="F"))
+            record(fp, i4(nk))
+            record(fp, i4(*self.win.mp_grid))
+            record(fp, np.asarray(self.kpts, dtype=float))          # kpt_latt(i, k)
+            record(fp, i4(self.nnkp.nb))
+            record(fp, i4(nw))
+            record(fp, np.frombuffer(b"postwann".ljust(20), dtype=np.uint8))
+            record(fp, i4(1 if self.disentangle else 0))            # a logical
+            if self.disentangle:
+                gaps = sum(1 for w in self.index_win if np.any(w)
+                           and not np.all(w[np.flatnonzero(w)[0]:np.flatnonzero(w)[-1] + 1]))
+                if gaps:
+                    # -P can leave bands out of the middle of the window; wannier90 and
+                    # postw90 follow lwindow, WannierBerri's reader asks for one block
+                    self.log.info("%s: the outer window is not one block of bands at %d "
+                                  "k-points (-P); WannierBerri does not read such a file",
+                                  os.path.basename(self.file_chk), gaps)
+                record(fp, np.array([self.omega_parts[0]], dtype=float))
+                record(fp, self.index_win.astype(np.int32))         # lwindow(i, k)
+                record(fp, np.asarray(self.ndimwin, dtype=np.int32))
+                record(fp, u_dis.astype(complex).transpose(0, 2, 1))   # u_matrix_opt(i, j, k)
+            record(fp, u.astype(complex).transpose(0, 2, 1))           # u_matrix(i, j, k)
+            # m_matrix(i, j, b, k): the length first, then each rank's block
+            np.array([size_m], dtype=np.int32).tofile(fp)
+
+        # M = <u_mk|u_n,k+b> of the Wannier gauge, its b in wannier90's order at each k;
+        # rank 0 fetches the blocks in turn
+        kd = self.kd
+
+        def write_m(block, k0):
+            for i, m in enumerate(block):
+                m[order[k0 + i]].astype(complex).transpose(0, 2, 1).tofile(fp)
+
+        if kd.serial:
+            write_m(self.mmn, 0)
+        else:
+            for src in range(kd.size):
+                idx = np.arange(kd.offsets[src], kd.offsets[src] + kd.counts[src]) if kd.is_root else np.zeros(0, dtype=int)
+                block = kd.plan(idx).fetch(self.mmn)
+                if kd.is_root:
+                    write_m(block, kd.offsets[src])
+
+        if kd.is_root:
+            np.array([size_m], dtype=np.int32).tofile(fp)
+            record(fp, np.asarray(self.r.real, dtype=float))         # wannier_centres(i, j)
+            record(fp, np.asarray(self.spreads.real, dtype=float))
+            fp.close()
 
 
 def _section(title):
     """Print the title of a section of the run's report."""
     print("\n== {} ==".format(title))
 
+
+# the longest Fortran record gfortran writes without splitting it into subrecords
+_MAX_RECORD = 2**31 - 1
 
 # Win's defaults for the lower and upper bound of a window the win file does not set
 _NO_LOWER, _NO_UPPER = -100000, 100000

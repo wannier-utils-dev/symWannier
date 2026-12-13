@@ -26,6 +26,8 @@ class Nnkp:
         if not self.log.handlers:
             logging.basicConfig(level=logging.INFO, format="%(message)s")
 
+        # the bands pw2wannier90 left out (1-based, as in the file), for prefix.chk
+        self.exclude_bands = []
         self.read_file(file_nnkp)
 
         if snap_kp:
@@ -90,6 +92,10 @@ class Nnkp:
                     if "begin kpoints" in line:
                         self.nk = int(lines[i+1])
                         self.kpoints = np.genfromtxt(lines[i+2:i+2+self.nk], dtype=float)
+
+                    if "begin exclude_bands" in line:
+                        n = int(lines[i+1])
+                        self.exclude_bands = [int(x) for x in "".join(lines[i+2:i+2+n]).split()]
 
                     if "begin nnkpts" in line:
                         self.nb = int(lines[i+1])

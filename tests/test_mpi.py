@@ -162,3 +162,27 @@ def test_mpi_u_matrices(tmp_path, copy_inputs, nproc, flags, kw):
     assert np.max(np.abs(v[ser] - v[par])) < 1e-8
     for ik in range(wann.nk):
         assert np.allclose(v[ser][ik, :wann.ndimwin[ik]], wann.Umat[ik, wann.index_win[ik]], atol=1e-9)
+
+
+@pytest.mark.parametrize("nproc, flags, kw", [(2, ["-s"], dict(lsym=True)), (3, ["-S"], dict(lsite_sym=True))])
+def test_mpi_chk(tmp_path, copy_inputs, nproc, flags, kw):
+    """prefix.chk: M is passed to rank 0 one rank at a time; U is gathered. The same
+    file as the serial one, but for the date and the last bits of sums over ranks."""
+    from test_chk import read_chk, parse
+
+    material = "Sn"
+    ser, par = tmp_path / "serial", tmp_path / "mpi"
+    for d in (ser, par):
+        d.mkdir()
+        copy_inputs(material, d)
+    wann = _serial(material, ser, **kw)
+    _mpirun(nproc, ["wannierize", "-H"] + flags + [material], par)
+
+    a, b = (parse(read_chk(d / wann.output_dir / f"{material}.chk")) for d in (ser, par))
+    for key in a:
+        if key == "header":
+            continue
+        if isinstance(a[key], np.ndarray):
+            assert np.allclose(a[key], b[key], atol=1e-10), key
+        else:
+            assert a[key] == pytest.approx(b[key], abs=1e-10), key
