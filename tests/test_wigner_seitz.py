@@ -67,7 +67,10 @@ def test_ws_distance_tol_is_read(test_data_dir, tmp_path):
     assert abs(np.sum(1 / ndegen) - 64) < 1e-8
 
 
-@pytest.mark.parametrize("value, expected", [("1", [1, 1, 1]), ("3 2, 1", [3, 2, 1])])
+# wannier90.x 3.1 takes "1,0,0" as 1 in all three directions (it counts the values
+# by the blanks), and stops on "1 0 0" and "1, 0, 0"
+@pytest.mark.parametrize("value, expected", [("1", [1, 1, 1]), ("3 2, 1", [3, 2, 1]),
+                                             ("1,0,0", [1, 1, 1])])
 def test_ws_search_size(test_data_dir, tmp_path, value, expected):
     shutil.copy(test_data_dir / "Sb.win", tmp_path)
     with open(tmp_path / "Sb.win", "a") as fp:
@@ -79,7 +82,7 @@ def test_ws_search_size(test_data_dir, tmp_path, value, expected):
     np.testing.assert_array_equal(r, SB_IRVEC)
 
 
-@pytest.mark.parametrize("value", ["0", "2 2", "-1 2 2"])
+@pytest.mark.parametrize("value", ["0", "2 2", "-1 2 2", "1 0 0", "1, 0, 0", "1,0 0"])
 def test_ws_search_size_errors(test_data_dir, tmp_path, value):
     shutil.copy(test_data_dir / "Sb.win", tmp_path)
     with open(tmp_path / "Sb.win", "a") as fp:

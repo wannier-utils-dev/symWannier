@@ -137,11 +137,16 @@ class Win:
         # the search for the lattice vectors of the Wigner-Seitz supercell, as in
         # wannier90: one integer for all three directions, or three
         self.ws_distance_tol = self._get_param_keyword("ws_distance_tol", 1e-5, dtype=float)
+        # wannier90 counts the values by the blanks between them, so "3,2,1" is
+        # one value, 3, for all three directions
         p = self._get_param_keyword("ws_search_size", "2", dtype=str)
         size = [int(x) for x in p.replace(",", " ").split()]
-        if len(size) == 1:
-            size = size * 3
-        if len(size) != 3:
+        if len(p.split()) == 1:
+            if len(size) > 1:
+                self.log.warning("ws_search_size = %s is read as %d in all three directions, "
+                                 "as wannier90 reads it; separate the values by blanks", p, size[0])
+            size = size[:1] * 3
+        if len(p.split()) not in (1, 3) or len(size) != 3:
             raise ValueError("ws_search_size must be one integer or three")
         if min(size) <= 0:
             raise ValueError("ws_search_size must be positive")
