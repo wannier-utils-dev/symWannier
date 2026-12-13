@@ -998,11 +998,12 @@ class Wannierize:
         """Define energy windows for disentanglement."""
         # array with self.nband size. Without dis_froz_max there is no frozen
         # window, as in wannier90 (its +100000 placeholder would freeze every band)
-        self.index_win = (self.eig.eig > self.win.dis_win_min) & (self.eig.eig < self.win.dis_win_max)
+        # the bounds belong to the windows, as in wannier90 (and dis_window_projectability)
+        self.index_win = (self.eig.eig >= self.win.dis_win_min) & (self.eig.eig <= self.win.dis_win_max)
         if self.win.has_dis_froz_window:
             # frozen bands are taken from the outer window only, as in wannier90
-            self.index_froz = (self.index_win & (self.eig.eig > self.win.dis_froz_min)
-                               & (self.eig.eig < self.win.dis_froz_max))
+            self.index_froz = (self.index_win & (self.eig.eig >= self.win.dis_froz_min)
+                               & (self.eig.eig <= self.win.dis_froz_max))
         else:
             self.index_froz = np.zeros(self.eig.eig.shape, dtype=bool)
         self.index_nfroz = self.index_win & (~self.index_froz)
@@ -1095,6 +1096,17 @@ class Wannierize:
         """Calculate self.Umat_opt and update mmn0 from amn file."""
         self.log.debug("dis_project: starting projection")
         assert hasattr(self, "amn"), "file_amn is not specified"
+        # the checks of wannier90's dis_windows, at this rank's k-points; without
+        # them the projection below stops on an opaque shape or LAPACK error
+        for k in range(self.kd.k0, self.kd.k0 + self.kd.nk_loc):
+            if self.ndimwin[k] < self.num_wann:
+                raise ValueError(
+                    "the outer window holds {} states at k-point {}, fewer than num_wann "
+                    "= {}; widen dis_win_min / dis_win_max".format(self.ndimwin[k], k+1, self.num_wann))
+            if self.ndimfroz[k] > self.num_wann:
+                raise ValueError(
+                    "the frozen window holds {} states at k-point {}, more than num_wann "
+                    "= {}; narrow dis_froz_min / dis_froz_max".format(self.ndimfroz[k], k+1, self.num_wann))
         # Umat_opt[:nk_loc, :num_bands, :num_wann], this rank's block of k-points
         self.Umat_opt = self.kd.local(self.amn.Umat(index_win = self.index_win)).copy()
 
@@ -1109,12 +1121,6 @@ class Wannierize:
             # check hermiticity
             #assert np.sum(np.abs(cqpq - np.transpose(np.conj(cqpq)))) < 1e-5  # check hermiticity
 
-            if cqpq.shape[0] == 0:
-                # the outer window is empty, which the eigensolver reports as an
-                # opaque LAPACK error about the index range
-                raise ValueError(
-                    "the disentanglement window at k-point {} contains no state; "
-                    "widen dis_win_min / dis_win_max".format(k+1))
             e, v = scipy.linalg.eigh(-cqpq)  # "-" sign for descending order
             self.Umat_opt[kl,:,:] = 0
             self.Umat_opt[kl, self.index_froz[k,:], :self.ndimfroz[k]] = np.identity(self.ndimfroz[k])

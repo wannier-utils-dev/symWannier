@@ -131,7 +131,7 @@ def test_an_error_on_one_rank_stops_every_rank(tmp_path, copy_inputs):
            "wannierize", "-s", "Sb"]
     r = subprocess.run(cmd, cwd=tmp_path, env=_launch_env(), capture_output=True, text=True, timeout=120)
     assert r.returncode != 0
-    assert "could not be broadcast" in r.stderr
+    assert "the outer window holds 7 states at k-point 43, fewer than num_wann = 8" in r.stderr
 
 
 @pytest.mark.parametrize("nproc, flags, kw", [(2, ["-s"], dict(lsym=True)), (3, ["-S"], dict(lsite_sym=True))])

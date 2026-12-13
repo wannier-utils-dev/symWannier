@@ -96,6 +96,11 @@ updating scripts or comparing with results of 1.1.0.
   mismatch), `dis_froz_min` defaults to `dis_win_min`, and frozen bands are
   taken from the outer window only. `dis_froz_min` without `dis_froz_max` is an
   error, as in wannier90.
+- The energy windows include their bounds, and windows upside down
+  (`dis_win_max < dis_win_min`, `dis_froz_max < dis_froz_min`) are an error, as
+  in wannier90. An outer window with fewer states than `num_wann`, or a frozen
+  window with more, is reported at the k-point where it happens instead of
+  stopping on a shape or LAPACK error (#36).
 
 ### Performance
 

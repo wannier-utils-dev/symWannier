@@ -237,3 +237,41 @@ def test_dis_froz_min_alone_is_an_error(tmp_path, copy_inputs):
     instead of freezing everything above dis_froz_min."""
     with pytest.raises(ValueError, match="dis_froz_min is given but not dis_froz_max"):
         _fe_energy_window(tmp_path / "a", copy_inputs, run=False, dis_froz_max=None)
+
+
+@pytest.mark.parametrize("keywords, message", [
+    (dict(dis_win_min=10, dis_win_max=5), "dis_win_max = 5 is below dis_win_min = 10"),
+    (dict(dis_froz_min=10, dis_froz_max=0), "dis_froz_max = 0 is below dis_froz_min = 10"),
+    (dict(dis_froz_min=None, dis_froz_max=-30),
+     r"dis_froz_max = -30 is below dis_froz_min = -20 \(dis_win_min, its default\)"),
+])
+def test_windows_upside_down_are_an_error(tmp_path, copy_inputs, keywords, message):
+    """wannier90 stops on these; they used to give an empty window without a word."""
+    with pytest.raises(ValueError, match=message):
+        _fe_energy_window(tmp_path / "a", copy_inputs, run=False, **keywords)
+
+
+def test_window_bounds_belong_to_the_windows(tmp_path, copy_inputs):
+    """A band exactly at dis_froz_max or dis_win_max is inside, as in wannier90."""
+    wann = _fe_energy_window(tmp_path / "a", copy_inputs, run=False)
+    eig = wann.eig.eig
+    # bounds at eigenvalues of the first k-point, at the top of a multiplet
+    top = [n for n in range(eig.shape[1] - 1) if eig[0, n+1] - eig[0, n] > 1e-3]
+    nf = [n for n in top if n >= 9][0]
+    nw = [n for n in top if n >= 30][0]
+    wann.win.dis_froz_max = eig[0, nf]
+    wann.win.dis_win_max = e_win = eig[0, nw]
+    wann.dis_window()
+    assert wann.index_froz[0, nf] and not wann.index_froz[0, nf+1]
+    assert wann.index_win[0, nw] and not wann.index_win[0, nw+1]
+    assert np.array_equal(wann.index_win, (eig >= wann.win.dis_win_min) & (eig <= e_win))
+
+
+@pytest.mark.parametrize("keywords, message", [
+    (dict(dis_win_max=0), r"the outer window holds \d+ states at k-point \d+, fewer than num_wann = 18"),
+    (dict(dis_froz_max=40), r"the frozen window holds \d+ states at k-point \d+, more than num_wann = 18"),
+])
+def test_window_band_counts_are_checked(tmp_path, copy_inputs, keywords, message):
+    """wannier90's dis_windows checks, instead of a shape mismatch in the projection."""
+    with pytest.raises(ValueError, match=message):
+        _fe_energy_window(tmp_path / "a", copy_inputs, **keywords)
