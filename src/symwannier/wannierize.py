@@ -1226,25 +1226,40 @@ class Wannierize:
                                  self.win.dis_num_iter, womegaI1/womegaI - 1)
 
     def calc_irvec(self):
-        real_metric = np.einsum("ij,lj->il", self.nnkp.a, self.nnkp.a)
+        """The lattice vectors R in the Wigner-Seitz supercell and their degeneracies,
+        as wannier90's hamiltonian_wigner_seitz finds them: R = n is kept when no
+        n - i*mp_grid (|i_a| <= ws_search_size_a + 1) is nearer to the origin, by
+        more than ws_distance_tol, and ndegen counts the nearest ones."""
+        # the lattice of the win file, as wannier90 has it; prefix.nnkp has 7
+        # decimals only, far more than ws_distance_tol**2 apart
+        a = self.win.unit_cell_cart if self.win.unit_cell_cart is not None else np.asarray(self.nnkp.a, dtype=float)
+        real_metric = a @ a.T
         mp_grid = self.win.mp_grid
-        ilist = np.array(list(itertools.product( range(-2,3), repeat=3 )))
-        mp_list = np.array(list(
-                  itertools.product( range(-mp_grid[0], mp_grid[0]+1),
-                                     range(-mp_grid[1], mp_grid[1]+1),
-                                     range(-mp_grid[2], mp_grid[2]+1) )))
-        # distance from Wannier on superlattice (LxMxN). size R_list[npos,LMN,3], dist[npos,LMN]
-        R_list = mp_list[:,None,:] - np.einsum("na,a->na", ilist, mp_grid, optimize=True)[None,:,:]
-        dist = np.einsum("ija,ab,ijb->ij", R_list, real_metric, R_list, optimize=True)
-        # dist[:,62] = dist[:, i1=i2=i3=0]
-        dist0 = dist[:,62]
-        dist_min = np.min(dist, axis=1)
-        ind = np.where(dist0 - dist_min < 1e-5)
-        ndeg = np.sum( np.abs(dist - dist0[:,None]) < 1e-5, axis=1 )
+        size = self.win.ws_search_size
+        tol2 = self.win.ws_distance_tol**2
+        mp_list = np.array(list(itertools.product(
+            *[range(-size[d]*mp_grid[d], size[d]*mp_grid[d]+1) for d in range(3)])))
+        # the shifts by superlattice vectors
+        ilist = np.array(list(itertools.product(*[range(-size[d]-1, size[d]+2) for d in range(3)])))
+        shifts = ilist * mp_grid
+
+        def dist(shift):
+            r = mp_list - shift
+            return np.einsum("ra,ab,rb->r", r, real_metric, r, optimize=True)
+
+        # one shift at a time: all at once takes too much memory for a dense mesh
+        dist_min = np.full(len(mp_list), np.inf)
+        for shift in shifts:
+            dist_min = np.minimum(dist_min, dist(shift))
+        ind = np.abs(dist(np.zeros(3, dtype=int)) - dist_min) < tol2
+        ndeg = np.zeros(len(mp_list), dtype=int)
+        for shift in shifts:
+            ndeg += np.abs(dist(shift) - dist_min) < tol2
         self.irvec = mp_list[ind]
         self.ndegen = ndeg[ind]
         # check sum rule
-        assert np.sum(1/self.ndegen) - np.prod(mp_grid) < 1e-8, "error in finding Wigner-Seitz points"
+        if abs(np.sum(1/self.ndegen) - np.prod(mp_grid)) > 1e-8:
+            raise RuntimeError("error in finding Wigner-Seitz points")
 
     def calc_ham_r(self):
         """Return H(R) = 1/Nk sum_k e^{-2 pi i k.R} U^k+ diag(e_k) U^k and the phase factors e^{-2 pi i k.R}.

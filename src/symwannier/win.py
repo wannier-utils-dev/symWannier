@@ -134,6 +134,19 @@ class Win:
         else:
             raise Exception('mp_grid is not defined')
 
+        # the search for the lattice vectors of the Wigner-Seitz supercell, as in
+        # wannier90: one integer for all three directions, or three
+        self.ws_distance_tol = self._get_param_keyword("ws_distance_tol", 1e-5, dtype=float)
+        p = self._get_param_keyword("ws_search_size", "2", dtype=str)
+        size = [int(x) for x in p.replace(",", " ").split()]
+        if len(size) == 1:
+            size = size * 3
+        if len(size) != 3:
+            raise ValueError("ws_search_size must be one integer or three")
+        if min(size) <= 0:
+            raise ValueError("ws_search_size must be positive")
+        self.ws_search_size = np.array(size)
+
     def _get_block(self, name):
         """The lines between "begin name" and "end name", comments removed, or None."""
         block = None

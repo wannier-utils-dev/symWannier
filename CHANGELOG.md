@@ -49,6 +49,16 @@ updating scripts or comparing with results of 1.1.0.
   or a blank. 1.1.0 missed `num_iter 50` and `NUM_ITER = 50` and used the
   default. A keyword given twice, or given without a value, is now an error
   (#28).
+- The R-vectors of `hr.dat` and `tb.dat` are chosen as wannier90 chooses them
+  (`hamiltonian_wigner_seitz`): a point is on the boundary of the Wigner-Seitz
+  supercell when its distance is within `ws_distance_tol` (1e-5 Angstrom) of the
+  smallest one. Earlier versions took 1e-5 Angstrom^2 on the squared distance,
+  which counted nearby points as on the boundary as well: Sb had 91 R-vectors
+  instead of wannier90's 77 and graphene 43 instead of 39, and the interpolated
+  bands differed from wannier90's by up to 0.18 eV (Sb) and 0.017 eV
+  (graphene). H(k) on the k-points of the mesh does not change. `ws_search_size`
+  and `ws_distance_tol` are read from the win file, and the lattice is taken from
+  `unit_cell_cart` rather than from the 7 decimals of `prefix.nnkp`.
 
 ### Added
 
