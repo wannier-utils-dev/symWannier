@@ -84,7 +84,8 @@ class Win:
 
         p = self._get_param_keyword("mp_grid", dtype = str)
         if p is not None:
-            self.mp_grid = np.array([ int(x) for x in p.split() ])
+            # as wannier90 reads a vector: separated by blanks or commas
+            self.mp_grid = np.array([ int(x) for x in p.replace(",", " ").split() ])
         else:
             raise Exception('mp_grid is not defined')
 

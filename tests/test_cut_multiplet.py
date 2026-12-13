@@ -127,6 +127,8 @@ def test_dis_win_max_not_set(test_data_dir, tmp_path, copy_inputs, caplog):
         os.chdir(tmp_path)
         with caplog.at_level("WARNING"):
             wann = Wannierize(prefix="Sn", lsym=True, log_level="WARNING")
+            wann.dis_window()
+            wann.check_unreproduced_bands()
     finally:
         os.chdir(cwd)
 
@@ -150,6 +152,7 @@ def run_graphene(tmp_path, copy_inputs, win_extra="", **kw):
         os.chdir(tmp_path)
         wann = Wannierize(prefix="graphene", **kw)
         wann.dis_window()
+        wann.check_unreproduced_bands()
     finally:
         os.chdir(cwd)
     return wann
@@ -182,3 +185,57 @@ def test_expand_uses_the_window_of_the_win_file(tmp_path, copy_inputs, caplog):
         assert "inside the outer window (dis_win_max = 20)" in "\n".join(warnings(caplog))
     finally:
         os.chdir(cwd)
+
+
+def fe_projectability(tmp_path, copy_inputs):
+    copy_inputs("Fe_atom_proj", tmp_path)
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, projectability_disentangle=True,
+                          log_level="WARNING")
+    finally:
+        os.chdir(cwd)
+    return wann
+
+
+def test_projectability_window_decides(tmp_path, copy_inputs, caplog):
+    """-P: the bands not reproduced lie inside Fe_atom_proj's dis_win_max = 100 eV, but
+    the projectability window of -P (index_win) leaves them out: no warning."""
+    wann = fe_projectability(tmp_path, copy_inputs)
+    wann.dis_window_projectability()
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        wann.check_unreproduced_bands()
+    assert warnings(caplog) == []
+    assert "all of them are outside the outer window" in caplog.text
+
+
+def test_projectability_window_includes_its_bounds(tmp_path, copy_inputs, caplog):
+    """-P takes in a band at dis_win_max exactly; so does the check."""
+    wann = fe_projectability(tmp_path, copy_inputs)
+    n_bands, _ = wann._mmn_for_band_check.check_bands(eig=wann.eig.eig)
+    k = np.flatnonzero(n_bands < wann.num_bands)
+    e_bad = np.min(wann.eig.eig[k, n_bands[k]])       # the lowest band not reproduced
+    wann.win.dis_win_max = e_bad
+    wann.dis_window_projectability(dis_proj_min=0.0, dis_proj_max=0.9)
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        wann.check_unreproduced_bands()
+    assert "are inside the outer window" in "\n".join(warnings(caplog))
+
+
+def test_ceiling_counts_cut_multiplets(test_data_dir, caplog):
+    """A band of a cut multiplet that Mmn alone would pass (a loose thr) still lowers
+    the ceiling and the count of good bands."""
+    nnkp, sym = read(test_data_dir, "graphene")
+    mmn = Mmn(file_mmn=str(test_data_dir / "graphene.immn"), nnkp=nnkp, sym=sym)
+    eig = Eig(str(test_data_dir / "graphene.ieig"), sym=sym)
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        n_bands, e_max = mmn.check_bands(eig=eig.eig, thr=1e9)
+    assert n_bands.min() == 16                              # Mmn finds nothing
+    bad = sym.cut_bands[sym.equiv]                          # band 16 at K and its images
+    k = np.flatnonzero(np.any(bad, axis=1))
+    assert e_max == pytest.approx(np.min(eig.eig[k, CUT_BAND - 2]))
+    assert "as few as 15 of 16 bands" in "\n".join(warnings(caplog))

@@ -204,16 +204,9 @@ class Wannierize:
         self.eig = Eig(prefix+"." + ext + "eig", sym=self.sym, log=self.log)
         self.log.debug(f"Loaded Amn: shape={self.amn.amn.shape}, Eig: shape={self.eig.eig.shape}")
 
-        self.n_bands_reproduced = None
-        if self.sym is not None:
-            # the expansion cannot reproduce a band whose degenerate multiplet is cut
-            # by num_bands; warn when the outer window takes such bands in. Without
-            # disentanglement every band is used, whatever the window says
-            window = None
-            if mmn.num_bands > self.win.num_wann:
-                window = (self.win.dis_win_min,
-                          self.win.dis_win_max if self.win.has_dis_win_max else None)
-            self.n_bands_reproduced, _ = mmn.check_bands(eig=self.eig.eig, window=window)
+        # the expansion cannot reproduce a band whose degenerate multiplet is cut by
+        # num_bands; run() checks for them once the outer window is known
+        self._mmn_for_band_check = mmn if self.sym is not None else None
         self._setup_guide_centres()
 
         # Projectability p_mk = sum_n |<psi_mk|g_n>|^2 for optional disentanglement mode
@@ -297,6 +290,8 @@ class Wannierize:
                 self.dis_window_projectability()
             else:
                 self.dis_window()
+        self.check_unreproduced_bands()
+        if self.disentangle:
             self.dis_project()
             self.dis_extract()
 
@@ -305,6 +300,23 @@ class Wannierize:
 
         # show final spreads and write hr.dat
         self.post_process()
+
+    def check_unreproduced_bands(self):
+        """Report the bands the symmetry expansion does not reproduce (Mmn.check_bands).
+
+        A warning when the calculation takes them in - the outer window, index_win,
+        with projectability for -P, or every band without disentanglement - and a
+        line of information otherwise. Only with lsym; collective under MPI.
+        """
+        mmn = self._mmn_for_band_check
+        if mmn is None:
+            return
+        window, used = None, None
+        if self.disentangle:
+            window = (self.win.dis_win_min,
+                      self.win.dis_win_max if self.win.has_dis_win_max else None)
+            used = self.index_win
+        mmn.check_bands(eig=self.eig.eig, window=window, used=used)
 
     def wannierization(self):
         """

@@ -45,7 +45,7 @@ class Mmn:
 
         self._mmn_full_klist()
 
-    def check_bands(self, eig=None, thr=1e-4, window=None):
+    def check_bands(self, eig=None, thr=1e-4, window=None, used=None):
         """Find the bands the symmetry expansion cannot reproduce.
 
         <u_mk|u_n,k+b> is by definition the adjoint of <u_n,k+b|u_mk>, so the
@@ -73,10 +73,14 @@ class Mmn:
         thr : float, optional
             Tolerance on the identity.
         window : tuple, optional
-            The outer window (dis_win_min, dis_win_max) the bands are used in; a
-            dis_win_max of None means that it is not set, and the window reaches the
-            highest eigenvalue, as in wannier90. Without it, or without eig, every
-            band counts as used.
+            The outer window (dis_win_min, dis_win_max) the bands are used in, bounds
+            included as in wannier90.x; a dis_win_max of None means that it is not
+            set, and the window reaches the highest eigenvalue, as in wannier90.
+            Without it (and without used), or without eig, every band counts as used.
+        used : ndarray[bool], optional
+            [nk, num_bands], the bands the calculation actually takes in (the outer
+            window of Wannierize, projectability included). It decides what is
+            inside instead of window, which then only names the window in the message.
 
         Returns
         -------
@@ -126,47 +130,54 @@ class Mmn:
         else:
             cut = np.zeros([0, self.num_bands], dtype=bool)
 
-        affected = np.flatnonzero(n_bands < self.num_bands)
         if not np.any(bad):
             self.log.info("Mmn: the expansion reproduces all %d bands", self.num_bands)
             return n_bands, None
 
+        # the leading bands that are fine at each affected k-point, cut multiplets
+        # included, and the energy below which every band is fine everywhere
+        affected = np.flatnonzero(np.any(bad, axis=1))
+        n_good = np.argmax(bad[affected], axis=1)
         e_max = None
-        if eig is not None and len(affected) > 0:
-            covered = [ eig[ik, n_bands[ik]-1] for ik in affected if n_bands[ik] > 0 ]
-            # no energy is safe when some k-point has no reproduced band at all
-            e_max = min(covered) if len(covered) == len(affected) else None
+        if eig is not None and np.all(n_good > 0):
+            # no energy is safe when some k-point has no good band at all
+            e_max = float(np.min(eig[affected, n_good - 1]))
 
-        # which of them the outer window takes in
-        if eig is None or window is None:
+        # which of them the calculation takes in
+        if used is not None:
+            inside = bad & used
+        elif eig is None or window is None:
             inside = bad
         else:
             win_min, win_max = window
-            in_win = eig > win_min
+            in_win = eig >= win_min
             if win_max is not None:
-                in_win &= eig < win_max
+                in_win &= eig <= win_max
             inside = bad & in_win
         nk_bad = int(np.sum(np.any(bad, axis=1)))
 
         if not np.any(inside):
-            # reached only with eig and window given
+            # reached only with used, or with eig and window, given
             self.log.info(
                 "the symmetry expansion does not reproduce %d bands at %d of %d k-points "
                 "(degenerate multiplets cut by num_bands = %d, the lowest at %.4f eV); "
                 "all of them are outside the outer window and are not used",
-                int(np.sum(bad)), nk_bad, self.nk, self.num_bands, np.min(eig[bad]))
+                int(np.sum(bad)), nk_bad, self.nk, self.num_bands,
+                np.min(eig[bad]) if eig is not None else float("nan"))
             return n_bands, e_max
 
         self.log.warning(
             "the symmetry expansion does not reproduce the highest bands at "
             "%d of %d k-points (as few as %d of %d bands); a degenerate multiplet is cut "
-            "by num_bands there", nk_bad, self.nk, n_bands.min(), self.num_bands)
+            "by num_bands there", nk_bad, self.nk, int(n_good.min()), self.num_bands)
         if len(cut):
             for iks, n in np.argwhere(cut & inside[self.sym.iks2ik]):
                 self.log.warning("  " + self.sym.cut_band_text(iks, n))
-        if eig is not None and window is not None:
-            win_min, win_max = window
-            if win_max is None:
+        if eig is not None and (window is not None or used is not None):
+            win_min, win_max = window if window is not None else (None, None)
+            if window is None:
+                where = "as the calculation sets it"
+            elif win_max is None:
                 where = ("dis_win_max is not set, so the outer window reaches the highest "
                          "eigenvalue, %.4f eV, as in wannier90" % np.max(eig))
             else:
