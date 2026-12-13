@@ -154,10 +154,7 @@ class Nnkp:
                         #    print("nw {:3d} : n = {:3d}, l = {:3d}, m = {:3d}".format(j, self.nw2n[j], self.nw2l[j], self.nw2m[j]))
 
         except Exception as e:
-            print("failed to read: " + file_nnkp)
-            print('type:' + str(type(e)))
-            print('args:' + str(e.args))
-            print(str(e))
+            raise ValueError(f"failed to read {file_nnkp}: {type(e).__name__}: {e}") from e
 
     def calc_bvec(self, d):
         """

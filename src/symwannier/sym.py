@@ -171,9 +171,8 @@ class Sym:
         if np.any(equiv < 0):
             raise Exception("some k points do not correspond to irr. kpoints")
         if np.any(iks2ik < 0):
-            print(full_klist)
-            print(self.irr_kpoints)
-            raise Exception("some irr k points are not in full kpoints")
+            missing = self.irr_kpoints[iks2ik < 0]
+            raise Exception("some irr k points are not in full kpoints: {}".format(missing.tolist()))
 
         self.full_kpoints = full_klist
         self.nkf = nkf
@@ -283,8 +282,7 @@ class Sym:
         match = np.flatnonzero(np.all(np.isclose(kdiff, np.round(kdiff), atol=1e-5), axis=1))
         if len(match) > 0:
             return match[0]
-        print("k is not found", k)
-        return -1
+        raise ValueError("k-point {} is not in the full k-mesh".format(k))
 
     def apply_r(self, isym, r):
         """
@@ -353,17 +351,9 @@ class Sym:
                     elif np.allclose(u0, -us, atol=1e-5):
                         return isym, -1, tdiff
                     else:
-                        print("u_spin does not match")
-                        print("isym =", isym)
-                        print("u[isym]")
-                        print(us)
-                        print("u0")
-                        print(u0)
-                        print(self.t_rev[isym])
-                        print(sym_list)
-                        for [isym, inv] in sym_list:
-                            print(self.u_spin[isym,:,:])
-                            print(self.t_rev[isym])
+                        self.log.debug("search_symop: u_spin does not match for isym = %d (t_rev %d), "
+                                       "sym_list %s:\nu_spin\n%s\ncomposed\n%s",
+                                       isym, self.t_rev[isym], sym_list, us, u0)
                 else:
                     return isym, 1, tdiff
         raise Exception("search_symop failed")
@@ -379,7 +369,10 @@ class Sym:
         suspicious = rescale & (np.abs(np.round(val) - val) > 0.1)
         suspicious[:, :, self.nbnd-1] = False
         for ik, isym, n in np.argwhere(suspicious):
-            print(ik, isym, n, self.repmat[ik,isym,n,n], val[ik,isym,n], np.round(val[ik,isym,n]))
+            self.log.warning("repmat at irreducible k-point %d, isym %d, band %d: diagonal %s, "
+                             "|diagonal| %.6f far from the integer %d it is rescaled to",
+                             ik+1, isym+1, n+1, self.repmat[ik,isym,n,n], val[ik,isym,n],
+                             np.round(val[ik,isym,n]))
         diag[rescale] *= np.round(val[rescale])/val[rescale]
 
         if debug_print:
