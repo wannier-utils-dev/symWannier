@@ -1,10 +1,13 @@
 """Interpolated bands along kpoint_path (bands_plot), as wannier90's plot_interpolate_bands.
 
 The references are wannier90.x 3.1's own files: restart = plot from symWannier's
-prefix.chk, with bands_plot and use_ws_distance = .false.. Outside the test suite the
-four files were found byte for byte the same for GaAs and diamond, Fe_atom_proj, Sn
-(-s and -S) and Ni_atom_proj (-s), on paths with a break.
+prefix.chk, with bands_plot and write_hr, with use_ws_distance (its default) and
+without. Outside the test suite the four files and prefix_wsvec.dat were found byte
+for byte the same for every input of tests/inputs (-s and -S), on paths with a break;
+for graphene's 6x6x1 mesh, after the k-points of the win file were written exactly
+(wannier90 takes 0.1666666667 for 1/6, symWannier the fraction).
 """
+import hashlib
 import os
 import re
 
@@ -46,8 +49,40 @@ def read_band_dat(path):
     return np.array([np.loadtxt(b.splitlines()) for b in blocks if b.strip()])
 
 
-def run_gaas(tmp_path, copy_inputs):
+# GaAs_band.dat of wannier90.x 3.1, every 97th line, with use_ws_distance (the
+# default) and without: [x, E] of band 1 at k-points 1, 98, ..., then band 2 ...
+GAAS_BAND_LINES = list(range(0, 2201, 97))
+GAAS_BAND_WS = """0.00000000E+00 -0.33467164E+01 0.93392038E+00 -0.51070433E+01 0.18715400E+01 -0.29117220E+01
+0.28029952E+01 -0.26713943E+01 0.37329882E+01 -0.31429325E+01 0.46676270E+01 -0.40451687E+01
+0.30809744E+00 0.19377631E+01 0.12431591E+01 0.62625585E+01 0.21799801E+01 0.81094467E+00
+0.31097763E+01 0.11147756E+01 0.40398302E+01 0.10493788E+01 0.49769227E+01 0.57741115E+01
+0.61619489E+00 0.72090180E+01 0.15525159E+01 0.58042500E+01 0.24866700E+01 0.42266041E+01
+0.34165574E+01 0.64848388E+01 0.43486658E+01 0.36321010E+01
+0.92429233E+00 0.76252713E+01 0.18618726E+01 0.50564050E+01 0.27934083E+01 0.48549421E+01
+0.37233994E+01 0.60916002E+01 0.46579615E+01 0.68308908E+01"""
+GAAS_BAND_NO_WS = """0.00000000E+00 -0.33467164E+01 0.93392038E+00 -0.51061108E+01 0.18715400E+01 -0.30008744E+01
+0.28029952E+01 -0.26676401E+01 0.37329882E+01 -0.31051642E+01 0.46676270E+01 -0.40308745E+01
+0.30809744E+00 0.20035265E+01 0.12431591E+01 0.62081344E+01 0.21799801E+01 0.81040045E+00
+0.31097763E+01 0.10745651E+01 0.40398302E+01 0.87053625E+00 0.49769227E+01 0.57528381E+01
+0.61619489E+00 0.72077292E+01 0.15525159E+01 0.58042660E+01 0.24866700E+01 0.42270673E+01
+0.34165574E+01 0.64848388E+01 0.43486658E+01 0.38193688E+01
+0.92429233E+00 0.76252137E+01 0.18618726E+01 0.50560166E+01 0.27934083E+01 0.47575900E+01
+0.37233994E+01 0.60915037E+01 0.46579615E+01 0.68297963E+01"""
+# sha256 of GaAs_wsvec.dat of wannier90.x 3.1 without its first line (the date)
+GAAS_WSVEC_SHA256 = "2742df91afb10cbb1a97842a98d5afc8571e5d8e6d13d70ef9f50b017bf2539b"
+
+
+def band_lines(path):
+    """[x, E] of the lines GAAS_BAND_LINES of prefix_band.dat (the blank one left out)."""
+    lines = open(path).read().split("\n")
+    return np.array([lines[i].split() for i in GAAS_BAND_LINES if lines[i].strip()], dtype=float)
+
+
+def run_gaas(tmp_path, copy_inputs, keywords=""):
     copy_inputs("GaAs", tmp_path)
+    if keywords:
+        with open(tmp_path / "GaAs.win", "a") as fp:
+            fp.write(keywords)
     cwd = os.getcwd()
     try:
         os.chdir(tmp_path)
@@ -83,6 +118,25 @@ def test_bands_gaas(tmp_path, copy_inputs):
             on_mesh += 1
             assert np.allclose(bands[:, ip, 1], np.sort(eig[ik[0]]), atol=2e-7)
     assert on_mesh >= 5   # L, G, X, W and the others of the path
+
+    # use_ws_distance, wannier90's default: against wannier90.x's band.dat and wsvec.dat
+    ref = np.array(GAAS_BAND_WS.split(), dtype=float).reshape(-1, 2)
+    assert np.allclose(band_lines(out / "GaAs_band.dat"), ref, rtol=0, atol=2e-7)
+    wsvec = (out / "GaAs_wsvec.dat").read_text().split("\n", 1)
+    assert re.fullmatch(r"## written on \d\d\w{3}\d{4} at \d\d:\d\d:\d\d  with use_ws_distance=\.true\.", wsvec[0])
+    assert hashlib.sha256(wsvec[1].encode()).hexdigest() == GAAS_WSVEC_SHA256
+
+
+def test_bands_gaas_without_ws_distance(tmp_path, copy_inputs):
+    wann, _ = run_gaas(tmp_path, copy_inputs, "use_ws_distance = .false.\n")
+    out = tmp_path / wann.output_dir
+    ref = np.array(GAAS_BAND_NO_WS.split(), dtype=float).reshape(-1, 2)
+    assert np.allclose(band_lines(out / "GaAs_band.dat"), ref, rtol=0, atol=2e-7)
+    # as wannier90 writes it then: one shift, 0, for every R and pair
+    wsvec = (out / "GaAs_wsvec.dat").read_text().splitlines()
+    assert wsvec[0].endswith("  with use_ws_distance=.false.")
+    assert wsvec[1:4] == ["   -3    1    1    1    1", "    1", "    0    0    0"]
+    assert len(wsvec) == 1 + 3 * len(wann.ndegen) * wann.num_wann**2
 
 
 def test_band_path_with_breaks():

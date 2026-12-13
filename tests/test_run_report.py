@@ -67,7 +67,7 @@ def test_log_sections_and_tables(tmp_path, copy_inputs):
     assert "-0.000000" not in log
 
     assert re.search(r"^  total +\d+\.\d\d$", log, flags=re.M)
-    assert "\n  diamond_hr.dat\n  diamond_tb.dat\n  diamond.chk\n  diamond.json\n" in log
+    assert "\n  diamond_hr.dat\n  diamond_tb.dat\n  diamond_wsvec.dat\n  diamond.chk\n  diamond.json\n" in log
     # nothing about -P when -P is not used
     assert "projectability" not in log
 
@@ -82,7 +82,7 @@ def test_log_sections_and_tables(tmp_path, copy_inputs):
     assert sum(data["wannier_functions"]["spreads"]) == pytest.approx(parts["omega"], abs=1e-10)
     assert len(data["wannier_functions"]["centres"]) == 4
     assert data["disentanglement"] is None
-    assert data["files"] == ["diamond_hr.dat", "diamond_tb.dat", "diamond.chk", "diamond.json"]
+    assert data["files"] == ["diamond_hr.dat", "diamond_tb.dat", "diamond_wsvec.dat", "diamond.chk", "diamond.json"]
 
 
 def test_num_print_cycles_prints_the_centres(tmp_path, copy_inputs):
@@ -154,7 +154,7 @@ def test_second_run_reports_itself_only(run_wannier, monkeypatch):
     wann.run()
     wann.write_json()
     data = json.loads((workdir / "symwan" / "diamond.json").read_text())
-    assert data["files"] == ["diamond_hr.dat", "diamond_tb.dat", "diamond.chk", "diamond.json"]
+    assert data["files"] == ["diamond_hr.dat", "diamond_tb.dat", "diamond_wsvec.dat", "diamond.chk", "diamond.json"]
     iterations = [h["iteration"] for h in data["minimization"]["history"]]
     assert iterations == list(range(len(iterations)))
 

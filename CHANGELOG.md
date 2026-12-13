@@ -79,6 +79,11 @@ updating scripts or comparing with results of 1.1.0.
   wannier90 does: `prefix_band.dat`, `prefix_band.kpt`,
   `prefix_band.labelinfo.dat` and `prefix_band.gnu` (gnuplot format,
   `bands_plot_mode = s-k`, the R-vectors of `hr.dat`) (#38).
+- `use_ws_distance`, on by default as in wannier90 3.x and 4.x: the interpolated
+  bands put each `H_ij(R)` at the `R + T` (`T` a supercell vector) nearest to the
+  distance between the centres of `i` and `j`, and `prefix_wsvec.dat` is written
+  next to `hr.dat` with the shifts `T`, in wannier90's format.
+  `use_ws_distance = .false.` gives the bands of #38.
 - `write_xyz = .true.` writes `prefix_centres.xyz` as wannier90 does: atoms
   from `atoms_frac` or `atoms_cart` (in Angstrom or Bohr), labelled by their
   element symbol, and centres moved into the home cell with

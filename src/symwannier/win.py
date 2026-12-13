@@ -134,6 +134,11 @@ class Win:
         else:
             raise Exception('mp_grid is not defined')
 
+        # wannier90's default since 3.0: H_ij(R) is put at the R + T, T a supercell
+        # vector, nearest to tau_j - tau_i, for the interpolated bands and wsvec.dat
+        use_ws = self._get_param_keyword("use_ws_distance", None, dtype=str)
+        self.use_ws_distance = True if use_ws is None else self._as_logical("use_ws_distance", use_ws)
+
         # the search for the lattice vectors of the Wigner-Seitz supercell, as in
         # wannier90: one integer for all three directions, or three
         self.ws_distance_tol = self._get_param_keyword("ws_distance_tol", 1e-5, dtype=float)

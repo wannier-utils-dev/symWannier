@@ -189,7 +189,8 @@ def test_mpi_chk(tmp_path, copy_inputs, nproc, flags, kw):
 
 
 def test_mpi_bands(tmp_path, copy_inputs):
-    """prefix_band.*: H(R) is summed over the ranks, the bands are written by rank 0."""
+    """prefix_band.* and prefix_wsvec.dat: H(R) is summed over the ranks, the files are
+    written by rank 0."""
     from test_bands import read_band_dat
 
     material = "GaAs"
@@ -204,3 +205,6 @@ def test_mpi_bands(tmp_path, copy_inputs):
         assert a.with_name(a.name + ext).read_text() == b.with_name(b.name + ext).read_text()
     x, y = (read_band_dat(p.with_name(p.name + ".dat")) for p in (a, b))
     assert np.allclose(x, y, atol=1e-6)
+    # the shifts of use_ws_distance, from the centres of the run
+    w1, w2 = (d / wann.output_dir / f"{material}_wsvec.dat" for d in (ser, par))
+    assert w1.read_text().split("\n", 1)[1] == w2.read_text().split("\n", 1)[1]
