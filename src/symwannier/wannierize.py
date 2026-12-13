@@ -405,8 +405,8 @@ class Wannierize:
         if self.disentangle:
             rows += [("disentanglement", "projectability (-P)" if self.projectability_disentangle else "energy windows"),
                      ("outer window", _window(self.win.dis_win_min, self.win.dis_win_max))]
-            # dis_window uses the frozen window as it stands; -P only when it is given
-            if self.win.has_dis_froz_window or not self.projectability_disentangle:
+            # without dis_froz_max there is no frozen window
+            if self.win.has_dis_froz_window:
                 rows.append(("frozen window", _window(self.win.dis_froz_min, self.win.dis_froz_max)))
             rows.append(("dis_num_iter", self.win.dis_num_iter))
         else:
@@ -498,7 +498,7 @@ class Wannierize:
             parameters.update({
                 "dis_win": _bounds(win.dis_win_min, win.dis_win_max),
                 "dis_froz": (_bounds(win.dis_froz_min, win.dis_froz_max)
-                             if win.has_dis_froz_window or not self.projectability_disentangle else None),
+                             if win.has_dis_froz_window else None),
                 "dis_num_iter": int(win.dis_num_iter),
                 "dis_mix_ratio": float(win.dis_mix_ratio),
             })
@@ -996,8 +996,12 @@ class Wannierize:
 
     def dis_window(self):
         """Define energy windows for disentanglement."""
-        # array with self.nband size
-        self.index_froz = (self.eig.eig > self.win.dis_froz_min) & (self.eig.eig < self.win.dis_froz_max)
+        # array with self.nband size. Without dis_froz_max there is no frozen
+        # window, as in wannier90 (its +100000 placeholder would freeze every band)
+        if self.win.has_dis_froz_window:
+            self.index_froz = (self.eig.eig > self.win.dis_froz_min) & (self.eig.eig < self.win.dis_froz_max)
+        else:
+            self.index_froz = np.zeros(self.eig.eig.shape, dtype=bool)
         self.index_win = (self.eig.eig > self.win.dis_win_min) & (self.eig.eig < self.win.dis_win_max)
         self.index_nfroz = self.index_win & (~self.index_froz)
         self.len_nfroz = np.sum(self.index_nfroz, axis=1)

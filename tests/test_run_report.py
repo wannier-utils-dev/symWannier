@@ -3,6 +3,7 @@ import json
 import os
 import re
 
+import numpy as np
 import pytest
 
 from symwannier.wannierize import Wannierize, _window, main
@@ -156,3 +157,57 @@ def test_second_run_reports_itself_only(run_wannier, monkeypatch):
     assert data["files"] == ["diamond_hr.dat", "diamond_tb.dat", "diamond.json"]
     iterations = [h["iteration"] for h in data["minimization"]["history"]]
     assert iterations == list(range(len(iterations)))
+
+
+def _fe_energy_window(tmp_path, copy_inputs, froz):
+    """Fe_atom_proj with energy windows (-s), dis_froz_max replaced by froz (None: removed)."""
+    tmp_path.mkdir()
+    copy_inputs("Fe_atom_proj", tmp_path)
+    win = tmp_path / "Fe_atom_proj.win"
+    # 20 disentanglement iterations are enough to compare, and keep the test short
+    lines = [l for l in win.read_text().splitlines()
+             if not re.match(r"(?i)\s*(dis_froz_max|dis_num_iter)\b", l)]
+    lines.append("dis_num_iter = 20")
+    if froz is not None:
+        lines.append(f"dis_froz_max = {froz}")
+    win.write_text("\n".join(lines) + "\n")
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, log_level="WARNING")
+        wann.dis_window()
+        wann.dis_project()
+        wann.dis_extract()
+    finally:
+        os.chdir(cwd)
+    return wann
+
+
+def test_no_dis_froz_max_means_no_frozen_window(tmp_path, copy_inputs):
+    """Without dis_froz_max there is no frozen window, as in wannier90.
+
+    The +100000 placeholder used to freeze every band in the outer window, more than
+    num_wann, and dis_project stopped with a shape mismatch.
+    """
+    wann = _fe_energy_window(tmp_path / "a", copy_inputs, None)
+    assert not wann.win.has_dis_froz_window
+    assert not np.any(wann.index_froz)
+
+    # the same as a frozen window below every band
+    ref = _fe_energy_window(tmp_path / "b", copy_inputs, -10000)
+    assert not np.any(ref.index_froz)
+    assert np.allclose(wann.Umat_opt, ref.Umat_opt, atol=1e-12)
+
+    # the report and prefix.json name no frozen window
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path / "a")
+        main(["-s", "Fe_atom_proj"])
+    finally:
+        os.chdir(here)
+    out = tmp_path / "a" / "symwan"
+    log = (out / "Fe_atom_proj.log").read_text()
+    data = json.loads((out / "Fe_atom_proj.json").read_text())
+    assert re.search(r"^  disentanglement +energy windows$", log, flags=re.M)
+    assert "frozen window" not in log
+    assert data["parameters"]["dis_froz"] is None

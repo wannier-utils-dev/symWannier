@@ -91,6 +91,8 @@ updating scripts or comparing with results of 1.1.0.
   boundary are read correctly (#12).
 - The SVD is retried with LAPACK's `gesvd` when `gesdd` does not converge (#25).
 - The example scripts use the current commands (#27).
+- Disentanglement with energy windows and no `dis_froz_max` no longer stops with
+  a shape mismatch: there is then no frozen window, as in wannier90 (#35).
 
 ### Performance
 
