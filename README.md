@@ -139,9 +139,14 @@ that are one block of bands.
 interpolated along the path, as wannier90's bands_plot does: symwan/prefix_band.dat,
 prefix_band.kpt, prefix_band.labelinfo.dat and prefix_band.gnu (```gnuplot
 prefix_band.gnu``` plots them), with ```bands_num_points``` divisions on the first
-segment. H(k) is the Fourier sum over the R-vectors of prefix_hr.dat, which is what
-wannier90.x does with ```use_ws_distance = .false.```; its default since 3.0 is
-```.true.```, which can change the bands between the k-points of the mesh. Only the
+segment. H(k) is the Fourier sum of prefix_hr.dat with wannier90's
+```use_ws_distance```, on by default as in wannier90 3.x and 4.x: each H_ij(R) is put at
+the R + T, T a vector of the supercell of the k-mesh, nearest to the distance between
+the centres of i and j, which can change the bands between the k-points of the mesh by
+tenths of an eV. ```use_ws_distance = .false.``` in the win file sums over the R-vectors
+of prefix_hr.dat as they are. symwan/prefix_wsvec.dat holds the shifts T for every R
+and pair i, j, as wannier90 writes it with hr.dat, so that other programs can
+interpolate prefix_hr.dat in the same way. Only the
 gnuplot format and ```bands_plot_mode = s-k``` are written; ```bands_plot_project```
 is not supported. As in wannier90, labels are put in upper case and cut to 20
 characters; unlike it, prefix_band.gnu has all the tick labels on one line also

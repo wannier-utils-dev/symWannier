@@ -254,6 +254,7 @@ class Wannierize:
         self.file_u_dis_mat = seedname + "_u_dis.mat"
         self.file_chk = seedname + ".chk"
         self.file_band = seedname + "_band"
+        self.file_wsvec = seedname + "_wsvec.dat"
         self.file_centres_xyz = seedname + "_centres.xyz"
         self.file_json = seedname + ".json"
 
@@ -449,6 +450,7 @@ class Wannierize:
         _section("Output")
         self.write_hr()
         self.write_tb()
+        self.write_wsvec()
         if self.win.bands_plot:
             self.write_bands()
         if self.win.write_u_matrices:
@@ -1329,13 +1331,57 @@ class Wannierize:
                     #line += "{:15.10f}{:15.10f}".format(ham_r[i,j,irpts].real, ham_r[i,j,irpts].imag)
                     fp.write(line + "\n")
 
+    def calc_ws_shifts(self):
+        """The shifts T of use_ws_distance for the R-vectors of calc_irvec and the
+        Wannier centres (see _ws_shifts): ndeg[R, i, j] and the shifts T in that order. Found
+        once, again only when the R-vectors, the centres or the keywords change."""
+        self.calc_irvec()
+        win = self.win
+        a = win.unit_cell_cart if win.unit_cell_cart is not None else np.asarray(self.nnkp.a, dtype=float)
+        centres = np.asarray(self.r.real, dtype=float)
+        key = (self.irvec.tobytes(), centres.tobytes(), np.asarray(a, dtype=float).tobytes(),
+               tuple(win.mp_grid), tuple(win.ws_search_size), win.ws_distance_tol)
+        if getattr(self, "_ws_key", None) != key:
+            self._ws = _ws_shifts(self.irvec, centres, a, win.mp_grid, win.ws_search_size,
+                                  win.ws_distance_tol)
+            self._ws_key = key
+        return self._ws
+
+    def write_wsvec(self):
+        """prefix_wsvec.dat, as wannier90's ws_write_vec writes it with hr.dat: for each
+        R of hr.dat and each pair i, j, the number of shifts T and the shifts (in
+        lattice vectors), so that hr.dat can be interpolated as with use_ws_distance.
+        With use_ws_distance = .false., one shift 0 everywhere."""
+        if not self.kd.is_root:
+            return
+        self.calc_irvec()
+        use_ws = self.win.use_ws_distance
+        if use_ws:
+            ndeg, shifts = self.calc_ws_shifts()
+        date = datetime.datetime.now().strftime("%d%b%Y at %H:%M:%S")
+        pos = 0
+        with self._open_output(self.file_wsvec) as fp:
+            # wannier90's time is 9 characters, the last a blank
+            fp.write("## written on {}  with use_ws_distance=.{}.\n".format(date, "true" if use_ws else "false"))
+            for ir, r in enumerate(self.irvec):
+                for i, j in itertools.product(range(self.num_wann), repeat=2):
+                    fp.write("{:5d}{:5d}{:5d}{:5d}{:5d}\n".format(*r, i + 1, j + 1))
+                    if not use_ws:
+                        fp.write("    1\n    0    0    0\n")
+                        continue
+                    fp.write("{:5d}\n".format(ndeg[ir, i, j]))
+                    for t in shifts[pos:pos + ndeg[ir, i, j]]:
+                        fp.write("{:5d}{:5d}{:5d}\n".format(*t))
+                    pos += ndeg[ir, i, j]
+
     def write_bands(self):
         """Bands interpolated along kpoint_path, written as wannier90's bands_plot does
         (plot_interpolate_bands, gnuplot format): prefix_band.dat, prefix_band.kpt,
         prefix_band.labelinfo.dat and prefix_band.gnu.
 
-        H(k) is the Fourier sum of hr.dat, over its R-vectors with their degeneracies,
-        as wannier90 does with use_ws_distance = .false.. Collective under MPI.
+        H(k) is the Fourier sum of hr.dat, over its R-vectors with their degeneracies;
+        with use_ws_distance (the default, as in wannier90), H_ij(R) is put at the
+        R + T nearest to tau_j - tau_i (see _ws_shifts). Collective under MPI.
         """
         win = self.win
         if "cut" in win.bands_plot_mode:
@@ -1355,8 +1401,13 @@ class Wannierize:
         a = win.unit_cell_cart if win.unit_cell_cart is not None else np.asarray(self.nnkp.a, dtype=float)
         recip = 2 * np.pi * np.linalg.inv(a).T
         path = _band_path(win.kpoint_path, recip, win.bands_num_points)
-        phase = np.exp(2j * np.pi * path["kpts"] @ self.irvec.T) / self.ndegen
-        ham_k = np.einsum("kr,ijr->kij", phase, ham_r, optimize=True)
+        if win.use_ws_distance:
+            vecs, ham = _ws_hamiltonian(ham_r, self.irvec, self.ndegen, *self.calc_ws_shifts())
+            phase = np.exp(2j * np.pi * path["kpts"] @ vecs.T)
+            ham_k = np.einsum("kv,ijv->kij", phase, ham, optimize=True)
+        else:
+            phase = np.exp(2j * np.pi * path["kpts"] @ self.irvec.T) / self.ndegen
+            ham_k = np.einsum("kr,ijr->kij", phase, ham_r, optimize=True)
         eig = np.linalg.eigvalsh(ham_k)            # [k, band], ascending as ZHPEVX
         xval = path["xval"]
 
@@ -1684,6 +1735,83 @@ class Wannierize:
             record(fp, np.asarray(self.r.real, dtype=float))         # wannier_centres(i, j)
             record(fp, np.asarray(self.spreads.real, dtype=float))
             fp.close()
+
+
+# wannier90's ndegenx: it stops when more shifts than this are equally near
+_WS_NDEGENX = 8
+
+
+def _ws_shifts(irvec, centres, a, mp_grid, size, tol, chunk=200000):
+    """The supercell shifts of use_ws_distance, as wannier90's ws_translate_dist finds
+    them (R_wz_sc, with R0 = 0).
+
+    For each R and pair i, j, with r = R + tau_j - tau_i (Angstrom), the shift T among
+    the superlattice vectors (n_a mp_grid_a, |n_a| <= size_a + 1) that makes |r + T|
+    smallest is found first, the first in the order of the loop on a tie; if that
+    length is below tol, T alone is taken. Otherwise T + T' is taken for every T'
+    that gives the same length to within tol (Angstrom, on the length).
+
+    Returns ndeg[R, i, j] and the shifts (in lattice vectors) of all R, i, j in that
+    order, ndeg[R, i, j] of them each: shifts[sum(ndeg), 3]. The pairs are taken
+    `chunk` at a time, so that memory stays near the size of the result.
+    """
+    nr, nw = len(irvec), len(centres)
+    a = np.asarray(a, dtype=float)
+    ainv = np.linalg.inv(a)
+    sup = np.array(list(itertools.product(*[range(-size[d]-1, size[d]+2) for d in range(3)]))) * mp_grid
+    step = max(1, chunk // (nw * nw))
+    ndeg_all = np.zeros((nr, nw, nw), dtype=int)
+    shifts_all = []
+    for r0 in range(0, nr, step):
+        rc = irvec[r0:r0 + step]
+        # -tau_i + (R + tau_j), as wannier90 sums it
+        r_in = ((rc @ a)[:, None, None, :] + centres[None, None, :, :]) - centres[None, :, None, :]
+        r_in = r_in.reshape(-1, 3)
+        n = len(r_in)
+
+        f_in = r_in @ ainv
+        r_bz = r_in.copy()
+        d2_bz = np.sum(r_bz**2, axis=1)
+        t_bz = np.zeros((n, 3), dtype=int)
+        for t in sup:
+            r = (f_in + t) @ a
+            d2 = np.sum(r**2, axis=1)
+            m = d2 < d2_bz
+            r_bz[m], d2_bz[m], t_bz[m] = r[m], d2[m], t
+
+        ndeg = np.zeros(n, dtype=int)
+        shifts = np.zeros((n, _WS_NDEGENX, 3), dtype=int)
+        near = d2_bz < tol**2
+        ndeg[near] = 1
+        shifts[near, 0] = t_bz[near]
+        f_bz = r_bz @ ainv
+        dist_bz = np.sqrt(d2_bz)
+        for t in sup:
+            r = (f_bz + t) @ a
+            m = (np.abs(np.sqrt(np.sum(r**2, axis=1)) - dist_bz) < tol) & ~near
+            if np.any(ndeg[m] >= _WS_NDEGENX):
+                raise RuntimeError("use_ws_distance: more than {} equivalent positions at the same "
+                                   "distance (wannier90 stops here too)".format(_WS_NDEGENX))
+            shifts[m, ndeg[m]] = t_bz[m] + t
+            ndeg[m] += 1
+        ndeg_all[r0:r0 + len(rc)] = ndeg.reshape(len(rc), nw, nw)
+        shifts_all.append(shifts[np.arange(_WS_NDEGENX) < ndeg[:, None]])
+    return ndeg_all, np.concatenate(shifts_all).reshape(-1, 3)
+
+
+def _ws_hamiltonian(ham_r, irvec, ndegen, ndeg, shifts):
+    """H_ij(R) of hr.dat spread over R + T, ndeg and T as _ws_shifts returns them, with the weight
+    1/(ndegen(R) ndeg_ij(R)) of wannier90's plot_interpolate_bands. Returns the lattice
+    vectors v and H'[i, j, v], with H(k) = sum_v exp(2 pi i k.v) H'[:, :, v]."""
+    nw = ham_r.shape[0]
+    ir, i, j = np.nonzero(ndeg)
+    count = ndeg[ir, i, j]
+    ir, i, j = np.repeat(ir, count), np.repeat(i, count), np.repeat(j, count)
+    vec = irvec[ir] + shifts
+    vecs, idx = np.unique(vec, axis=0, return_inverse=True)
+    ham = np.zeros((nw, nw, len(vecs)), dtype=complex)
+    np.add.at(ham, (i, j, idx.ravel()), ham_r[i, j, ir] / (ndegen[ir] * ndeg[ir, i, j]))
+    return vecs, ham
 
 
 def _band_path(segments, recip, num_points):
