@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from symwannier.wannierize import main
+from symwannier.wannierize import Wannierize, _window, main
 
 
 def _run_main(tmp_path, copy_inputs, args, material="diamond", win_extra="", **keywords):
@@ -135,3 +135,21 @@ def test_no_disentanglement_iterations_and_a_large_window(tmp_path, copy_inputs)
     assert data["parameters"]["dis_win"] == [-20.0, 100001.0]
     assert re.search(r"^  outer window +-20.0000 to 100001.0000 eV$", log, flags=re.M)
     assert "did not converge" not in log
+
+
+def test_window_bounds():
+    """Only Win's default on its own side means no bound."""
+    assert _window(-100000, 100000) == "-inf to +inf eV"
+    assert _window(100000, 100001) == "100000.0000 to 100001.0000 eV"
+    assert _window(-20, -100000) == "-20.0000 to -100000.0000 eV"
+
+
+def test_second_run_reports_itself_only(run_wannier, monkeypatch):
+    wann, workdir = run_wannier("diamond", lsym=True)
+    monkeypatch.chdir(workdir)   # the output directory is relative to it
+    wann.run()
+    wann.write_json()
+    data = json.loads((workdir / "symwan" / "diamond.json").read_text())
+    assert data["files"] == ["diamond_hr.dat", "diamond_tb.dat", "diamond.json"]
+    iterations = [h["iteration"] for h in data["minimization"]["history"]]
+    assert iterations == list(range(len(iterations)))

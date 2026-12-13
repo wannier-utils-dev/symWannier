@@ -285,6 +285,9 @@ class Wannierize:
         """
         main subroutine
         """
+        # a second run() of the same object reports itself only
+        self._written, self._dis_history, self._history = [], [], []
+        self._dis_converged = self._min_status = None
         self._print_parameters()
         # disentanglement. minimize omega_I
         if self.disentangle:
@@ -475,8 +478,8 @@ class Wannierize:
         }
         if self.disentangle:
             parameters.update({
-                "dis_win": [_bound(win.dis_win_min), _bound(win.dis_win_max)],
-                "dis_froz": ([_bound(win.dis_froz_min), _bound(win.dis_froz_max)]
+                "dis_win": _bounds(win.dis_win_min, win.dis_win_max),
+                "dis_froz": (_bounds(win.dis_froz_min, win.dis_froz_max)
                              if win.has_dis_froz_window or not self.projectability_disentangle else None),
                 "dis_num_iter": int(win.dis_num_iter),
                 "dis_mix_ratio": float(win.dis_mix_ratio),
@@ -511,7 +514,8 @@ class Wannierize:
             },
             "spread": {"omega_i": omega_i, "omega_d": omega_d, "omega_od": omega_od,
                        "omega": omega_i + omega_d + omega_od},
-            "files": [os.path.basename(f) for f in self._written] + [os.path.basename(self.file_json)],
+            # once each, also when write_json is called again
+            "files": list(dict.fromkeys(os.path.basename(f) for f in self._written + [self.file_json])),
         }
         with self._open_output(self.file_json) as fp:
             json.dump(data, fp, indent=1)
@@ -1414,20 +1418,20 @@ def _section(title):
     print("\n== {} ==".format(title))
 
 
-# Win's defaults for a window bound that the win file does not set
-_NO_BOUND = (-100000, 100000)
+# Win's defaults for the lower and upper bound of a window the win file does not set
+_NO_LOWER, _NO_UPPER = -100000, 100000
+
+
+def _bounds(lo, hi):
+    """A window for prefix.json: None for a bound left at Win's default, which means no bound."""
+    return [None if lo == _NO_LOWER else float(lo), None if hi == _NO_UPPER else float(hi)]
 
 
 def _window(lo, hi):
-    """An energy window for the parameter table; Win's +-100000 eV is no bound at all."""
-    def bound(x):
-        return "{:.4f}".format(x) if x not in _NO_BOUND else ("-inf" if x < 0 else "+inf")
-    return "{} to {} eV".format(bound(lo), bound(hi))
-
-
-def _bound(x):
-    """A window bound for prefix.json: None for Win's +-100000 eV, which means no bound."""
-    return float(x) if x not in _NO_BOUND else None
+    """An energy window for the parameter table."""
+    lo, hi = _bounds(lo, hi)
+    return "{} to {} eV".format("-inf" if lo is None else "{:.4f}".format(lo),
+                                "+inf" if hi is None else "{:.4f}".format(hi))
 
 
 class _LevelFormatter(logging.Formatter):
