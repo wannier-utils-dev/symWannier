@@ -130,12 +130,12 @@ def test_bands_plot_input_errors(tmp_path, copy_inputs, keywords, message):
         Win(str(tmp_path / "diamond"))
 
 
-# a path as wannier90.x 3.1 reads it: GaAs_band.labelinfo.dat with this path gave
+# a path as wannier90.x 3.1 reads it ('x' in quotes): GaAs_band.labelinfo.dat with this path gave
 # G 1, X 11, L 20, ABCDEFGHIJKLMNOPQRST 21 (at -0.0 0 0), W 32, and the tick L|ABCDEFGHIJKLMNOPQR
 CASE_PATH = """bands_plot = .true.
 bands_num_points = 10
 begin kpoint_path
-g 0.0 0.0 0.0  x 0.5 0.0 0.5
+g 0.0 0.0 0.0  'x' 0.5 0.0 0.5
 X 0.5 0.0 0.5  l 0.5 0.5 0.5
 ABCDEFGHIJKLMNOPQRSTUVW -0.0 0.0 0.0  W 0.5 0.25 0.75
 end kpoint_path
@@ -157,3 +157,11 @@ def test_band_path_labels_as_wannier90(tmp_path, copy_inputs):
     assert path["glabel"] == ["G", "X", "L|ABCDEFGHIJKLMNOPQR", "W"]
     assert np.signbit(path["kpts"][20][0])
     assert "{:12.6f}".format(path["kpts"][20][0]) == "   -0.000000"
+
+
+def test_short_first_segment_is_a_segment(tmp_path, copy_inputs):
+    copy_inputs("diamond", tmp_path)
+    win = tmp_path / "diamond.win"
+    win.write_text(win.read_text() + "bands_plot = .true.\nbegin kpoint_path\n"
+                   "G 0.5 0 0 X 0.500004 0 0\nend kpoint_path\n")
+    assert len(Win(str(tmp_path / "diamond")).kpoint_path) == 1

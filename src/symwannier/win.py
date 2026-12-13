@@ -124,7 +124,7 @@ class Win:
             if self.bands_num_points < 1:
                 raise ValueError("bands_num_points must be positive")
             # the other segments are divided in proportion to the first one
-            if np.allclose(self.kpoint_path[0][1], self.kpoint_path[0][3]):
+            if np.array_equal(self.kpoint_path[0][1], self.kpoint_path[0][3]):
                 raise ValueError("the first segment of kpoint_path has no length")
 
         p = self._get_param_keyword("mp_grid", dtype = str)
@@ -178,8 +178,10 @@ class Win:
             w = line.replace(",", " ").split()
             if len(w) < 8:
                 raise ValueError("cannot read the kpoint_path line: {}".format(line))
-            path.append((w[0].upper()[:20], np.array(w[1:4], dtype=float),
-                         w[4].upper()[:20], np.array(w[5:8], dtype=float)))
+            # a Fortran list-directed read also takes a label in quotes
+            label = lambda s: s.strip("'\"").upper()[:20]
+            path.append((label(w[0]), np.array(w[1:4], dtype=float),
+                         label(w[4]), np.array(w[5:8], dtype=float)))
         return path
 
     def _read_atoms(self):
