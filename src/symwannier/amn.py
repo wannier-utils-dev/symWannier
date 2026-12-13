@@ -99,11 +99,29 @@ class Amn():
         unitary (see Sym.check_repmat), in which case the average shrinks the affected
         bands instead of improving them.
 
-        Returns the relative deviation from G_k symmetry.
+        The bands whose degenerate multiplet is cut by num_bands (Sym.cut_bands) are
+        left out of the check: repmat is not unitary for them, so the G_k average
+        cannot reproduce them whatever Amn is, and counting them would hide a real
+        asymmetry of the other bands behind theirs (or report one that is not there).
+        They are listed separately; whether they matter is decided by the outer
+        window, in Mmn.check_bands.
+
+        Returns the relative deviation from G_k symmetry of the bands checked.
         """
         amn_sym = self._symmetrize_Gk_internal(amn)
-        norm = np.linalg.norm(amn)
-        diff = np.linalg.norm(amn_sym - amn) / norm if norm > 0 else 0.0
+        cut = getattr(self.sym, "cut_bands", None)
+        if cut is None or cut.shape != amn.shape[:2]:
+            cut = np.zeros(amn.shape[:2], dtype=bool)
+        dev = amn_sym - amn
+        norm = np.linalg.norm(amn[~cut])
+        diff = np.linalg.norm(dev[~cut]) / norm if norm > 0 else 0.0
+        if np.any(cut):
+            self.log.info(
+                "Amn G_k symmetry: left out %s, of degenerate multiplets cut by num_bands "
+                "(relative deviation %.5e with them)",
+                ", ".join("band %d at irreducible k-point %d" % (n+1, iks+1)
+                          for iks, n in np.argwhere(cut)),
+                np.linalg.norm(dev) / np.linalg.norm(amn))
         if diff > thr:
             self.log.warning(
                 "Amn is not symmetric under G_k (relative deviation %.5e)", diff)

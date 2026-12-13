@@ -4,6 +4,7 @@ Expand Wannier input files using symmetry information:
 prefix.immn, prefix.iamn, prefix.ieig, prefix.isym => prefix.mmn, prefix.amn, prefix.eig
 """
 
+import os
 import sys
 import argparse
 import logging
@@ -13,6 +14,7 @@ from symwannier.sym import Sym
 from symwannier.amn import Amn
 from symwannier.mmn import Mmn
 from symwannier.eig import Eig
+from symwannier.win import Win
 from symwannier.dmn import Dmn
 from symwannier.spn import Spn
 from symwannier.kdist import world_comm
@@ -82,8 +84,19 @@ def main(argv=None, for_cli=False):
     mmn = Mmn(file_mmn=prefix+".immn", nnkp=nnkp, sym=sym, log=log)
     mmn.write_mmn(prefix+".mmn")
 
-    # which bands the expansion reproduces, and the outer window that keeps to them
-    mmn.check_bands(eig=eig.eig)
+    # which bands the expansion reproduces, and the outer window that keeps to them.
+    # wannier90.x takes the window from prefix.win; without disentanglement, or
+    # without the file, every band counts as used
+    window = None
+    if os.path.exists(prefix + ".win"):
+        try:
+            win = Win(prefix, log=log)
+        except Exception as e:
+            log.info("%s.win could not be read (%s); every band counts as used", prefix, e)
+        else:
+            if mmn.num_bands > win.num_wann:
+                window = (win.dis_win_min, win.dis_win_max if win.has_dis_win_max else None)
+    mmn.check_bands(eig=eig.eig, window=window)
 
     # Spn
     if args.spn:

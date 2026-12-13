@@ -79,7 +79,11 @@ updating scripts or comparing with results of 1.1.0.
   and the final centres, spreads and Omega of the run, for scripts (#33).
 - Warnings when the representation matrices are not unitary (a degenerate
   multiplet cut by `num_bands`) and when the outer window reaches above the
-  bands the expansion reproduces (#15, #16).
+  bands the expansion reproduces (#15, #16). These are one warning, given only
+  when such bands are inside the outer window (a line of information otherwise);
+  without `dis_win_max` the window reaches the highest eigenvalue, as in
+  wannier90. The bands of a cut multiplet are left out of the Amn G_k check,
+  which reported them as an asymmetry of Amn (#34).
 
 ### Fixed
 

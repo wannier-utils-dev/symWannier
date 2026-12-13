@@ -46,21 +46,26 @@ def test_repmat_unitary(test_data_dir, material, caplog):
     ],
 )
 def test_repmat_not_unitary_is_reported(test_data_dir, material, kpoint, bands, caplog):
-    """A multiplet cut by num_bands makes repmat non-unitary and must be reported.
+    """A multiplet cut by num_bands makes repmat non-unitary and must be recorded.
 
     The G_k average of Amn/Umat is then not a projector any more, so the affected
-    bands are shrunk instead of symmetrized.
+    bands are shrunk instead of symmetrized. Sym keeps them in cut_bands and logs
+    them at DEBUG only: whether they matter depends on the outer window, and
+    Mmn.check_bands, which knows it, is the one to warn.
     """
-    with caplog.at_level("WARNING"):
+    with caplog.at_level("DEBUG"):
         sym = read_sym(test_data_dir, material)
 
     assert "not unitary" in caplog.text
     for n in bands:
         assert f"band {n} keeps only" in caplog.text
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+    iks = np.flatnonzero(np.all(np.isclose(sym.irr_kpoints, kpoint), axis=1))[0]
+    assert np.argwhere(sym.cut_bands).tolist() == [[iks, n - 1] for n in bands]
 
     # the reported bands are exactly the ones losing norm under the little group
-    iks = np.flatnonzero(np.all(np.isclose(sym.irr_kpoints, kpoint), axis=1))[0]
-    d = sym.repmat[iks, sym.little_group(iks), :, :]
+    d =sym.repmat[iks, sym.little_group(iks), :, :]
     norm = np.real(np.einsum("hmn,hmn->hn", np.conj(d), d))
     assert np.flatnonzero(np.min(norm, axis=0) < 1 - 1e-6).tolist() == [n - 1 for n in bands]
 
@@ -89,5 +94,6 @@ def test_amn_is_checked_not_symmetrized_on_read(test_data_dir, caplog):
     # a band with a complete multiplet is unaffected either way
     assert np.isclose(np.linalg.norm(amn.amn[ik, 2, :]), 0.526530, atol=1e-6)
 
-    # the deviation from G_k symmetry is reported
-    assert "Amn is not symmetric under G_k" in caplog.text
+    # band 16 is left out of the G_k check (test_cut_multiplet.py), and the rest of
+    # Amn is G_k symmetric
+    assert "Amn is not symmetric under G_k" not in caplog.text

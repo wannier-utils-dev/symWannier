@@ -106,7 +106,9 @@ def test_disentanglement_table(tmp_path, copy_inputs):
     assert re.search(r"^  disentanglement +projectability \(-P\)$", log, flags=re.M)
     assert "projectability stats" in log
     # the warnings of the inputs carry their level
-    assert re.search(r"^WARNING: dis_win_max = 100 of Fe_atom_proj.win is above", log, flags=re.M)
+    # (the window is reported in the warning of Mmn.check_bands, fix/cut-multiplet)
+    assert re.search(r"^WARNING: the symmetry expansion does not reproduce the highest bands", log, flags=re.M)
+    assert re.search(r"^WARNING:   \d+ of these bands, at \d+ k-points, are inside the outer window \(dis_win_max = 100\)", log, flags=re.M)
 
     # this input disentangles only (num_iter = 0): not run, which is not a failure
     assert data["parameters"]["num_iter"] == 0
