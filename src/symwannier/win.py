@@ -104,6 +104,29 @@ class Win:
         translate = self._get_param_keyword("translate_home_cell", None, dtype=str)
         self.translate_home_cell = False if translate is None else self._as_logical("translate_home_cell", translate)
 
+        # interpolated bands along kpoint_path (wannier90's plot_interpolate_bands)
+        bands_plot = self._get_param_keyword("bands_plot", None, dtype=str)
+        self.bands_plot = False if bands_plot is None else self._as_logical("bands_plot", bands_plot)
+        self.bands_num_points = self._get_param_keyword("bands_num_points", 100, dtype=int)
+        self.bands_plot_format = self._get_param_keyword("bands_plot_format", "gnuplot", dtype=str).lower()
+        self.bands_plot_mode = self._get_param_keyword("bands_plot_mode", "s-k", dtype=str).lower()
+        self.bands_plot_project = self._get_param_keyword("bands_plot_project", None, dtype=str)
+        self.kpoint_path = self._read_kpoint_path()
+        self.unit_cell_cart = self._read_unit_cell()
+        if self.bands_plot:
+            if self.kpoint_path is None:
+                raise ValueError("bands_plot = .true. needs a kpoint_path block")
+            if "gnu" not in self.bands_plot_format and "xmgr" not in self.bands_plot_format:
+                raise ValueError("bands_plot_format = {} is not recognised".format(self.bands_plot_format))
+            if "s-k" not in self.bands_plot_mode and "cut" not in self.bands_plot_mode:
+                raise ValueError("bands_plot_mode = {} is not recognised".format(self.bands_plot_mode))
+            # wannier90 takes 0 as well, and draws nothing sensible from it
+            if self.bands_num_points < 1:
+                raise ValueError("bands_num_points must be positive")
+            # the other segments are divided in proportion to the first one
+            if np.array_equal(self.kpoint_path[0][1], self.kpoint_path[0][3]):
+                raise ValueError("the first segment of kpoint_path has no length")
+
         p = self._get_param_keyword("mp_grid", dtype = str)
         if p is not None:
             # as wannier90 reads a vector: separated by blanks or commas
@@ -126,6 +149,40 @@ class Win:
         if block is not None:
             raise ValueError("begin {} has no end {}".format(name, name))
         return None
+
+    def _read_unit_cell(self):
+        """The lattice vectors (rows) of unit_cell_cart in Angstrom, or None without the
+        block. prefix.nnkp has them to 7 decimals only."""
+        lines = self._get_block("unit_cell_cart")
+        if lines is None:
+            return None
+        scale = 1.0
+        if len(lines[0].split()) == 1:
+            unit = lines.pop(0).lower()
+            if unit.startswith("bohr"):
+                scale = BOHR_ANGSTROM
+            elif not unit.startswith("ang"):
+                raise ValueError("unknown unit {} in unit_cell_cart".format(unit))
+        return np.array([[float(x) for x in line.split()[:3]] for line in lines]).reshape(3, 3) * scale
+
+    def _read_kpoint_path(self):
+        """The segments of kpoint_path as (label, k, label, k), k in crystal coordinates,
+        or None without the block. The labels are in upper case and cut to 20
+        characters, as wannier90 has them (character(len=20), uppercased for the plot),
+        so that x and X are one point of the path."""
+        block = self._get_block("kpoint_path")
+        if block is None:
+            return None
+        path = []
+        for line in block:
+            w = line.replace(",", " ").split()
+            if len(w) < 8:
+                raise ValueError("cannot read the kpoint_path line: {}".format(line))
+            # a Fortran list-directed read also takes a label in quotes
+            label = lambda s: s.strip("'\"").upper()[:20]
+            path.append((label(w[0]), np.array(w[1:4], dtype=float),
+                         label(w[4]), np.array(w[5:8], dtype=float)))
+        return path
 
     def _read_atoms(self):
         """Atom symbols and positions from atoms_frac or atoms_cart.

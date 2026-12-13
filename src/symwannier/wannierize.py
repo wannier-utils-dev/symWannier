@@ -253,6 +253,7 @@ class Wannierize:
         self.file_u_mat = seedname + "_u.mat"
         self.file_u_dis_mat = seedname + "_u_dis.mat"
         self.file_chk = seedname + ".chk"
+        self.file_band = seedname + "_band"
         self.file_centres_xyz = seedname + "_centres.xyz"
         self.file_json = seedname + ".json"
 
@@ -448,6 +449,8 @@ class Wannierize:
         _section("Output")
         self.write_hr()
         self.write_tb()
+        if self.win.bands_plot:
+            self.write_bands()
         if self.win.write_u_matrices:
             self.write_u_matrices()
         self.write_chk()
@@ -1292,6 +1295,66 @@ class Wannierize:
                     #line += "{:15.10f}{:15.10f}".format(ham_r[i,j,irpts].real, ham_r[i,j,irpts].imag)
                     fp.write(line + "\n")
 
+    def write_bands(self):
+        """Bands interpolated along kpoint_path, written as wannier90's bands_plot does
+        (plot_interpolate_bands, gnuplot format): prefix_band.dat, prefix_band.kpt,
+        prefix_band.labelinfo.dat and prefix_band.gnu.
+
+        H(k) is the Fourier sum of hr.dat, over its R-vectors with their degeneracies,
+        as wannier90 does with use_ws_distance = .false.. Collective under MPI.
+        """
+        win = self.win
+        if "cut" in win.bands_plot_mode:
+            self.log.warning("bands_plot_mode = cut is not supported; the bands are those of s-k")
+        if "gnu" not in win.bands_plot_format:
+            self.log.warning("bands_plot_format = %s is not supported; the bands are written for gnuplot",
+                             win.bands_plot_format)
+        if win.bands_plot_project is not None:
+            self.log.warning("bands_plot_project is not supported; the bands are written without projections")
+        self.calc_irvec()
+        ham_r, _ = self.calc_ham_r()
+        if not self.kd.is_root:
+            return
+
+        # the distances along the path from the lattice of the win file, as wannier90
+        # has it (prefix.nnkp's has 7 decimals)
+        a = win.unit_cell_cart if win.unit_cell_cart is not None else np.asarray(self.nnkp.a, dtype=float)
+        recip = 2 * np.pi * np.linalg.inv(a).T
+        path = _band_path(win.kpoint_path, recip, win.bands_num_points)
+        phase = np.exp(2j * np.pi * path["kpts"] @ self.irvec.T) / self.ndegen
+        ham_k = np.einsum("kr,ijr->kij", phase, ham_r, optimize=True)
+        eig = np.linalg.eigvalsh(ham_k)            # [k, band], ascending as ZHPEVX
+        xval = path["xval"]
+
+        with self._open_output(self.file_band + ".dat") as fp:
+            for band in eig.T:
+                for x, e in zip(xval, band):
+                    fp.write(_fortran_e(x) + _fortran_e(e) + "\n")
+                fp.write("  \n")
+        with self._open_output(self.file_band + ".kpt") as fp:
+            fp.write("{:12d}\n".format(len(xval)))
+            for k in path["kpts"]:
+                fp.write("{:12.6f}{:12.6f}{:12.6f}   1.0\n".format(*k))
+        with self._open_output(self.file_band + ".labelinfo.dat") as fp:
+            for label, i, x in path["special"]:
+                fp.write("{:<20s}   {:10d}   {:18.10f}{:18.10f}{:18.10f}{:18.10f}\n".format(
+                    label, i + 1, x, *path["kpts"][i]))
+        # the plot script, as plot_interpolate_gnuplot writes it
+        emin, emax = eig.min() - 1, eig.max() + 1
+        ends = np.cumsum(path["length"])
+        glabel = path["glabel"]
+        with self._open_output(self.file_band + ".gnu") as fp:
+            fp.write("set style data dots\nset nokey\n")
+            fp.write("set xrange [0:{:8.5f}]\n".format(xval[-1]))
+            fp.write("set yrange [{:9.5f} :{:9.5f}]\n".format(emin, emax))
+            for x in ends[:-1]:
+                fp.write("set arrow from {:8.5f},{:10.5f} to {:8.5f},{:10.5f} nohead\n".format(x, emin, x, emax))
+            tics = ['"{}" {:8.5f}'.format(g, x) for g, x in zip(glabel, np.concatenate([[0.0], ends]))]
+            fp.write("set xtics (" + ",".join(tics) + ")\n")
+            fp.write(' plot "{}.dat"\n'.format(os.path.basename(self.file_band)))
+        self.log.info("bands along kpoint_path: %d k-points, from the R-vectors of hr.dat "
+                      "(as wannier90 with use_ws_distance = .false.)", len(xval))
+
     def write_tb(self):
         self.calc_irvec()
         ham_r, fac = self.calc_ham_r()
@@ -1587,6 +1650,53 @@ class Wannierize:
             record(fp, np.asarray(self.r.real, dtype=float))         # wannier_centres(i, j)
             record(fp, np.asarray(self.spreads.real, dtype=float))
             fp.close()
+
+
+def _band_path(segments, recip, num_points):
+    """The k-points of wannier90's band plot along kpoint_path (plot_interpolate_bands).
+
+    segments are (label, k, label, k) in crystal coordinates and recip the reciprocal
+    vectors (rows, 1/Angstrom). The first segment gets num_points divisions, the others
+    in proportion to their length; a segment that does not start where the last one
+    ended (point or label) starts with a point of its own, at the same distance.
+    Returns the k-points, their distances along the path (xval), the segment lengths,
+    the special points (label, index, xval) of labelinfo.dat and the labels of the plot.
+    """
+    metric = recip @ recip.T
+    length = np.array([np.sqrt((k1 - k0) @ metric @ (k1 - k0)) for _, k0, _, k1 in segments])
+    npts = [num_points] + [int(np.floor(num_points * l / length[0] + 0.5)) for l in length[1:]]
+    first = [True] + [np.sum((segments[i - 1][3] - segments[i][1])**2) > 1e-6
+                      or segments[i - 1][2] != segments[i][0] for i in range(1, len(segments))]
+    kpts, xval, special = [], [], []
+    for (l0, k0, l1, k1), n, l, f in zip(segments, npts, length, first):
+        if f:
+            xval.append(xval[-1] if xval else 0.0)
+            kpts.append(k0)
+            special.append((l0, len(kpts) - 1, xval[-1]))
+        for j in range(1, n + 1):
+            xval.append(xval[-1] + l / n if xval else 0.0)
+            kpts.append(k0 + (k1 - k0) * (j / n))   # j / n first, as wannier90
+        special.append((l1, len(kpts) - 1, xval[-1]))
+    kpts[-1] = segments[-1][3]
+    glabel = [segments[0][0]]
+    for i in range(1, len(segments)):
+        a, b = segments[i - 1][2], segments[i][0]
+        glabel.append(a if a == b else (a + "|" + b)[:20])   # character(len=20) in wannier90
+    glabel.append(segments[-1][2])
+    return dict(kpts=np.array(kpts), xval=np.array(xval), length=length,
+                special=special, glabel=glabel)
+
+
+def _fortran_e(x, w=16, d=8):
+    """x in Fortran's Ew.d format, as in 0.12345678E+01."""
+    if x == 0:
+        s = ("-" if np.signbit(x) else "") + "0." + "0" * d + "E+00"
+    else:
+        mant, exp = "{:.{}e}".format(abs(x), d - 1).split("e")
+        s = "0." + mant.replace(".", "") + "E{:+03d}".format(int(exp) + 1)
+        if x < 0:
+            s = "-" + s
+    return s.rjust(w)
 
 
 def _section(title):

@@ -133,6 +133,19 @@ win file for wannier90.x 3.x. With ```-P``` the outer window can leave bands out
 its middle; wannier90.x and postw90.x follow it, but WannierBerri reads only windows
 that are one block of bands.
 
+```bands_plot = .true.``` with a ```kpoint_path``` block writes the bands
+interpolated along the path, as wannier90's bands_plot does: symwan/prefix_band.dat,
+prefix_band.kpt, prefix_band.labelinfo.dat and prefix_band.gnu (```gnuplot
+prefix_band.gnu``` plots them), with ```bands_num_points``` divisions on the first
+segment. H(k) is the Fourier sum over the R-vectors of prefix_hr.dat, which is what
+wannier90.x does with ```use_ws_distance = .false.```; its default since 3.0 is
+```.true.```, which can change the bands between the k-points of the mesh. Only the
+gnuplot format and ```bands_plot_mode = s-k``` are written; ```bands_plot_project```
+is not supported. As in wannier90, labels are put in upper case and cut to 20
+characters; unlike it, prefix_band.gnu has all the tick labels on one line also
+when there are more than 20 (wannier90 breaks the line there, which gnuplot does
+not read).
+
 ```write_xyz = .true.``` writes symwan/prefix_centres.xyz, the Wannier centres
 (moved into the home cell with ```translate_home_cell = .true.```) and the atoms of
 the win file in wannier90's format. ```symwannier wannierize``` also
