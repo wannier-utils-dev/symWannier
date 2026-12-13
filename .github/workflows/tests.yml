@@ -42,4 +42,6 @@ jobs:
 
       - run: pip install -e ".[dev,mpi]"
 
-      - run: pytest -q tests/test_kdist.py tests/test_mpi.py
+      # the test step alone, sooner; -v names the test running if it hangs
+      - run: pytest -v tests/test_kdist.py tests/test_mpi.py
+        timeout-minutes: 8
