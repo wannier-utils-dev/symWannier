@@ -83,7 +83,7 @@ updating scripts or comparing with results of 1.1.0.
   bands put each `H_ij(R)` at the `R + T` (`T` a supercell vector) nearest to the
   distance between the centres of `i` and `j`, and `prefix_wsvec.dat` is written
   next to `hr.dat` with the shifts `T`, in wannier90's format.
-  `use_ws_distance = .false.` gives the bands of #38.
+  `use_ws_distance = .false.` gives the bands of #38 (#40).
 - `write_xyz = .true.` writes `prefix_centres.xyz` as wannier90 does: atoms
   from `atoms_frac` or `atoms_cart` (in Angstrom or Bohr), labelled by their
   element symbol, and centres moved into the home cell with
