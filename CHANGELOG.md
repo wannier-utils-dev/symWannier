@@ -128,7 +128,7 @@ updating scripts or comparing with results of 1.1.0.
   missing from the full mesh is an error instead of index -1. The debugging
   prints of the symmetry code are gone, or are log messages. `requests`, which
   was not used, is no longer a dependency, and `requires-python = ">=3.10"`
-  states the versions CI tests.
+  states the versions CI tests (#41).
 
 ### Performance
 
