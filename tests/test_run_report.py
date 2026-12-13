@@ -8,11 +8,14 @@ import pytest
 from symwannier.wannierize import main
 
 
-def _run_main(tmp_path, copy_inputs, args, material="diamond", win_extra="", num_iter=None):
+def _run_main(tmp_path, copy_inputs, args, material="diamond", win_extra="", **keywords):
+    """Run main() on a copy of the inputs, with the win keywords given set to new values."""
     copy_inputs(material, tmp_path)
     win = tmp_path / f"{material}.win"
-    if num_iter is not None:
-        win.write_text(re.sub(r"(?mi)^\s*num_iter\b.*$", f"num_iter = {num_iter}", win.read_text()))
+    for key, value in keywords.items():
+        text, n = re.subn(rf"(?mi)^\s*{key}\b.*$", f"{key} = {value}", win.read_text())
+        assert n == 1, key
+        win.write_text(text)
     if win_extra:
         with open(win, "a") as fp:
             fp.write("\n" + win_extra + "\n")
@@ -105,9 +108,30 @@ def test_disentanglement_table(tmp_path, copy_inputs):
     # the warnings of the inputs carry their level
     assert re.search(r"^WARNING: dis_win_max = 100 of Fe_atom_proj.win is above", log, flags=re.M)
 
+    # this input disentangles only (num_iter = 0): not run, which is not a failure
+    assert data["parameters"]["num_iter"] == 0
+    assert data["minimization"]["status"] == "not run"
+    assert [h["iteration"] for h in data["minimization"]["history"]] == [0]
+    assert "did not converge" not in log
+
     dis = data["disentanglement"]
     assert dis["converged"] is True
     assert len(dis["history"]) == len(rows)
     assert dis["history"][-1]["omega_i"] == pytest.approx(data["spread"]["omega_i"], abs=1e-8)
-    assert data["parameters"]["dis_win"] == [-20.0, 100.0]
-    assert data["parameters"]["dis_froz"] == [-20.0, 25.4091]
+    params = data["parameters"]
+    assert params["dis_win"] == [-20.0, 100.0]
+    assert params["dis_froz"] == [-20.0, 25.4091]
+    # the settings that change the result are recorded, the thresholds as used
+    assert (params["dis_proj_min"], params["dis_proj_max"]) == (0.01, 0.90)
+    assert params["dis_mix_ratio"] == 0.5
+    assert params["snap_kp"] is True and params["guiding_centres"] is True
+
+
+def test_no_disentanglement_iterations_and_a_large_window(tmp_path, copy_inputs):
+    """dis_num_iter = 0 is reported as not run; an explicit bound of 100001 eV is kept."""
+    log, data = _run_main(tmp_path, copy_inputs, ["-s", "-P"], material="Fe_atom_proj",
+                          dis_num_iter=0, dis_win_max=100001)
+    assert data["disentanglement"] == {"converged": None, "history": []}
+    assert data["parameters"]["dis_win"] == [-20.0, 100001.0]
+    assert re.search(r"^  outer window +-20.0000 to 100001.0000 eV$", log, flags=re.M)
+    assert "did not converge" not in log

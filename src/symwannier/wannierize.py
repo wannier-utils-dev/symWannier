@@ -156,6 +156,7 @@ class Wannierize:
         self.time = TimeData(log=self.log)
         self.win = Win(prefix, log=self.log)
         self.log.debug(f"Loaded win: num_wann={self.win.num_wann}")
+        self.snap_kp = snap_kp
         self.nnkp = Nnkp(prefix + ".nnkp", log=self.log, snap_kp=snap_kp)
         self.log.debug(f"Loaded nnkp: nk={self.nnkp.nk}, nb={self.nnkp.nb}, num_wann={self.nnkp.num_wann}")
         self.kd = KDist(self.nnkp.nk, comm)
@@ -275,7 +276,7 @@ class Wannierize:
         # num_print_cycles iterations when the win file asks for it
         self.num_print_cycles = self.win.num_print_cycles
         self._written = []       # output files, for the summary at the end
-        self._dis_history = []   # (iteration, Omega_I, relative change) of dis_extract
+        self._dis_history = []   # (iteration, Omega_I, delta) of dis_extract
         self._dis_converged = None
         self._history = []       # (iteration, Omega, Omega_I, Omega_D, Omega_OD, gradient)
         self._min_status = None  # "converged", "stalled" or "not converged"
@@ -319,7 +320,8 @@ class Wannierize:
         self._print_iteration(0, omega, None, None)
         self._reset_minimizer()
         self.time.start_clock("wannierization")
-        self._min_status = "not converged"
+        # "not run" when num_iter = 0, as in inputs that only disentangle
+        self._min_status = "not converged" if self.win.num_iter > 0 else "not run"
         n_done = 0
         for i in range(self.win.num_iter):
             self.log.debug(f"Wannierization iteration {i+1}/{self.win.num_iter}")
@@ -441,7 +443,12 @@ class Wannierize:
         For scripts, which then need not parse the log. Lengths in Angstrom,
         spreads in Angstrom^2, energies in eV; a window bound that is not set is null.
         In the minimization history, "gradient" is the RMS gradient at the start of
-        the step that led to the iteration (null for iteration 0).
+        the step that led to the iteration (null for iteration 0); "status" is
+        "converged", "stalled", "not converged" or "not run" (num_iter = 0). In the
+        disentanglement history, "delta" is the quantity the iteration stops on, not
+        the change from the previous iteration; "converged" is null for
+        dis_num_iter = 0. "files" lists the files written by the calculation; the
+        log of the command line, prefix.log, is not among them.
         """
         if not self.kd.is_root:
             return
@@ -463,6 +470,8 @@ class Wannierize:
             "minimizer": self.minimizer,
             "num_iter": int(win.num_iter),
             "gradient_threshold": self.grad_thr,
+            "snap_kp": bool(self.snap_kp),
+            "guiding_centres": self.guide_centres is not None,
         }
         if self.disentangle:
             parameters.update({
@@ -470,7 +479,12 @@ class Wannierize:
                 "dis_froz": ([_bound(win.dis_froz_min), _bound(win.dis_froz_max)]
                              if win.has_dis_froz_window or not self.projectability_disentangle else None),
                 "dis_num_iter": int(win.dis_num_iter),
+                "dis_mix_ratio": float(win.dis_mix_ratio),
             })
+            if self.projectability_disentangle:
+                # the thresholds used, from the win file or determined from the data
+                parameters["dis_proj_min"] = float(self.dis_proj_min_used)
+                parameters["dis_proj_max"] = float(self.dis_proj_max_used)
         omega_i, omega_d, omega_od = (float(x) for x in self.omega_parts)
         data = {
             "program": "symWannier",
@@ -481,7 +495,7 @@ class Wannierize:
             "parameters": parameters,
             "disentanglement": None if not self.disentangle else {
                 "converged": self._dis_converged,
-                "history": [{"iteration": i, "omega_i": float(w), "relative_change": float(c)}
+                "history": [{"iteration": i, "omega_i": float(w), "delta": float(c)}
                             for i, w, c in self._dis_history],
             },
             "minimization": {
@@ -1039,6 +1053,7 @@ class Wannierize:
         # applied, while the frozen subspace is the union of the energy-frozen
         # states and states above dis_proj_max. Energy-frozen states are kept
         # even if their projectability is below dis_proj_min.
+        self.dis_proj_min_used, self.dis_proj_max_used = dis_proj_min, dis_proj_max
         self.index_froz = energy_outer & (energy_frozen | (self.projectability >= dis_proj_max))
         self.index_win = energy_outer & (energy_frozen | (self.projectability >= dis_proj_min))
         self.index_nfroz = self.index_win & (~self.index_froz)
@@ -1117,7 +1132,9 @@ class Wannierize:
 
     def dis_extract(self):
         print()
-        print("  {:>4s}  {:>17s}  {:>11s}  {:>9s}".format("iter", "Omega_I [Ang^2]", "rel. change", "time [s]"))
+        # delta = Omega_I estimated with the previous Z matrix over Omega_I, minus 1:
+        # the quantity the iteration stops on (womega_thr), not the change from the row above
+        print("  {:>4s}  {:>17s}  {:>11s}  {:>9s}".format("iter", "Omega_I [Ang^2]", "delta", "time [s]"))
         converged = False
         for i in range(self.win.dis_num_iter):
             zmat_froz, zmat_nfroz = self.init_zmatrix()
@@ -1146,21 +1163,22 @@ class Wannierize:
 
             womegaI = self.calc_womegaI()
 
-            change = womegaI1/womegaI - 1
-            self._dis_history.append((i + 1, womegaI, change))
-            print("  {:4d}  {:17.10f}  {:11.2e}  {:9.2f}".format(i + 1, womegaI, change, self.time.get_time()))
+            delta = womegaI1/womegaI - 1
+            self._dis_history.append((i + 1, womegaI, delta))
+            print("  {:4d}  {:17.10f}  {:11.2e}  {:9.2f}".format(i + 1, womegaI, delta, self.time.get_time()))
             if np.abs(womegaI1/womegaI - 1) < self.womega_thr:
                 converged = True
                 break
 
             zmat_nfroz_old = zmat_nfroz
-        self._dis_converged = converged
+        # None (not run) when dis_num_iter = 0
+        self._dis_converged = converged if self.win.dis_num_iter > 0 else None
         if self.win.dis_num_iter > 0:
             if converged:
                 print("  converged after {} iterations: Omega_I = {:.10f} Ang^2".format(i + 1, womegaI))
             else:
                 self.log.warning("the disentanglement did not converge in dis_num_iter = %d "
-                                 "iterations (last relative change %.2e)",
+                                 "iterations (last delta %.2e)",
                                  self.win.dis_num_iter, womegaI1/womegaI - 1)
 
     def calc_irvec(self):
@@ -1396,16 +1414,20 @@ def _section(title):
     print("\n== {} ==".format(title))
 
 
+# Win's defaults for a window bound that the win file does not set
+_NO_BOUND = (-100000, 100000)
+
+
 def _window(lo, hi):
-    """An energy window for the parameter table; +-100000 eV is no bound at all."""
+    """An energy window for the parameter table; Win's +-100000 eV is no bound at all."""
     def bound(x):
-        return "{:.4f}".format(x) if abs(x) < 1e5 else ("-inf" if x < 0 else "+inf")
+        return "{:.4f}".format(x) if x not in _NO_BOUND else ("-inf" if x < 0 else "+inf")
     return "{} to {} eV".format(bound(lo), bound(hi))
 
 
 def _bound(x):
-    """A window bound for prefix.json: None for the +-100000 eV that means no bound."""
-    return float(x) if abs(x) < 1e5 else None
+    """A window bound for prefix.json: None for Win's +-100000 eV, which means no bound."""
+    return float(x) if x not in _NO_BOUND else None
 
 
 class _LevelFormatter(logging.Formatter):
