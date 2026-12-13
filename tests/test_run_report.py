@@ -105,8 +105,11 @@ def test_disentanglement_table(tmp_path, copy_inputs):
     assert re.search(r"^  converged after {} iterations: Omega_I = \d+\.\d{{10}} Ang\^2$".format(len(rows)), log, flags=re.M)
     assert re.search(r"^  disentanglement +projectability \(-P\)$", log, flags=re.M)
     assert "projectability stats" in log
-    # the warnings of the inputs carry their level
-    assert re.search(r"^WARNING: dis_win_max = 100 of Fe_atom_proj.win is above", log, flags=re.M)
+    # the bands the expansion does not reproduce are inside dis_win_max = 100 eV,
+    # but the projectability window of -P leaves them out: a line, not a warning
+    assert re.search(r"^the symmetry expansion does not reproduce \d+ bands .* all of them are "
+                     r"outside the outer window and are not used$", log, flags=re.M)
+    assert "WARNING: the symmetry expansion" not in log
 
     # this input disentangles only (num_iter = 0): not run, which is not a failure
     assert data["parameters"]["num_iter"] == 0

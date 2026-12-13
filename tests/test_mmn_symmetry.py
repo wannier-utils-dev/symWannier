@@ -119,7 +119,11 @@ def test_wannierize_warns_when_the_window_is_too_high(test_data_dir, tmp_path, c
     try:
         os.chdir(tmp_path)
         with caplog.at_level("WARNING"):
-            Wannierize(prefix="Fe_atom_proj", lsym=True, log_level="WARNING")
+            wann = Wannierize(prefix="Fe_atom_proj", lsym=True, log_level="WARNING")
+            if wann.disentangle:
+                wann.dis_window()
+            # reported once the outer window is known
+            wann.check_unreproduced_bands()
     finally:
         os.chdir(cwd)
 
@@ -135,7 +139,11 @@ def test_wannierize_is_quiet_when_every_band_is_covered(test_data_dir, tmp_path,
     try:
         os.chdir(tmp_path)
         with caplog.at_level("WARNING"):
-            Wannierize(prefix="diamond", lsym=True, log_level="WARNING")
+            wann = Wannierize(prefix="diamond", lsym=True, log_level="WARNING")
+            if wann.disentangle:
+                wann.dis_window()
+            # reported once the outer window is known
+            wann.check_unreproduced_bands()
     finally:
         os.chdir(cwd)
 

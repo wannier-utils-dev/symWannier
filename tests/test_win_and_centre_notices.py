@@ -48,6 +48,9 @@ def test_win_rejects_a_value_that_is_not_a_logical(tmp_path):
     "line, attr, expected",
     [
         ("mp_grid : 2 2 2 ! the mesh", "mp_grid", [2, 2, 2]),
+        # wannier90 reads a vector list-directed: commas separate as well as blanks
+        ("mp_grid = 2,2,3", "mp_grid", [2, 2, 3]),
+        ("mp_grid = 2, 2, 3 ! the mesh", "mp_grid", [2, 2, 3]),
         ("num_iter = 50 ! iterations", "num_iter", 50),
         ("  dis_froz_max = 7.5  # the window", "dis_froz_max", 7.5),
     ],

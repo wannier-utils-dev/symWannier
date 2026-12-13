@@ -247,27 +247,33 @@ class Sym:
         file. When a degenerate multiplet is cut by nbnd, the stored block is only a
         part of the true representation and is not unitary any more. The average over
         G_k in Amn.symmetrize_Gk is then no longer a projector, so Amn (and Umat) of
-        the affected bands are not symmetrized but shrunk. Report where this happens.
+        the affected bands are not symmetrized but shrunk.
+
+        The affected bands are kept in self.cut_bands[iks, n] (and the norm they keep
+        in self.cut_norm[iks, n]) rather than warned about here: whether they matter
+        depends on the outer window, which is not known yet. Mmn.check_bands reports
+        them, as a warning only when they are inside the window.
         """
+        self.cut_bands = np.zeros([self.nks, self.nbnd], dtype=bool)
+        self.cut_norm = np.ones([self.nks, self.nbnd])
         for iks in range(self.nks):
             isym_list = self.little_group(iks)
             d = self.repmat[iks, isym_list, :, :]
             # norm[h,n] = (D^dag D)_nn = norm kept by band n under operation h
             norm = np.real(np.einsum("hmn,hmn->hn", np.conj(d), d, optimize=True))
             worst = np.min(norm, axis=0)
-            bands = np.flatnonzero(worst < 1 - thr)
-            if len(bands) == 0:
-                continue
-            k = self.irr_kpoints[iks]
-            self.log.warning(
-                "representation matrices are not unitary at irreducible "
-                "k-point %d, k = (%8.5f,%8.5f,%8.5f)", iks+1, k[0], k[1], k[2])
-            for n in bands:
-                self.log.warning(
-                    "  band %d keeps only %.4f of its norm under G_k; its "
-                    "degenerate multiplet is cut by num_bands = %d", n+1, worst[n], self.nbnd)
-            self.log.warning(
-                "  symmetrization of Amn/Umat is not exact for these bands")
+            self.cut_bands[iks] = worst < 1 - thr
+            self.cut_norm[iks] = worst
+            for n in np.flatnonzero(self.cut_bands[iks]):
+                self.log.debug(self.cut_band_text(iks, n))
+
+    def cut_band_text(self, iks, n):
+        """One line on band n of irreducible k-point iks, whose multiplet is cut."""
+        k = self.irr_kpoints[iks]
+        return ("representation matrices are not unitary at irreducible k-point %d, "
+                "k = (%8.5f,%8.5f,%8.5f): band %d keeps only %.4f of its norm under G_k; "
+                "its degenerate multiplet is cut by num_bands = %d"
+                % (iks+1, k[0], k[1], k[2], n+1, self.cut_norm[iks, n], self.nbnd))
 
     def search_ik_full(self, k):
         """

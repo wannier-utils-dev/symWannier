@@ -50,7 +50,11 @@ class Win:
         self.has_dis_froz_window = dis_froz_max is not None
         self.dis_froz_max = +100000 if dis_froz_max is None else dis_froz_max
         self.dis_win_min = self._get_param_keyword("dis_win_min", -100000, dtype=float)
-        self.dis_win_max = self._get_param_keyword("dis_win_max", +100000, dtype=float)
+        dis_win_max = self._get_param_keyword("dis_win_max", None, dtype=float)
+        # without dis_win_max the outer window reaches the highest eigenvalue, as in
+        # wannier90; +100000 stands for that, and must not be quoted as a value
+        self.has_dis_win_max = dis_win_max is not None
+        self.dis_win_max = +100000 if dis_win_max is None else dis_win_max
         dis_proj_min = self._get_param_keyword("dis_proj_min", None, dtype=float)
         dis_proj_max = self._get_param_keyword("dis_proj_max", None, dtype=float)
         if dis_proj_min is not None:
@@ -80,7 +84,8 @@ class Win:
 
         p = self._get_param_keyword("mp_grid", dtype = str)
         if p is not None:
-            self.mp_grid = np.array([ int(x) for x in p.split() ])
+            # as wannier90 reads a vector: separated by blanks or commas
+            self.mp_grid = np.array([ int(x) for x in p.replace(",", " ").split() ])
         else:
             raise Exception('mp_grid is not defined')
 
