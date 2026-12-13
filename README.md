@@ -141,7 +141,10 @@ segment. H(k) is the Fourier sum over the R-vectors of prefix_hr.dat, which is w
 wannier90.x does with ```use_ws_distance = .false.```; its default since 3.0 is
 ```.true.```, which can change the bands between the k-points of the mesh. Only the
 gnuplot format and ```bands_plot_mode = s-k``` are written; ```bands_plot_project```
-is not supported.
+is not supported. As in wannier90, labels are put in upper case and cut to 20
+characters; unlike it, prefix_band.gnu has all the tick labels on one line also
+when there are more than 20 (wannier90 breaks the line there, which gnuplot does
+not read).
 
 ```write_xyz = .true.``` writes symwan/prefix_centres.xyz, the Wannier centres
 (moved into the home cell with ```translate_home_cell = .true.```) and the atoms of

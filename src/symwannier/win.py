@@ -120,8 +120,12 @@ class Win:
                 raise ValueError("bands_plot_format = {} is not recognised".format(self.bands_plot_format))
             if "s-k" not in self.bands_plot_mode and "cut" not in self.bands_plot_mode:
                 raise ValueError("bands_plot_mode = {} is not recognised".format(self.bands_plot_mode))
-            if self.bands_num_points < 0:
+            # wannier90 takes 0 as well, and draws nothing sensible from it
+            if self.bands_num_points < 1:
                 raise ValueError("bands_num_points must be positive")
+            # the other segments are divided in proportion to the first one
+            if np.allclose(self.kpoint_path[0][1], self.kpoint_path[0][3]):
+                raise ValueError("the first segment of kpoint_path has no length")
 
         p = self._get_param_keyword("mp_grid", dtype = str)
         if p is not None:
@@ -163,7 +167,9 @@ class Win:
 
     def _read_kpoint_path(self):
         """The segments of kpoint_path as (label, k, label, k), k in crystal coordinates,
-        or None without the block. Labels keep their case, as wannier90 writes them."""
+        or None without the block. The labels are in upper case and cut to 20
+        characters, as wannier90 has them (character(len=20), uppercased for the plot),
+        so that x and X are one point of the path."""
         block = self._get_block("kpoint_path")
         if block is None:
             return None
@@ -172,8 +178,8 @@ class Win:
             w = line.replace(",", " ").split()
             if len(w) < 8:
                 raise ValueError("cannot read the kpoint_path line: {}".format(line))
-            # + 0.0 turns -0.0 into 0.0, which wannier90 prints without a sign
-            path.append((w[0], np.array(w[1:4], dtype=float) + 0.0, w[4], np.array(w[5:8], dtype=float) + 0.0))
+            path.append((w[0].upper()[:20], np.array(w[1:4], dtype=float),
+                         w[4].upper()[:20], np.array(w[5:8], dtype=float)))
         return path
 
     def _read_atoms(self):

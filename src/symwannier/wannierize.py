@@ -1681,7 +1681,7 @@ def _band_path(segments, recip, num_points):
     glabel = [segments[0][0]]
     for i in range(1, len(segments)):
         a, b = segments[i - 1][2], segments[i][0]
-        glabel.append(a if a == b else a + "|" + b)
+        glabel.append(a if a == b else (a + "|" + b)[:20])   # character(len=20) in wannier90
     glabel.append(segments[-1][2])
     return dict(kpts=np.array(kpts), xval=np.array(xval), length=length,
                 special=special, glabel=glabel)
@@ -1690,7 +1690,7 @@ def _band_path(segments, recip, num_points):
 def _fortran_e(x, w=16, d=8):
     """x in Fortran's Ew.d format, as in 0.12345678E+01."""
     if x == 0:
-        s = "0." + "0" * d + "E+00"
+        s = ("-" if np.signbit(x) else "") + "0." + "0" * d + "E+00"
     else:
         mant, exp = "{:.{}e}".format(abs(x), d - 1).split("e")
         s = "0." + mant.replace(".", "") + "E{:+03d}".format(int(exp) + 1)

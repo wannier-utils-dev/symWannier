@@ -6,6 +6,7 @@ four files were found byte for byte the same for GaAs and diamond, Fe_atom_proj,
 (-s and -S) and Ni_atom_proj (-s), on paths with a break.
 """
 import os
+import re
 
 import numpy as np
 import pytest
@@ -109,12 +110,17 @@ def test_fortran_e():
     assert _fortran_e(0.0083825353) == "  0.83825353E-02"
     assert _fortran_e(-5.971043) == " -0.59710430E+01"
     assert _fortran_e(9.999999999) == "  0.10000000E+02"
+    assert _fortran_e(-0.0) == " -0.00000000E+00"
 
 
 @pytest.mark.parametrize("keywords, message", [
     ("bands_plot = .true.\n", "needs a kpoint_path block"),
     ("bands_plot = .true.\nbands_plot_format = svg\n"
      "begin kpoint_path\nG 0 0 0 X 0.5 0 0\nend kpoint_path\n", "bands_plot_format"),
+    ("bands_plot = .true.\nbands_num_points = 0\n"
+     "begin kpoint_path\nG 0 0 0 X 0.5 0 0\nend kpoint_path\n", "bands_num_points"),
+    ("bands_plot = .true.\n"
+     "begin kpoint_path\nG 0 0 0 G 0 0 0\nG 0 0 0 X 0.5 0 0\nend kpoint_path\n", "no length"),
 ])
 def test_bands_plot_input_errors(tmp_path, copy_inputs, keywords, message):
     copy_inputs("diamond", tmp_path)
@@ -122,3 +128,32 @@ def test_bands_plot_input_errors(tmp_path, copy_inputs, keywords, message):
     win.write_text(win.read_text() + keywords)
     with pytest.raises(ValueError, match=message):
         Win(str(tmp_path / "diamond"))
+
+
+# a path as wannier90.x 3.1 reads it: GaAs_band.labelinfo.dat with this path gave
+# G 1, X 11, L 20, ABCDEFGHIJKLMNOPQRST 21 (at -0.0 0 0), W 32, and the tick L|ABCDEFGHIJKLMNOPQR
+CASE_PATH = """bands_plot = .true.
+bands_num_points = 10
+begin kpoint_path
+g 0.0 0.0 0.0  x 0.5 0.0 0.5
+X 0.5 0.0 0.5  l 0.5 0.5 0.5
+ABCDEFGHIJKLMNOPQRSTUVW -0.0 0.0 0.0  W 0.5 0.25 0.75
+end kpoint_path
+"""
+
+
+def test_band_path_labels_as_wannier90(tmp_path, copy_inputs):
+    """Labels in upper case (x and X are one point) and cut to 20 characters; -0.0 kept."""
+    copy_inputs("GaAs", tmp_path)
+    win = tmp_path / "GaAs.win"
+    text = re.sub(r"(?is)begin kpoint_path.*?end kpoint_path", "", win.read_text())
+    text = re.sub(r"(?im)^\s*bands_plot\s*=.*$", "", text)
+    win.write_text(text + CASE_PATH)
+    w = Win(str(tmp_path / "GaAs"))
+    recip = 2 * np.pi * np.linalg.inv(w.unit_cell_cart).T
+    path = _band_path(w.kpoint_path, recip, w.bands_num_points)
+    assert [(l, i + 1) for l, i, _ in path["special"]] == [
+        ("G", 1), ("X", 11), ("L", 20), ("ABCDEFGHIJKLMNOPQRST", 21), ("W", 32)]
+    assert path["glabel"] == ["G", "X", "L|ABCDEFGHIJKLMNOPQR", "W"]
+    assert np.signbit(path["kpts"][20][0])
+    assert "{:12.6f}".format(path["kpts"][20][0]) == "   -0.000000"
