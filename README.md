@@ -111,7 +111,9 @@ the current directory, as wannier90.x does. Earlier versions wrote
 prefix_py_hr.dat, prefix_py_tb.dat, prefix_py_u.mat and prefix_py_u_dis.mat next
 to the input files.
 
-The Hamiltonian is written to symwan/prefix_hr.dat and symwan/prefix_tb.dat. With
+The Hamiltonian is written to symwan/prefix_hr.dat and symwan/prefix_tb.dat, on the
+R-vectors of the Wigner-Seitz supercell that wannier90 takes (```ws_search_size``` and
+```ws_distance_tol``` are read from the win file). With
 ```write_u_matrices = .true.``` in the win file, the U matrices are also written,
 in wannier90's format, to symwan/prefix_u.mat and, with disentanglement,
 symwan/prefix_u_dis.mat. As in wannier90, the rows of U_dis(k) are the bands inside the
