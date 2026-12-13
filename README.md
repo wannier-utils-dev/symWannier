@@ -122,7 +122,8 @@ U_dis(k) U(k), with its rows put back on the bands of the outer window at k, is 
 rotation the Hamiltonian is built from.
 
 symwan/prefix.chk is wannier90's checkpoint file (the format of wannier90 3.x, as
-gfortran writes it), so that postw90.x, ```wannier90.x``` with ```restart = plot```,
+gfortran writes it), so that postw90.x, ```wannier90.x``` with ```restart = plot```
+or ```restart = wannierise```,
 WannierBerri and other programs that read it can go on from the result. It holds
 U_dis(k) in the gauge of the eigenvectors also with ```-S```, which wannier90.x
 assumes unless it runs with ```site_symmetry = .true.```. Copy it next to the

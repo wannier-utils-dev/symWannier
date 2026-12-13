@@ -1465,9 +1465,27 @@ class Wannierize:
             u_dis = compact
         return u, u_dis
 
+    def _chk_b_order(self):
+        """For each k-point, the index in nnkp.bvec of wannier90's nn-th neighbour.
+
+        symWannier keeps the b-vectors in one order at every k-point (nnkp.bvec, taken
+        from the first k-point); wannier90 keeps them in the order of the nnkp file,
+        which changes from one k-point to the next.
+        """
+        nnkp = self.nnkp
+        order = np.zeros((nnkp.nk, nnkp.nb), dtype=int)
+        for ik, d in enumerate(nnkp.nnkpts):
+            b = nnkp.kpoints[d[:, 1] - 1] - nnkp.kpoints[d[:, 0] - 1] + d[:, 2:5]
+            match = np.all(np.isclose(b[:, None, :], nnkp.bvec_crys[None, :, :], atol=1e-6), axis=2)
+            if not np.all(match.sum(axis=1) == 1):
+                raise RuntimeError("the b-vectors of the nnkp file at k-point {} differ from "
+                                   "those of the first k-point".format(ik + 1))
+            order[ik] = match.argmax(axis=1)
+        return order
+
     def write_chk(self):
         """Write prefix.chk, the checkpoint file of wannier90 (3.x), for postw90.x,
-        wannier90.x restart = plot, WannierBerri and the like.
+        wannier90.x restart = plot or wannierise, WannierBerri and the like.
 
         Fortran unformatted sequential, as gfortran writes it (a 4-byte length before
         and after each record, native byte order), with the records of wannier90's
@@ -1492,6 +1510,8 @@ class Wannierize:
                                  "the 2 GiB a Fortran record holds without subrecords",
                                  os.path.basename(self.file_chk), max(size_m, size_opt) / 2**30)
             return
+        # on every rank and before the file is opened, so that an error stops them all
+        order = self._chk_b_order()
         u, u_dis = self._u_matrices(eigen_gauge=True)
 
         def record(fp, *arrays):
@@ -1545,16 +1565,22 @@ class Wannierize:
             # m_matrix(i, j, b, k): the length first, then each rank's block
             np.array([size_m], dtype=np.int32).tofile(fp)
 
-        # M = <u_mk|u_n,k+b> of the Wannier gauge; rank 0 fetches the blocks in turn
+        # M = <u_mk|u_n,k+b> of the Wannier gauge, its b in wannier90's order at each k;
+        # rank 0 fetches the blocks in turn
         kd = self.kd
+
+        def write_m(block, k0):
+            for i, m in enumerate(block):
+                m[order[k0 + i]].astype(complex).transpose(0, 2, 1).tofile(fp)
+
         if kd.serial:
-            self.mmn.astype(complex).transpose(0, 1, 3, 2).tofile(fp)
+            write_m(self.mmn, 0)
         else:
             for src in range(kd.size):
                 idx = np.arange(kd.offsets[src], kd.offsets[src] + kd.counts[src]) if kd.is_root else np.zeros(0, dtype=int)
                 block = kd.plan(idx).fetch(self.mmn)
                 if kd.is_root:
-                    block.astype(complex).transpose(0, 1, 3, 2).tofile(fp)
+                    write_m(block, kd.offsets[src])
 
         if kd.is_root:
             np.array([size_m], dtype=np.int32).tofile(fp)

@@ -3,7 +3,8 @@
 Read back here record by record. Outside the test suite it was checked with the
 programs themselves: wannier90.x restart = plot reads it and writes an hr.dat
 whose H(k) on the mesh is the one of symWannier's hr.dat (diamond, Fe_atom_proj,
-Sn, GaAs, graphene; -s, -S, -P), and postw90.x geninterp reads it as well.
+Sn, GaAs, graphene; -s, -S, -P); wannier90.x restart = wannierise starts from the
+spread of symWannier; postw90.x geninterp and WannierBerri read it as well.
 """
 import os
 
@@ -84,9 +85,29 @@ def check_common(wann, chk):
     assert chk["num_kpts"] == wann.nk and chk["mp_grid"] == list(wann.win.mp_grid)
     assert np.array_equal(chk["kpt_latt"], wann.kpts)
     assert chk["nntot"] == wann.nnkp.nb
-    assert np.allclose(chk["m_matrix"], wann.mmn, atol=1e-14)
     assert np.allclose(chk["centres"], wann.r.real, atol=1e-14)
     assert np.allclose(chk["spreads"], wann.spreads.real, atol=1e-14)
+    check_m_matrix(wann, chk)
+
+
+def check_m_matrix(wann, chk):
+    """M as wannier90 reads it for restart = wannierise: its b at each k in the order of
+    the nnkp file, which differs from k-point to k-point. The centres and spreads
+    wannier90 computes from it (Marzari-Vanderbilt) are the ones in the file."""
+    nnkp = wann.nnkp
+    d = nnkp.nnkpts
+    bk = (nnkp.kpoints[d[:, :, 1] - 1] - nnkp.kpoints[d[:, :, 0] - 1] + d[:, :, 2:5]) @ nnkp.b
+    # the weight of a b-vector is that of its shell
+    norm = np.linalg.norm(bk, axis=2)
+    shell = np.abs(norm[:, :, None] - np.linalg.norm(nnkp.bvec, axis=1)).argmin(axis=2)
+    wb = nnkp.wb[shell]
+    mnn = np.einsum("kbnn->kbn", chk["m_matrix"])
+    phase = np.angle(mnn)
+    r = -np.einsum("kb,kbx,kbn->nx", wb, bk, phase) / chk["num_kpts"]
+    spreads = (np.einsum("kb,kbn->n", wb, 1 - np.abs(mnn)**2 + phase**2) / chk["num_kpts"]
+               - np.sum(r**2, axis=1))
+    assert np.allclose(r, chk["centres"], atol=1e-10)
+    assert np.allclose(spreads, chk["spreads"], atol=1e-10)
 
 
 def test_chk_without_disentanglement(tmp_path, copy_inputs):
@@ -159,3 +180,21 @@ def test_chk_window_with_gaps(tmp_path, copy_inputs, caplog):
     chk = parse(read_chk(os.path.join(tmp_path, wann.output_dir, "Fe_atom_proj.chk")))
     assert np.array_equal(chk["lwindow"], wann.index_win)
     assert "WannierBerri does not read such a file" in caplog.text
+
+
+def test_chk_b_order_mismatch_stops_before_writing(tmp_path, copy_inputs):
+    """A k-point whose b-vectors are not those of the first one is an error, raised on
+    every rank before the file is opened."""
+    wann, _ = run("diamond", tmp_path, copy_inputs, lsym=True)
+    path = tmp_path / wann.output_dir / "diamond.chk"
+    path.unlink()
+    wann.nnkp.nnkpts = wann.nnkp.nnkpts.copy()
+    wann.nnkp.nnkpts[5, 0, 2] += 1
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        with pytest.raises(RuntimeError, match="at k-point 6"):
+            wann.write_chk()
+    finally:
+        os.chdir(cwd)
+    assert not path.exists()
