@@ -9,6 +9,8 @@ on:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    # a run takes about 2 minutes; stop a hung one instead of waiting 6 hours
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -27,6 +29,8 @@ jobs:
   # the k-point distribution, under a real launcher; the job above skips these
   mpi:
     runs-on: ubuntu-latest
+    # about 1 minute; an MPI test once hung here for more than 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -38,4 +42,6 @@ jobs:
 
       - run: pip install -e ".[dev,mpi]"
 
-      - run: pytest -q tests/test_kdist.py tests/test_mpi.py
+      # the test step alone, sooner; -v names the test running if it hangs
+      - run: pytest -v tests/test_kdist.py tests/test_mpi.py
+        timeout-minutes: 8
