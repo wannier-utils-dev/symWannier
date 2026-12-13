@@ -307,12 +307,17 @@ class Wannierize:
         A warning when the calculation takes them in - the outer window, index_win,
         with projectability for -P, or every band without disentanglement - and a
         line of information otherwise. Only with lsym; collective under MPI.
+        run() calls it; with disentanglement it needs the outer window, so call
+        dis_window() or dis_window_projectability() first.
         """
         mmn = self._mmn_for_band_check
         if mmn is None:
             return
         window, used = None, None
         if self.disentangle:
+            if not hasattr(self, "index_win"):
+                raise RuntimeError("check_unreproduced_bands needs the outer window: "
+                                   "call dis_window() or dis_window_projectability() first")
             window = (self.win.dis_win_min,
                       self.win.dis_win_max if self.win.has_dis_win_max else None)
             used = self.index_win

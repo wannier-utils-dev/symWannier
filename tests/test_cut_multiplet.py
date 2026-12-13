@@ -239,3 +239,26 @@ def test_ceiling_counts_cut_multiplets(test_data_dir, caplog):
     k = np.flatnonzero(np.any(bad, axis=1))
     assert e_max == pytest.approx(np.min(eig.eig[k, CUT_BAND - 2]))
     assert "as few as 15 of 16 bands" in "\n".join(warnings(caplog))
+
+
+def test_used_without_eig_names_no_energy(test_data_dir, caplog):
+    nnkp, sym = read(test_data_dir, "graphene")
+    mmn = Mmn(file_mmn=str(test_data_dir / "graphene.immn"), nnkp=nnkp, sym=sym)
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        mmn.check_bands(used=np.zeros([mmn.nk, mmn.num_bands], dtype=bool))
+    assert warnings(caplog) == []
+    line = [m for m in caplog.messages if "does not reproduce" in m]
+    assert len(line) == 1 and "nan" not in line[0] and "eV" not in line[0]
+
+
+def test_check_needs_the_window_first(tmp_path, copy_inputs):
+    copy_inputs("graphene", tmp_path)
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        wann = Wannierize(prefix="graphene", lsym=True, log_level="WARNING")
+    finally:
+        os.chdir(cwd)
+    with pytest.raises(RuntimeError, match="needs the outer window"):
+        wann.check_unreproduced_bands()

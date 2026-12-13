@@ -77,6 +77,7 @@ class Mmn:
             included as in wannier90.x; a dis_win_max of None means that it is not
             set, and the window reaches the highest eigenvalue, as in wannier90.
             Without it (and without used), or without eig, every band counts as used.
+            used, when given, decides whether or not eig is.
         used : ndarray[bool], optional
             [nk, num_bands], the bands the calculation actually takes in (the outer
             window of Wannierize, projectability included). It decides what is
@@ -85,10 +86,14 @@ class Mmn:
         Returns
         -------
         n_bands : ndarray[int]
-            Number of leading bands reproduced at each k-point.
+            Number of leading bands whose Mmn the expansion reproduces at each
+            k-point (the test of Mmn alone). The bands of a cut multiplet that this
+            test passes (Sym.cut_bands) are not counted off here; they are reported,
+            and they lower e_max.
         e_max : float or None
-            Highest energy up to which every band is reproduced at every k-point;
-            None when no band is affected or when eig is not given.
+            Highest energy up to which every band is reproduced at every k-point,
+            cut multiplets included; None when no band is affected, when some
+            k-point has no good band, or when eig is not given.
         """
         bvec = self.nnkp.bvec_crys
         opp = - np.ones([len(bvec)], dtype=int)
@@ -158,12 +163,12 @@ class Mmn:
 
         if not np.any(inside):
             # reached only with used, or with eig and window, given
+            lowest = ", the lowest at %.4f eV" % np.min(eig[bad]) if eig is not None else ""
             self.log.info(
                 "the symmetry expansion does not reproduce %d bands at %d of %d k-points "
-                "(degenerate multiplets cut by num_bands = %d, the lowest at %.4f eV); "
+                "(degenerate multiplets cut by num_bands = %d%s); "
                 "all of them are outside the outer window and are not used",
-                int(np.sum(bad)), nk_bad, self.nk, self.num_bands,
-                np.min(eig[bad]) if eig is not None else float("nan"))
+                int(np.sum(bad)), nk_bad, self.nk, self.num_bands, lowest)
             return n_bands, e_max
 
         self.log.warning(
