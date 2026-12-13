@@ -89,3 +89,22 @@ def test_ws_search_size_errors(test_data_dir, tmp_path, value):
         fp.write("ws_search_size = {}\n".format(value))
     with pytest.raises(ValueError):
         Win(str(tmp_path / "Sb"))
+
+
+def test_irvec_found_again_for_another_lattice():
+    def obj(a):
+        win = types.SimpleNamespace(unit_cell_cart=a, mp_grid=np.array([4, 4, 1]),
+                                    ws_search_size=np.array([2, 2, 2]), ws_distance_tol=1e-5)
+        return types.SimpleNamespace(win=win, nnkp=None)
+    square = np.diag([3.0, 3.0, 3.0])
+    triangular = np.array([[3.0, 0, 0], [-1.5, 1.5 * np.sqrt(3), 0], [0, 0, 3.0]])
+    fresh = obj(triangular)
+    Wannierize.calc_irvec(fresh)
+    w = obj(square)
+    Wannierize.calc_irvec(w)
+    assert len(w.irvec) == 25
+    w.win.unit_cell_cart = triangular
+    Wannierize.calc_irvec(w)
+    assert len(w.irvec) == 19
+    np.testing.assert_array_equal(w.irvec, fresh.irvec)
+    np.testing.assert_array_equal(w.ndegen, fresh.ndegen)

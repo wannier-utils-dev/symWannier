@@ -1230,17 +1230,18 @@ class Wannierize:
         as wannier90's hamiltonian_wigner_seitz finds them. With d(n) the squared
         length of n in the lattice metric, R = n is kept when d(n) is within
         ws_distance_tol**2 of the smallest d(n - i*mp_grid), |i_a| <= ws_search_size_a + 1,
-        and ndegen counts the shifts that are. Found once, for hr.dat, tb.dat and
-        the bands."""
-        if getattr(self, "irvec", None) is not None:
-            return
+        and ndegen counts the shifts that are. Found once for hr.dat, tb.dat and
+        the bands, again only when the lattice or these keywords change."""
         # the lattice of the win file, as wannier90 has it; prefix.nnkp has 7
         # decimals only
         a = self.win.unit_cell_cart if self.win.unit_cell_cart is not None else np.asarray(self.nnkp.a, dtype=float)
-        real_metric = a @ a.T
         mp_grid = self.win.mp_grid
         size = self.win.ws_search_size
         tol2 = self.win.ws_distance_tol**2
+        key = (np.asarray(a, dtype=float).tobytes(), tuple(mp_grid), tuple(size), tol2)
+        if getattr(self, "_irvec_key", None) == key:
+            return
+        real_metric = a @ a.T
         # the candidates n, in wannier90's order (the last index runs fastest)
         axes = [np.arange(-size[d]*mp_grid[d], size[d]*mp_grid[d]+1) for d in range(3)]
         mp_list = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
@@ -1261,7 +1262,8 @@ class Wannierize:
         for shift in shifts:
             gs = real_metric @ shift
             np.minimum(dist_min, n2 - 2 * (n_f @ gs) + shift @ gs, out=dist_min)
-        irvec = mp_list[n2 - dist_min < tol2 + 1e-8 * (1 + n2)]
+        s2_max = np.max(np.sum((shifts @ real_metric) * shifts, axis=1))
+        irvec = mp_list[n2 - dist_min < tol2 + 1e-8 * (1 + n2 + s2_max)]
         dist_min = dist(irvec)
         for shift in shifts:
             np.minimum(dist_min, dist(irvec - shift), out=dist_min)
@@ -1276,6 +1278,7 @@ class Wannierize:
                                "try a larger ws_search_size in the win file")
         self.irvec = irvec
         self.ndegen = ndegen
+        self._irvec_key = key
 
     def calc_ham_r(self):
         """Return H(R) = 1/Nk sum_k e^{-2 pi i k.R} U^k+ diag(e_k) U^k and the phase factors e^{-2 pi i k.R}.
