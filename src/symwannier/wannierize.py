@@ -1333,7 +1333,7 @@ class Wannierize:
 
     def calc_ws_shifts(self):
         """The shifts T of use_ws_distance for the R-vectors of calc_irvec and the
-        Wannier centres (see _ws_shifts): ndeg[R, i, j] and T[R, i, j, d, :]. Found
+        Wannier centres (see _ws_shifts): ndeg[R, i, j] and the shifts T in that order. Found
         once, again only when the R-vectors, the centres or the keywords change."""
         self.calc_irvec()
         win = self.win
@@ -1359,6 +1359,7 @@ class Wannierize:
         if use_ws:
             ndeg, shifts = self.calc_ws_shifts()
         date = datetime.datetime.now().strftime("%d%b%Y at %H:%M:%S")
+        pos = 0
         with self._open_output(self.file_wsvec) as fp:
             # wannier90's time is 9 characters, the last a blank
             fp.write("## written on {}  with use_ws_distance=.{}.\n".format(date, "true" if use_ws else "false"))
@@ -1369,8 +1370,9 @@ class Wannierize:
                         fp.write("    1\n    0    0    0\n")
                         continue
                     fp.write("{:5d}\n".format(ndeg[ir, i, j]))
-                    for t in shifts[ir, i, j, :ndeg[ir, i, j]]:
+                    for t in shifts[pos:pos + ndeg[ir, i, j]]:
                         fp.write("{:5d}{:5d}{:5d}\n".format(*t))
+                    pos += ndeg[ir, i, j]
 
     def write_bands(self):
         """Bands interpolated along kpoint_path, written as wannier90's bands_plot does
@@ -1739,7 +1741,7 @@ class Wannierize:
 _WS_NDEGENX = 8
 
 
-def _ws_shifts(irvec, centres, a, mp_grid, size, tol):
+def _ws_shifts(irvec, centres, a, mp_grid, size, tol, chunk=200000):
     """The supercell shifts of use_ws_distance, as wannier90's ws_translate_dist finds
     them (R_wz_sc, with R0 = 0).
 
@@ -1749,52 +1751,63 @@ def _ws_shifts(irvec, centres, a, mp_grid, size, tol):
     length is below tol, T alone is taken. Otherwise T + T' is taken for every T'
     that gives the same length to within tol (Angstrom, on the length).
 
-    Returns ndeg[R, i, j] and shifts[R, i, j, d, :] (in lattice vectors, d < ndeg).
+    Returns ndeg[R, i, j] and the shifts (in lattice vectors) of all R, i, j in that
+    order, ndeg[R, i, j] of them each: shifts[sum(ndeg), 3]. The pairs are taken
+    `chunk` at a time, so that memory stays near the size of the result.
     """
     nr, nw = len(irvec), len(centres)
     a = np.asarray(a, dtype=float)
     ainv = np.linalg.inv(a)
     sup = np.array(list(itertools.product(*[range(-size[d]-1, size[d]+2) for d in range(3)]))) * mp_grid
-    # -tau_i + (R + tau_j), as wannier90 sums it
-    r_in = ((irvec @ a)[:, None, None, :] + centres[None, None, :, :]) - centres[None, :, None, :]
-    r_in = r_in.reshape(-1, 3)
-    n = len(r_in)
+    step = max(1, chunk // (nw * nw))
+    ndeg_all = np.zeros((nr, nw, nw), dtype=int)
+    shifts_all = []
+    for r0 in range(0, nr, step):
+        rc = irvec[r0:r0 + step]
+        # -tau_i + (R + tau_j), as wannier90 sums it
+        r_in = ((rc @ a)[:, None, None, :] + centres[None, None, :, :]) - centres[None, :, None, :]
+        r_in = r_in.reshape(-1, 3)
+        n = len(r_in)
 
-    f_in = r_in @ ainv
-    r_bz = r_in.copy()
-    d2_bz = np.sum(r_bz**2, axis=1)
-    t_bz = np.zeros((n, 3), dtype=int)
-    for t in sup:
-        r = (f_in + t) @ a
-        d2 = np.sum(r**2, axis=1)
-        m = d2 < d2_bz
-        r_bz[m], d2_bz[m], t_bz[m] = r[m], d2[m], t
+        f_in = r_in @ ainv
+        r_bz = r_in.copy()
+        d2_bz = np.sum(r_bz**2, axis=1)
+        t_bz = np.zeros((n, 3), dtype=int)
+        for t in sup:
+            r = (f_in + t) @ a
+            d2 = np.sum(r**2, axis=1)
+            m = d2 < d2_bz
+            r_bz[m], d2_bz[m], t_bz[m] = r[m], d2[m], t
 
-    ndeg = np.zeros(n, dtype=int)
-    shifts = np.zeros((n, _WS_NDEGENX, 3), dtype=int)
-    near = d2_bz < tol**2
-    ndeg[near] = 1
-    shifts[near, 0] = t_bz[near]
-    f_bz = r_bz @ ainv
-    dist_bz = np.sqrt(d2_bz)
-    for t in sup:
-        r = (f_bz + t) @ a
-        m = (np.abs(np.sqrt(np.sum(r**2, axis=1)) - dist_bz) < tol) & ~near
-        if np.any(ndeg[m] >= _WS_NDEGENX):
-            raise RuntimeError("use_ws_distance: more than {} equivalent positions at the same "
-                               "distance (wannier90 stops here too)".format(_WS_NDEGENX))
-        shifts[m, ndeg[m]] = t_bz[m] + t
-        ndeg[m] += 1
-    return ndeg.reshape(nr, nw, nw), shifts.reshape(nr, nw, nw, _WS_NDEGENX, 3)
+        ndeg = np.zeros(n, dtype=int)
+        shifts = np.zeros((n, _WS_NDEGENX, 3), dtype=int)
+        near = d2_bz < tol**2
+        ndeg[near] = 1
+        shifts[near, 0] = t_bz[near]
+        f_bz = r_bz @ ainv
+        dist_bz = np.sqrt(d2_bz)
+        for t in sup:
+            r = (f_bz + t) @ a
+            m = (np.abs(np.sqrt(np.sum(r**2, axis=1)) - dist_bz) < tol) & ~near
+            if np.any(ndeg[m] >= _WS_NDEGENX):
+                raise RuntimeError("use_ws_distance: more than {} equivalent positions at the same "
+                                   "distance (wannier90 stops here too)".format(_WS_NDEGENX))
+            shifts[m, ndeg[m]] = t_bz[m] + t
+            ndeg[m] += 1
+        ndeg_all[r0:r0 + len(rc)] = ndeg.reshape(len(rc), nw, nw)
+        shifts_all.append(shifts[np.arange(_WS_NDEGENX) < ndeg[:, None]])
+    return ndeg_all, np.concatenate(shifts_all).reshape(-1, 3)
 
 
 def _ws_hamiltonian(ham_r, irvec, ndegen, ndeg, shifts):
-    """H_ij(R) of hr.dat spread over R + T, T of _ws_shifts, with the weight
+    """H_ij(R) of hr.dat spread over R + T, ndeg and T as _ws_shifts returns them, with the weight
     1/(ndegen(R) ndeg_ij(R)) of wannier90's plot_interpolate_bands. Returns the lattice
     vectors v and H'[i, j, v], with H(k) = sum_v exp(2 pi i k.v) H'[:, :, v]."""
     nw = ham_r.shape[0]
-    ir, i, j, d = np.nonzero(np.arange(_WS_NDEGENX) < ndeg[..., None])
-    vec = irvec[ir] + shifts[ir, i, j, d]
+    ir, i, j = np.nonzero(ndeg)
+    count = ndeg[ir, i, j]
+    ir, i, j = np.repeat(ir, count), np.repeat(i, count), np.repeat(j, count)
+    vec = irvec[ir] + shifts
     vecs, idx = np.unique(vec, axis=0, return_inverse=True)
     ham = np.zeros((nw, nw, len(vecs)), dtype=complex)
     np.add.at(ham, (i, j, idx.ravel()), ham_r[i, j, ir] / (ndegen[ir] * ndeg[ir, i, j]))

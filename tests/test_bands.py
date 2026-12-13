@@ -8,6 +8,7 @@ for graphene's 6x6x1 mesh, after the k-points of the win file were written exact
 (wannier90 takes 0.1666666667 for 1/6, symWannier the fraction).
 """
 import hashlib
+import itertools
 import os
 import re
 
@@ -15,7 +16,7 @@ import numpy as np
 import pytest
 
 from symwannier.eig import Eig
-from symwannier.wannierize import Wannierize, _band_path, _fortran_e
+from symwannier.wannierize import Wannierize, _band_path, _fortran_e, _ws_shifts
 from symwannier.win import Win
 
 # GaAs_band.labelinfo.dat and GaAs_band.gnu written by wannier90.x 3.1
@@ -219,3 +220,58 @@ def test_short_first_segment_is_a_segment(tmp_path, copy_inputs):
     win.write_text(win.read_text() + "bands_plot = .true.\nbegin kpoint_path\n"
                    "G 0.5 0 0 X 0.500004 0 0\nend kpoint_path\n")
     assert len(Win(str(tmp_path / "diamond")).kpoint_path) == 1
+
+
+def _ws_shifts_w90(r, a, mp_grid, size, tol):
+    """wannier90's R_wz_sc for one vector r (Angstrom), loop by loop: the shifts of
+    use_ws_distance in lattice vectors."""
+    ainv = np.linalg.inv(a)
+    loops = [range(-size[d] - 1, size[d] + 2) for d in range(3)]
+    r_bz, d2_bz, t_bz = r, r @ r, np.zeros(3, dtype=int)
+    f = r @ ainv
+    for n in itertools.product(*loops):
+        t = np.array(n) * mp_grid
+        rt = (f + t) @ a
+        if rt @ rt < d2_bz:
+            r_bz, d2_bz, t_bz = rt, rt @ rt, t
+    if d2_bz < tol**2:
+        return [t_bz]
+    f = r_bz @ ainv
+    found = []
+    for n in itertools.product(*loops):
+        t = np.array(n) * mp_grid
+        rt = (f + t) @ a
+        if abs(np.sqrt(rt @ rt) - np.sqrt(d2_bz)) < tol:
+            found.append(t_bz + t)
+    return found
+
+
+@pytest.mark.parametrize("mp_grid, size", [((4, 4, 3), (2, 2, 2)), ((3, 1, 2), (1, 3, 2))])
+def test_ws_shifts_as_wannier90(mp_grid, size):
+    """Shifts of use_ws_distance, against a loop-by-loop transcription of wannier90's
+    ws_translate_dist, for centres outside the home cell, a mesh of one in a direction,
+    a nondefault ws_search_size, ties (a square lattice), and the search in chunks."""
+    a = np.array([[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.3, 0.4, 3.1]])
+    centres = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [-2.7, 3.9, 4.2], [0.5, -1.2, 7.0]])
+    rng = np.random.default_rng(1)
+    irvec = np.array(list(itertools.product(range(-2, 3), range(-1, 2), range(-1, 2))))
+    irvec = irvec[rng.permutation(len(irvec))]
+    tol = 1e-5
+    mp_grid, size = np.array(mp_grid), np.array(size)
+
+    ndeg, shifts = _ws_shifts(irvec, centres, a, mp_grid, size, tol)
+    assert ndeg.shape == (len(irvec), len(centres), len(centres))
+    assert len(shifts) == ndeg.sum()
+    assert ndeg.max() > 1
+    pos = 0
+    for ir, r in enumerate(irvec):
+        for i, j in itertools.product(range(len(centres)), repeat=2):
+            ref = _ws_shifts_w90(-centres[i] + (r @ a + centres[j]), a, mp_grid, size, tol)
+            assert ndeg[ir, i, j] == len(ref)
+            np.testing.assert_array_equal(shifts[pos:pos + len(ref)], ref)
+            pos += len(ref)
+
+    for chunk in (1, 17, 100):
+        ndeg_c, shifts_c = _ws_shifts(irvec, centres, a, mp_grid, size, tol, chunk=chunk)
+        np.testing.assert_array_equal(ndeg_c, ndeg)
+        np.testing.assert_array_equal(shifts_c, shifts)
