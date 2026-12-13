@@ -11,8 +11,8 @@ authors = [
 {name = "Takashi Koretsune", email = "koretsune@cmpt.phys.tohoku.ac.jp"}
 ]
 license = {text = "GPLv2"}
+requires-python = ">=3.10"
 dependencies = [
-	"requests",
 	"numpy",
 	"scipy",
 ]
