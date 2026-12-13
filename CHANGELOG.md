@@ -65,6 +65,10 @@ updating scripts or comparing with results of 1.1.0.
 - `prefix.chk`, wannier90's checkpoint file, is written to the output
   directory, for postw90.x, `wannier90.x` with `restart = plot` or
   `restart = wannierise`, WannierBerri and the like (#37).
+- `bands_plot = .true.` with `kpoint_path` writes the interpolated bands as
+  wannier90 does: `prefix_band.dat`, `prefix_band.kpt`,
+  `prefix_band.labelinfo.dat` and `prefix_band.gnu` (gnuplot format,
+  `bands_plot_mode = s-k`, the R-vectors of `hr.dat`) (#38).
 - `write_xyz = .true.` writes `prefix_centres.xyz` as wannier90 does: atoms
   from `atoms_frac` or `atoms_cart` (in Angstrom or Bohr), labelled by their
   element symbol, and centres moved into the home cell with

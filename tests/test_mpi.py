@@ -186,3 +186,21 @@ def test_mpi_chk(tmp_path, copy_inputs, nproc, flags, kw):
             assert np.allclose(a[key], b[key], atol=1e-10), key
         else:
             assert a[key] == pytest.approx(b[key], abs=1e-10), key
+
+
+def test_mpi_bands(tmp_path, copy_inputs):
+    """prefix_band.*: H(R) is summed over the ranks, the bands are written by rank 0."""
+    from test_bands import read_band_dat
+
+    material = "GaAs"
+    ser, par = tmp_path / "serial", tmp_path / "mpi"
+    for d in (ser, par):
+        d.mkdir()
+        copy_inputs(material, d)
+    wann = _serial(material, ser, lsym=True)
+    _mpirun(2, ["wannierize", "-s", material], par)
+    a, b = (d / wann.output_dir / f"{material}_band" for d in (ser, par))
+    for ext in (".kpt", ".labelinfo.dat"):
+        assert a.with_name(a.name + ext).read_text() == b.with_name(b.name + ext).read_text()
+    x, y = (read_band_dat(p.with_name(p.name + ".dat")) for p in (a, b))
+    assert np.allclose(x, y, atol=1e-6)
