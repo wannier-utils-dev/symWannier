@@ -91,6 +91,11 @@ updating scripts or comparing with results of 1.1.0.
   boundary are read correctly (#12).
 - The SVD is retried with LAPACK's `gesvd` when `gesdd` does not converge (#25).
 - The example scripts use the current commands (#27).
+- The frozen window follows wannier90 (#35): there is none without
+  `dis_froz_max` (energy-window disentanglement used to stop with a shape
+  mismatch), `dis_froz_min` defaults to `dis_win_min`, and frozen bands are
+  taken from the outer window only. `dis_froz_min` without `dis_froz_max` is an
+  error, as in wannier90.
 
 ### Performance
 

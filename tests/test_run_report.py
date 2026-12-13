@@ -3,6 +3,7 @@ import json
 import os
 import re
 
+import numpy as np
 import pytest
 
 from symwannier.wannierize import Wannierize, _window, main
@@ -156,3 +157,83 @@ def test_second_run_reports_itself_only(run_wannier, monkeypatch):
     assert data["files"] == ["diamond_hr.dat", "diamond_tb.dat", "diamond.json"]
     iterations = [h["iteration"] for h in data["minimization"]["history"]]
     assert iterations == list(range(len(iterations)))
+
+
+def _fe_energy_window(tmp_path, copy_inputs, run=True, **keywords):
+    """Fe_atom_proj with energy windows (-s), the frozen-window keywords set as given.
+
+    Fe_atom_proj.win has dis_win_min = -20, dis_froz_min = -20, dis_froz_max = 25.4091;
+    a keyword given as None is removed.
+    """
+    tmp_path.mkdir()
+    copy_inputs("Fe_atom_proj", tmp_path)
+    win = tmp_path / "Fe_atom_proj.win"
+    # 20 disentanglement iterations are enough to compare, and keep the test short
+    keywords["dis_num_iter"] = 20
+    lines = [l for l in win.read_text().splitlines()
+             if not re.match(r"(?i)\s*({})\b".format("|".join(keywords)), l)]
+    lines += [f"{k} = {v}" for k, v in keywords.items() if v is not None]
+    win.write_text("\n".join(lines) + "\n")
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, log_level="WARNING")
+        if run:
+            wann.dis_window()
+            wann.dis_project()
+            wann.dis_extract()
+    finally:
+        os.chdir(cwd)
+    return wann
+
+
+def test_no_frozen_window_keywords_means_no_frozen_window(tmp_path, copy_inputs):
+    """Without dis_froz_max (and dis_froz_min) there is no frozen window, as in wannier90.
+
+    The +100000 placeholder used to freeze every band in the outer window, more than
+    num_wann, and dis_project stopped with a shape mismatch.
+    """
+    wann = _fe_energy_window(tmp_path / "a", copy_inputs, dis_froz_min=None, dis_froz_max=None)
+    assert not wann.win.has_dis_froz_window
+    assert not np.any(wann.index_froz)
+
+    # the same as a frozen window that holds no band
+    ref = _fe_energy_window(tmp_path / "b", copy_inputs, dis_froz_max=-19.9)
+    assert not np.any(ref.index_froz)
+    assert np.allclose(wann.Umat_opt, ref.Umat_opt, atol=1e-12)
+
+    # the report and prefix.json name no frozen window
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path / "a")
+        main(["-s", "Fe_atom_proj"])
+    finally:
+        os.chdir(here)
+    out = tmp_path / "a" / "symwan"
+    log = (out / "Fe_atom_proj.log").read_text()
+    data = json.loads((out / "Fe_atom_proj.json").read_text())
+    assert re.search(r"^  disentanglement +energy windows$", log, flags=re.M)
+    assert "frozen window" not in log
+    assert data["parameters"]["dis_froz"] is None
+
+
+@pytest.mark.parametrize("dis_froz_min", [None, -100])
+def test_frozen_bands_come_from_the_outer_window(tmp_path, copy_inputs, dis_froz_min):
+    """As in wannier90, dis_froz_min defaults to dis_win_min, and no band below the
+    outer window is frozen. Fe_atom_proj has its semicore bands below dis_win_min =
+    -20 eV; frozen with them, more than num_wann bands were frozen and dis_project
+    stopped with a shape mismatch."""
+    wann = _fe_energy_window(tmp_path / "a", copy_inputs, dis_froz_min=dis_froz_min)
+    if dis_froz_min is None:
+        assert wann.win.dis_froz_min == wann.win.dis_win_min
+    ref = _fe_energy_window(tmp_path / "b", copy_inputs)      # dis_froz_min = -20 as given
+    assert np.array_equal(wann.index_froz, ref.index_froz)
+    assert np.all(wann.index_froz <= wann.index_win)
+    assert np.allclose(wann.Umat_opt, ref.Umat_opt, atol=1e-12)
+
+
+def test_dis_froz_min_alone_is_an_error(tmp_path, copy_inputs):
+    """wannier90 stops on dis_froz_min without dis_froz_max; so does symWannier now,
+    instead of freezing everything above dis_froz_min."""
+    with pytest.raises(ValueError, match="dis_froz_min is given but not dis_froz_max"):
+        _fe_energy_window(tmp_path / "a", copy_inputs, run=False, dis_froz_max=None)
