@@ -66,7 +66,7 @@ updating scripts or comparing with results of 1.1.0.
   `dis_conv_tol`, `dis_conv_window`, `conv_tol` and `conv_window` are read from
   the win file; `conv_window` > 1 stops the minimization when the change of
   Omega has been at most `conv_tol` for that many iterations, as in wannier90
-  (off by default, as there).
+  (off by default, as there) (#44).
 
 ### Added
 
