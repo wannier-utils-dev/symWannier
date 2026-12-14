@@ -321,3 +321,17 @@ def test_num_bands_must_match_the_files(tmp_path, copy_inputs, material, keyword
     files, which with exclude_bands is the number left."""
     with pytest.raises(ValueError, match=re.escape(message)):
         _run_main(tmp_path, copy_inputs, ["-s"], material=material, **keywords)
+
+
+def test_num_bands_must_match_the_full_bz_files(tmp_path, copy_inputs):
+    """The same check on the full-BZ prefix.mmn that symwannier expand writes."""
+    from symwannier.expand_wannier_inputs import main as expand_main
+    copy_inputs("GaAs", tmp_path)
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        expand_main(["GaAs"])
+    finally:
+        os.chdir(here)
+    with pytest.raises(ValueError, match=re.escape("GaAs.mmn has 4 bands, but num_bands = 3 in GaAs.win")):
+        _run_main(tmp_path, copy_inputs, [], material="GaAs", num_wann=3)
