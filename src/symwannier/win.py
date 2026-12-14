@@ -62,8 +62,11 @@ class Win:
         with open (file_win) as fp:
             self.lines = fp.readlines()
 
-        self.num_bands = self._get_param_keyword("num_bands", 0, dtype=int)
         self.num_wann = self._get_param_keyword("num_wann", 0, dtype=int)
+        # as in wannier90: num_wann when not given. With exclude_bands it counts the
+        # bands left, which are those of the mmn/amn/eig files
+        num_bands = self._get_param_keyword("num_bands", None, dtype=int)
+        self.num_bands = self.num_wann if num_bands is None else num_bands
 
         if self.num_bands > self.num_wann:
             self.dis_num_iter = self._get_param_keyword("dis_num_iter", 200, dtype=int)

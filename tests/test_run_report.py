@@ -363,3 +363,30 @@ def test_settings_show_the_ws_search_size_used(tmp_path, copy_inputs, test_data_
     assert settings["ws_search_size"] == ("3 3 3", True)
     settings = {key: (value, given) for key, value, given in Win(str(test_data_dir / "diamond")).settings()}
     assert settings["ws_search_size"] == ("2 2 2", False)
+
+
+@pytest.mark.parametrize("material, keywords, message", [
+    # Sn: exclude_bands = 1-10 leaves 24 bands in the files
+    ("Sn", {"num_bands": 34}, "Sn.immn has 24 bands, but num_bands = 34 in Sn.win"),
+    # GaAs gives no num_bands: num_wann = 4, as the files have; one more is wrong
+    ("GaAs", {"num_wann": 3}, "GaAs.immn has 4 bands, but num_bands = 3 in GaAs.win"),
+])
+def test_num_bands_must_match_the_files(tmp_path, copy_inputs, material, keywords, message):
+    """As wannier90: num_bands (num_wann when not given) is the number of bands in the
+    files, which with exclude_bands is the number left."""
+    with pytest.raises(ValueError, match=re.escape(message)):
+        _run_main(tmp_path, copy_inputs, ["-s"], material=material, **keywords)
+
+
+def test_num_bands_must_match_the_full_bz_files(tmp_path, copy_inputs):
+    """The same check on the full-BZ prefix.mmn that symwannier expand writes."""
+    from symwannier.expand_wannier_inputs import main as expand_main
+    copy_inputs("GaAs", tmp_path)
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        expand_main(["GaAs"])
+    finally:
+        os.chdir(here)
+    with pytest.raises(ValueError, match=re.escape("GaAs.mmn has 4 bands, but num_bands = 3 in GaAs.win")):
+        _run_main(tmp_path, copy_inputs, [], material="GaAs", num_wann=3)

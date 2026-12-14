@@ -135,6 +135,13 @@ updating scripts or comparing with results of 1.1.0.
   was not used, is no longer a dependency, and `requires-python = ">=3.10"`
   states the versions CI tests (#41).
 
+- `num_bands` in the win file (`num_wann` when it is not given, as in
+  wannier90) must be the number of bands in the files, which with
+  `exclude_bands` is the number left; otherwise it is an error, as in
+  wannier90. Before, a wrong value was ignored, and a win file without
+  `num_bands` for files with more bands than `num_wann` silently ran no
+  disentanglement iterations.
+
 ### Performance
 
 - Batched contractions through BLAS and vectorized k-point lookups: the test
