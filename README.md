@@ -98,6 +98,13 @@ rotations that respect the crystal symmetry. With ```-s```, as on full-BZ files 
 in wannier90, the minimization is unconstrained, and where the symmetric Wannier
 functions are a saddle point of the spread - the atom-centred s, p, d orbitals of
 bcc Fe are one - it can leave them for symmetry-broken orbitals of lower spread.
+
+The minimization stops when the gradient of the spread falls below 1e-4 Ang^2,
+or, with ```conv_window``` > 1 in the win file, when the change of the spread has
+been at most ```conv_tol``` (1e-10 Ang^2 by default) for conv_window iterations in
+a row, as in wannier90. The disentanglement stops when its delta has been below
+```dis_conv_tol``` (1e-10) for ```dis_conv_window``` (3) iterations in a row, as in
+wannier90.
 Use ```-S``` to keep them.
 
 The output has the file names of wannier90 and is written to a directory of its

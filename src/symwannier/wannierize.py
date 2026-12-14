@@ -268,7 +268,6 @@ class Wannierize:
         self.grad_thr = 1e-4
         self.lbfgs_memory = 10   # steps the L-BFGS minimization remembers
         self.num_cg_steps = 5    # conjugate steps between restarts, wannier90's default
-        self.womega_thr = 1e-10  # threshold for disentanglement
         # the centres and spreads are printed at the start and the end, and every
         # num_print_cycles iterations when the win file asks for it
         self.num_print_cycles = self.win.num_print_cycles
@@ -347,6 +346,7 @@ class Wannierize:
         # "not run" when num_iter = 0, as in inputs that only disentangle
         self._min_status = "not converged" if self.win.num_iter > 0 else "not run"
         n_done = 0
+        changes = []    # of Omega, for conv_window
         for i in range(self.win.num_iter):
             self.log.debug(f"Wannierization iteration {i+1}/{self.win.num_iter}")
             omega_prev = omega
@@ -369,6 +369,14 @@ class Wannierize:
             if self.num_print_cycles and (i + 1) % self.num_print_cycles == 0:
                 print("  centres and spreads at iteration {}".format(i + 1))
                 self.show_spreads()
+            # wannier90's test (wann_main, internal_test_convergence), for conv_window > 1
+            changes.append(omega - omega_prev)
+            window = self.win.conv_window
+            if window > 1 and len(changes) >= window and all(abs(d) <= self.win.conv_tol for d in changes[-window:]):
+                self._min_status = "converged"
+                print("  converged after {} iterations: the change of Omega < {:.1e} Ang^2 over {} iterations".format(
+                    n_done, self.win.conv_tol, window))
+                break
         self.time.stop_clock("wannierization")
         if self._min_status == "not converged" and self.win.num_iter > 0:
             self.log.warning("the spread did not converge in num_iter = %d iterations "
@@ -411,12 +419,16 @@ class Wannierize:
             # without dis_froz_max there is no frozen window
             if self.win.has_dis_froz_window:
                 rows.append(("frozen window", _window(self.win.dis_froz_min, self.win.dis_froz_max)))
-            rows.append(("dis_num_iter", self.win.dis_num_iter))
+            rows += [("dis_num_iter", self.win.dis_num_iter),
+                     ("dis convergence", "|delta| < {:.1e} over {} iterations".format(
+                         self.win.dis_conv_tol, self.win.dis_conv_window))]
         else:
             rows.append(("disentanglement", "none"))
         rows += [("minimizer", self.minimizer),
                  ("num_iter", self.win.num_iter),
-                 ("convergence", "gradient < {:.1e} Ang^2".format(self.grad_thr)),
+                 ("convergence", "gradient < {:.1e} Ang^2".format(self.grad_thr)
+                  + (", or the change of Omega < {:.1e} Ang^2 over {} iterations".format(
+                      self.win.conv_tol, self.win.conv_window) if self.win.conv_window > 1 else "")),
                  ("output", os.path.join(self.output_dir, ""))]
         if self.kd.size > 1:
             rows.append(("MPI ranks", self.kd.size))
@@ -498,6 +510,8 @@ class Wannierize:
             "minimizer": self.minimizer,
             "num_iter": int(win.num_iter),
             "gradient_threshold": self.grad_thr,
+            "conv_tol": float(win.conv_tol),
+            "conv_window": int(win.conv_window),
             "snap_kp": bool(self.snap_kp),
             "guiding_centres": self.guide_centres is not None,
         }
@@ -508,6 +522,8 @@ class Wannierize:
                              if win.has_dis_froz_window else None),
                 "dis_num_iter": int(win.dis_num_iter),
                 "dis_mix_ratio": float(win.dis_mix_ratio),
+                "dis_conv_tol": float(win.dis_conv_tol),
+                "dis_conv_window": int(win.dis_conv_window),
             })
             if self.projectability_disentangle:
                 # the thresholds used, from the win file or determined from the data
@@ -1179,7 +1195,9 @@ class Wannierize:
     def dis_extract(self):
         print()
         # delta = Omega_I estimated with the previous Z matrix over Omega_I, minus 1:
-        # the quantity the iteration stops on (womega_thr), not the change from the row above
+        # the quantity the iteration stops on, not the change from the row above. As
+        # in wannier90, it has converged when |delta| < dis_conv_tol for the last
+        # dis_conv_window iterations (at once for dis_conv_window = 0)
         print("  {:>4s}  {:>17s}  {:>11s}  {:>9s}".format("iter", "Omega_I [Ang^2]", "delta", "time [s]"))
         converged = False
         for i in range(self.win.dis_num_iter):
@@ -1212,7 +1230,9 @@ class Wannierize:
             delta = womegaI1/womegaI - 1
             self._dis_history.append((i + 1, womegaI, delta))
             print("  {:4d}  {:17.10f}  {:11.2e}  {:9.2f}".format(i + 1, womegaI, delta, self.time.get_time()))
-            if np.abs(womegaI1/womegaI - 1) < self.womega_thr:
+            recent = self._dis_history[len(self._dis_history) - self.win.dis_conv_window:]
+            if (len(self._dis_history) >= self.win.dis_conv_window
+                    and all(abs(d) < self.win.dis_conv_tol for _, _, d in recent)):
                 converged = True
                 break
 
@@ -1221,7 +1241,9 @@ class Wannierize:
         self._dis_converged = converged if self.win.dis_num_iter > 0 else None
         if self.win.dis_num_iter > 0:
             if converged:
-                print("  converged after {} iterations: Omega_I = {:.10f} Ang^2".format(i + 1, womegaI))
+                print("  converged after {} iterations: |delta| < {:.1e} over {} iterations, "
+                      "Omega_I = {:.10f} Ang^2".format(i + 1, self.win.dis_conv_tol,
+                                                       self.win.dis_conv_window, womegaI))
             else:
                 self.log.warning("the disentanglement did not converge in dis_num_iter = %d "
                                  "iterations (last delta %.2e)",
