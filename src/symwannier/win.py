@@ -88,6 +88,23 @@ class Win:
             self.dis_proj_max = dis_proj_max
         self.dis_mix_ratio = self._get_param_keyword("dis_mix_ratio", 0.5, dtype=float)
 
+        # convergence, with wannier90's defaults and checks. The disentanglement has
+        # converged when delta has been below dis_conv_tol for dis_conv_window
+        # iterations in a row; the spread minimization, when the change of Omega has
+        # been below conv_tol for conv_window iterations, a test wannier90 makes only
+        # for conv_window > 1 (by default it is -1, off). symWannier also stops the
+        # minimization when the gradient is small, which wannier90 does not.
+        self.dis_conv_tol = self._get_param_keyword("dis_conv_tol", 1e-10, dtype=float)
+        self.dis_conv_window = self._get_param_keyword("dis_conv_window", 3, dtype=int)
+        self.conv_tol = self._get_param_keyword("conv_tol", 1e-10, dtype=float)
+        self.conv_window = self._get_param_keyword("conv_window", -1, dtype=int)
+        if self.dis_conv_tol < 0:
+            raise ValueError("dis_conv_tol must be positive")
+        if self.dis_conv_window < 0:
+            raise ValueError("dis_conv_window must be positive")
+        if self.conv_tol < 0:
+            raise ValueError("conv_tol must be positive")
+
         # True, False, or None when the win file does not mention it. The three are
         # distinguished because the default here is not wannier90's: see
         # Wannierize.guide_centres.

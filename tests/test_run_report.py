@@ -103,7 +103,12 @@ def test_disentanglement_table(tmp_path, copy_inputs):
     assert "== Disentanglement ==" in log
     rows = _table(log, "iter    Omega_I [Ang^2]")
     assert rows and [int(r[0]) for r in rows] == list(range(1, len(rows) + 1))
-    assert re.search(r"^  converged after {} iterations: Omega_I = \d+\.\d{{10}} Ang\^2$".format(len(rows)), log, flags=re.M)
+    assert re.search(r"^  converged after {} iterations: \|delta\| < 1\.0e-10 over 3 iterations, "
+                     r"Omega_I = \d+\.\d{{10}} Ang\^2$".format(len(rows)), log, flags=re.M)
+    # as wannier90: the last dis_conv_window = 3 deltas below dis_conv_tol, not the one before
+    deltas = [abs(h["delta"]) for h in data["disentanglement"]["history"]]
+    assert len(deltas) >= 3 and max(deltas[-3:]) < 1e-10 and (len(deltas) == 3 or deltas[-4] >= 1e-10)
+    assert re.search(r"^  dis convergence +\|delta\| < 1\.0e-10 over 3 iterations$", log, flags=re.M)
     assert re.search(r"^  disentanglement +projectability \(-P\)$", log, flags=re.M)
     assert "projectability stats" in log
     # the bands the expansion does not reproduce are inside dis_win_max = 100 eV,
@@ -128,6 +133,8 @@ def test_disentanglement_table(tmp_path, copy_inputs):
     # the settings that change the result are recorded, the thresholds as used
     assert (params["dis_proj_min"], params["dis_proj_max"]) == (0.01, 0.90)
     assert params["dis_mix_ratio"] == 0.5
+    assert (params["dis_conv_tol"], params["dis_conv_window"]) == (1e-10, 3)
+    assert (params["conv_tol"], params["conv_window"]) == (1e-10, -1)
     assert params["snap_kp"] is True and params["guiding_centres"] is True
 
 
@@ -308,6 +315,44 @@ def test_bounds_not_given_are_not_compared(tmp_path, copy_inputs):
     wann = _fe_energy_window(tmp_path / "b", copy_inputs, run=False,
                              dis_win_min=None, dis_froz_min=None, dis_froz_max=-200000)
     assert wann.win.dis_froz_max == -200000
+
+
+def test_conv_window_stops_the_minimization(tmp_path, copy_inputs):
+    """conv_tol / conv_window as in wannier90: the minimization stops at the first
+    iteration after which the last conv_window changes of Omega are all <= conv_tol."""
+    log, data = _run_main(tmp_path, copy_inputs, ["-s"], win_extra="conv_window = 2\nconv_tol = 1e-3")
+    assert re.search(r"^  convergence +gradient < 1\.0e-04 Ang\^2, or the change of Omega "
+                     r"< 1\.0e-03 Ang\^2 over 2 iterations$", log, flags=re.M)
+    omega = [h["omega"] for h in data["minimization"]["history"]]
+    changes = np.abs(np.diff(omega))
+    stop = next(n for n in range(2, len(changes) + 1) if max(changes[n - 2:n]) <= 1e-3)
+    assert len(changes) == stop
+    assert data["minimization"]["status"] == "converged"
+    assert ("  converged after {} iterations: the change of Omega < 1.0e-03 Ang^2 over 2 "
+            "iterations".format(stop)) in log
+    assert (data["parameters"]["conv_tol"], data["parameters"]["conv_window"]) == (1e-3, 2)
+
+
+@pytest.mark.parametrize("window", [0, 1, 5])
+def test_dis_conv_window(tmp_path, copy_inputs, window):
+    """dis_conv_window as in wannier90: converged when |delta| < dis_conv_tol for the
+    last dis_conv_window iterations; with 0, after the first."""
+    log, data = _run_main(tmp_path, copy_inputs, ["-s"], material="graphene",
+                          win_extra="dis_conv_window = {}\ndis_conv_tol = 1e-8".format(window))
+    deltas = [abs(h["delta"]) for h in data["disentanglement"]["history"]]
+    stop = next(n for n in range(max(window, 1), len(deltas) + 1)
+                if all(d < 1e-8 for d in deltas[n - window:n]))
+    assert len(deltas) == stop
+    assert data["disentanglement"]["converged"] is True
+    assert (data["parameters"]["dis_conv_tol"], data["parameters"]["dis_conv_window"]) == (1e-8, window)
+
+
+@pytest.mark.parametrize("keyword, message", [("dis_conv_tol = -1", "dis_conv_tol must be positive"),
+                                              ("dis_conv_window = -1", "dis_conv_window must be positive"),
+                                              ("conv_tol = -1", "conv_tol must be positive")])
+def test_negative_convergence_keywords_are_errors(tmp_path, copy_inputs, keyword, message):
+    with pytest.raises(ValueError, match=message):
+        _run_main(tmp_path, copy_inputs, ["-s"], win_extra=keyword)
 
 
 @pytest.mark.parametrize("material, keywords, message", [

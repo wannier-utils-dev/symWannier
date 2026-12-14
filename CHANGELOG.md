@@ -59,6 +59,14 @@ updating scripts or comparing with results of 1.1.0.
   (graphene). H(k) on the k-points of the mesh does not change. `ws_search_size`
   and `ws_distance_tol` are read from the win file, and the lattice is taken from
   `unit_cell_cart` rather than from the 7 decimals of `prefix.nnkp` (#39).
+- The disentanglement stops as wannier90's does: when delta has been below
+  `dis_conv_tol` (1e-10) for `dis_conv_window` (3) iterations in a row. Earlier
+  versions stopped at the first delta below 1e-10, two iterations sooner as a
+  rule; Omega changes by less than 1e-8 Angstrom^2 in the test inputs.
+  `dis_conv_tol`, `dis_conv_window`, `conv_tol` and `conv_window` are read from
+  the win file; `conv_window` > 1 stops the minimization when the change of
+  Omega has been at most `conv_tol` for that many iterations, as in wannier90
+  (off by default, as there) (#44).
 
 ### Added
 
