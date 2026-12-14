@@ -185,6 +185,9 @@ class Win:
         if min(size) <= 0:
             raise ValueError("ws_search_size must be positive")
         self.ws_search_size = np.array(size)
+        # the values used, which "3,2,1" are not
+        self._settings["ws_search_size"] = (" ".join(str(n) for n in size),
+                                            self._settings["ws_search_size"][1])
 
     def settings(self):
         """The keywords and blocks symWannier read, in the order it read them: (keyword,

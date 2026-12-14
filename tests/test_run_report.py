@@ -350,3 +350,16 @@ def test_every_default_has_a_value(test_data_dir, material):
     from symwannier.win import Win
     for key, value, given in Win(str(test_data_dir / material)).settings():
         assert value not in ("-", "None") and not value.startswith("-100000"), (key, value)
+
+
+def test_settings_show_the_ws_search_size_used(tmp_path, copy_inputs, test_data_dir):
+    """wannier90 reads ws_search_size = 3,2,1 as 3 in all three directions: the
+    settings show the values used, not the text."""
+    from symwannier.win import Win
+    copy_inputs("diamond", tmp_path)
+    with open(tmp_path / "diamond.win", "a") as fp:
+        fp.write("\nws_search_size = 3,2,1\n")
+    settings = {key: (value, given) for key, value, given in Win(str(tmp_path / "diamond")).settings()}
+    assert settings["ws_search_size"] == ("3 3 3", True)
+    settings = {key: (value, given) for key, value, given in Win(str(test_data_dir / "diamond")).settings()}
+    assert settings["ws_search_size"] == ("2 2 2", False)
