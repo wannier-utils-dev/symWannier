@@ -66,7 +66,7 @@ updating scripts or comparing with results of 1.1.0.
   file with the value it used, as given or marked `(default)`, and then the
   keywords of the win file it did not read (but those that go into
   `prefix.nnkp`), such as typos or wannier90.x features it does not have;
-  prefix.json has both (`parameters.win`, `parameters.win_not_read`).
+  prefix.json has both (`parameters.win`, `parameters.win_not_read`) (#45).
 - Distribution of `symwannier wannierize` over k-points with MPI
   (`pip install symWannier[mpi]`, `mpirun -n N symwannier wannierize ...`) (#20).
 - Projectability disentanglement, `-P`, with `dis_proj_min` / `dis_proj_max`,
