@@ -140,7 +140,7 @@ updating scripts or comparing with results of 1.1.0.
   `exclude_bands` is the number left; otherwise it is an error, as in
   wannier90. Before, a wrong value was ignored, and a win file without
   `num_bands` for files with more bands than `num_wann` silently ran no
-  disentanglement iterations.
+  disentanglement iterations (#43).
 
 ### Performance
 
