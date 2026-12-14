@@ -1276,45 +1276,10 @@ class Wannierize:
         a = self.win.unit_cell_cart if self.win.unit_cell_cart is not None else np.asarray(self.nnkp.a, dtype=float)
         mp_grid = self.win.mp_grid
         size = self.win.ws_search_size
-        tol2 = self.win.ws_distance_tol**2
-        key = (np.asarray(a, dtype=float).tobytes(), tuple(mp_grid), tuple(size), tol2)
+        key = (np.asarray(a, dtype=float).tobytes(), tuple(mp_grid), tuple(size), self.win.ws_distance_tol)
         if getattr(self, "_irvec_key", None) == key:
             return
-        real_metric = a @ a.T
-        # the candidates n, in wannier90's order (the last index runs fastest)
-        axes = [np.arange(-size[d]*mp_grid[d], size[d]*mp_grid[d]+1) for d in range(3)]
-        mp_list = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
-        # the shifts by superlattice vectors
-        ilist = np.array(list(itertools.product(*[range(-size[d]-1, size[d]+2) for d in range(3)])))
-        shifts = ilist * mp_grid
-
-        def dist(r):
-            r = r.astype(float)
-            return np.sum((r @ real_metric) * r, axis=1)
-
-        # the candidates first, with |n - s|^2 = |n|^2 - 2 n.s + |s|^2 one shift s at
-        # a time (all at once takes too much memory for a dense mesh), and a margin
-        # for its rounding; then the distances of the few left as wannier90 has them
-        n_f = mp_list.astype(float)
-        n2 = dist(mp_list)
-        dist_min = n2.copy()
-        for shift in shifts:
-            gs = real_metric @ shift
-            np.minimum(dist_min, n2 - 2 * (n_f @ gs) + shift @ gs, out=dist_min)
-        s2_max = np.max(np.sum((shifts @ real_metric) * shifts, axis=1))
-        irvec = mp_list[n2 - dist_min < tol2 + 1e-8 * (1 + n2 + s2_max)]
-        dist_min = dist(irvec)
-        for shift in shifts:
-            np.minimum(dist_min, dist(irvec - shift), out=dist_min)
-        ind = np.abs(dist(irvec) - dist_min) < tol2
-        irvec, dist_min = irvec[ind], dist_min[ind]
-        ndegen = np.zeros(len(irvec), dtype=int)
-        for shift in shifts:
-            ndegen += np.abs(dist(irvec - shift) - dist_min) < tol2
-        # check sum rule
-        if abs(np.sum(1/ndegen) - np.prod(mp_grid)) > 1e-8:
-            raise RuntimeError("error in finding Wigner-Seitz points: "
-                               "try a larger ws_search_size in the win file")
+        irvec, ndegen = wigner_seitz(a, mp_grid, size, self.win.ws_distance_tol)
         self.irvec = irvec
         self.ndegen = ndegen
         self._irvec_key = key
@@ -1353,20 +1318,7 @@ class Wannierize:
             return
 
         with self._open_output(self.file_hr_dat) as fp:
-            fp.write(self._header())
-            fp.write("{:12d}\n{:12d}\n".format(self.num_wann, len(self.ndegen)))
-            fp.write(textwrap.fill("".join(["{:5d}".format(x) for x in self.ndegen]), 75, drop_whitespace=False))
-            fp.write("\n")
-            for irpts in range(len(self.ndegen)):
-                for i, j in itertools.product( range(self.num_wann), repeat=2 ):
-                    line = "".join( "{:5d}".format(x) for x in self.irvec[irpts,:] )
-                    line += "{:5d}{:5d}".format(j+1, i+1)
-                    if self.prec:
-                        line += "{:20.15f}{:20.15f}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
-                    else:
-                        line += "{:12.6f}{:12.6f}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
-                    #line += "{:15.10f}{:15.10f}".format(ham_r[i,j,irpts].real, ham_r[i,j,irpts].imag)
-                    fp.write(line + "\n")
+            write_hr_file(fp, self._header(), ham_r, self.irvec, self.ndegen, self.prec)
 
     def calc_ws_shifts(self):
         """The shifts T of use_ws_distance for the R-vectors of calc_irvec and the
@@ -1776,6 +1728,66 @@ class Wannierize:
 
 # wannier90's ndegenx: it stops when more shifts than this are equally near
 _WS_NDEGENX = 8
+
+
+def wigner_seitz(a, mp_grid, size, ws_distance_tol):
+    """The lattice vectors R in the Wigner-Seitz supercell and their degeneracies, as
+    wannier90's hamiltonian_wigner_seitz finds them (Wannierize.calc_irvec)."""
+    tol2 = ws_distance_tol**2
+    real_metric = a @ a.T
+    # the candidates n, in wannier90's order (the last index runs fastest)
+    axes = [np.arange(-size[d]*mp_grid[d], size[d]*mp_grid[d]+1) for d in range(3)]
+    mp_list = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
+    # the shifts by superlattice vectors
+    ilist = np.array(list(itertools.product(*[range(-size[d]-1, size[d]+2) for d in range(3)])))
+    shifts = ilist * mp_grid
+
+    def dist(r):
+        r = r.astype(float)
+        return np.sum((r @ real_metric) * r, axis=1)
+
+    # the candidates first, with |n - s|^2 = |n|^2 - 2 n.s + |s|^2 one shift s at
+    # a time (all at once takes too much memory for a dense mesh), and a margin
+    # for its rounding; then the distances of the few left as wannier90 has them
+    n_f = mp_list.astype(float)
+    n2 = dist(mp_list)
+    dist_min = n2.copy()
+    for shift in shifts:
+        gs = real_metric @ shift
+        np.minimum(dist_min, n2 - 2 * (n_f @ gs) + shift @ gs, out=dist_min)
+    s2_max = np.max(np.sum((shifts @ real_metric) * shifts, axis=1))
+    irvec = mp_list[n2 - dist_min < tol2 + 1e-8 * (1 + n2 + s2_max)]
+    dist_min = dist(irvec)
+    for shift in shifts:
+        np.minimum(dist_min, dist(irvec - shift), out=dist_min)
+    ind = np.abs(dist(irvec) - dist_min) < tol2
+    irvec, dist_min = irvec[ind], dist_min[ind]
+    ndegen = np.zeros(len(irvec), dtype=int)
+    for shift in shifts:
+        ndegen += np.abs(dist(irvec - shift) - dist_min) < tol2
+    # check sum rule
+    if abs(np.sum(1/ndegen) - np.prod(mp_grid)) > 1e-8:
+        raise RuntimeError("error in finding Wigner-Seitz points: "
+                           "try a larger ws_search_size in the win file")
+    return irvec, ndegen
+
+
+def write_hr_file(fp, header, ham_r, irvec, ndegen, prec):
+    """prefix_hr.dat as wannier90 writes it: H_ij(R) = ham_r[i, j, iR]."""
+    num_wann = ham_r.shape[0]
+    fp.write(header)
+    fp.write("{:12d}\n{:12d}\n".format(num_wann, len(ndegen)))
+    fp.write(textwrap.fill("".join(["{:5d}".format(x) for x in ndegen]), 75, drop_whitespace=False))
+    fp.write("\n")
+    for irpts in range(len(ndegen)):
+        for i, j in itertools.product( range(num_wann), repeat=2 ):
+            line = "".join( "{:5d}".format(x) for x in irvec[irpts,:] )
+            line += "{:5d}{:5d}".format(j+1, i+1)
+            if prec:
+                line += "{:20.15f}{:20.15f}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
+            else:
+                line += "{:12.6f}{:12.6f}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
+            fp.write(line + "\n")
 
 
 def _ws_shifts(irvec, centres, a, mp_grid, size, tol, chunk=200000):
