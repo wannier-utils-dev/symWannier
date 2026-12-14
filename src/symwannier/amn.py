@@ -344,6 +344,11 @@ class Amn():
             raise ValueError("Rshift is not a lattice vector; the projection centers of "
                              "prefix.isym or prefix.nnkp are not consistent with the "
                              "symmetry operations")
+        # a lattice vector exactly: prefix.nnkp gives the centres with five decimals
+        # (0.33333), which leaves Rshift off by 1e-5 and the phase exp(-2 pi i k.Rshift)
+        # off enough that the operations no longer compose (graphene: H(R) of -S
+        # broke the symmetry by 4e-5 eV)
+        Rshift = np.round(Rshift)
 
         self._report_lattice_shifts(Rshift, pos)
         return Rmat, Rshift, pos

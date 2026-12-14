@@ -117,3 +117,35 @@ def test_unreadable_nnkp_raises(tmp_path, test_data_dir):
     bad.write_text("".join(lines))
     with pytest.raises(ValueError, match="failed to read .*graphene.nnkp"):
         Nnkp(file_nnkp=str(bad))
+
+
+def test_projection_symmetry_composes_with_nnkp_centres(test_data_dir):
+    """The action U -> U Rmat[g] diag(exp(-2 pi i k.Rshift[g])) of the little group
+    of k must compose as the group does.
+
+    graphene's centres come from prefix.nnkp, which gives them with five decimals
+    (0.33333, 0.16667): Rshift was then off a lattice vector by 1e-5, and at
+    k = (0, -1/2, 0) applying an operation twice missed the product by 1e-4, so the
+    -S Hamiltonian broke the symmetry by 4e-5 eV.
+    """
+    from symwannier.amn import Amn
+
+    nnkp = Nnkp(file_nnkp=str(test_data_dir / "graphene.nnkp"))
+    sym = Sym(file_sym=str(test_data_dir / "graphene.isym"), nnkp=nnkp)
+    amn = Amn(file_amn=str(test_data_dir / "graphene.iamn"), nnkp=nnkp, sym=sym)
+    Rmat, Rshift, _ = amn.projection_sym_mat()
+    assert np.array_equal(Rshift, np.round(Rshift))
+
+    iks = np.flatnonzero(np.all(np.isclose(sym.irr_kpoints, [0.0, -0.5, 0.0]), axis=1))[0]
+    k = sym.irr_kpoints[iks]
+
+    def act(g, x):
+        y = x @ Rmat[g] * np.exp(-2j * np.pi * Rshift[g] @ k)[None, :]
+        return y.conj() if sym.t_rev[g] else y
+
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(5, 5)) + 1j * rng.normal(size=(5, 5))
+    little = sym.little_group(iks)
+    for a in little:
+        for b in little:
+            assert min(np.abs(act(a, act(b, x)) - act(c, x)).max() for c in little) < 1e-12
