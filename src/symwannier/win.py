@@ -7,6 +7,33 @@ import logging
 # wannier90's default (CODATA 2006), constants.F90
 BOHR_ANGSTROM = 0.52917720859
 
+# What is used when the win file does not give a keyword whose default is not a
+# value of its own (the read passes None and decides later)
+_DEFAULT_TEXT = {
+    "num_bands": "num_wann",
+    "dis_win_min": "lowest eigenvalue",
+    "dis_win_max": "highest eigenvalue",
+    "dis_froz_min": "dis_win_min",
+    "dis_froz_max": "none",
+    "dis_proj_min": "from the data (-P)",
+    "dis_proj_max": "from the data (-P)",
+    "guiding_centres": ".true. (wannier90: .false.)",
+    "write_u_matrices": ".false.",
+    "write_xyz": ".false.",
+    "translate_home_cell": ".false.",
+    "bands_plot": ".false.",
+    "bands_plot_project": "none",
+    "use_ws_distance": ".true.",
+}
+# Keywords and blocks that wannier90.x -pp turns into prefix.nnkp, from which
+# symWannier and pw2wannier90.x take them: not listed as not read
+_IN_NNKP = {
+    "kpoints", "projections", "spinors", "spinor_projections", "auto_projections",
+    "exclude_bands", "unit_cell_cart", "atoms_frac", "atoms_cart", "mp_grid",
+    "kmesh_tol", "search_shells", "shell_list", "num_shells", "skip_b1_tests", "nnkpts",
+    "higher_order_n", "higher_order_nearest_shells",
+}
+
 class Win:
     """Reader for wannier90 .win input files."""
     def __init__(self, prefix, log=None):
@@ -26,6 +53,8 @@ class Win:
         if not os.path.exists(file_win):
             raise FileNotFoundError(f"win file not found: {file_win}")
 
+        self.file_win = file_win
+        self._settings = {}     # keyword -> (value as given or the default, given)
         self._read_win_file(file_win)
 
     def _read_win_file(self, file_win):
@@ -176,9 +205,45 @@ class Win:
         if min(size) <= 0:
             raise ValueError("ws_search_size must be positive")
         self.ws_search_size = np.array(size)
+        # the values used, which "3,2,1" are not
+        self._settings["ws_search_size"] = (" ".join(str(n) for n in size),
+                                            self._settings["ws_search_size"][1])
+
+    def settings(self):
+        """The keywords and blocks symWannier read, in the order it read them: (keyword,
+        value, given), the value as the win file gives it (ws_search_size: as read)
+        or, when it does not, the default used."""
+        return [(key, value, given) for key, (value, given) in self._settings.items()]
+
+    def not_read(self):
+        """The keywords and blocks of the win file that symWannier did not read, in the
+        order of the file, but those that go into prefix.nnkp. Nothing is judged about
+        them: they may matter to wannier90.x or postw90.x, or be typos."""
+        found, block = [], None
+        for line in self.lines:
+            words = line.split("!")[0].split("#")[0].lower().split()
+            if not words:
+                continue
+            if block is not None:
+                if words[:2] == ["end", block]:
+                    block = None
+                continue
+            if words[0] == "begin" and len(words) > 1:
+                block = words[1]
+                key = block
+            else:
+                key = words[0].split("=")[0].split(":")[0]
+            if key not in self._settings and key not in _IN_NNKP and key not in found:
+                found.append(key)
+        return found
 
     def _get_block(self, name):
         """The lines between "begin name" and "end name", comments removed, or None."""
+        block = self._find_block(name)
+        self._settings[name] = ("given" if block is not None else "not given", block is not None)
+        return block
+
+    def _find_block(self, name):
         block = None
         for line in self.lines:
             line = line.split("!")[0].split("#")[0].strip()
@@ -297,7 +362,11 @@ class Win:
             if not rest:
                 raise ValueError(keyword + " has no value")
             data = rest
-        if data is None:
+        if data is not None:
+            self._settings[keyword] = (data, True)
+        else:
+            default = _DEFAULT_TEXT.get(keyword, default_value)
+            self._settings[keyword] = ("-" if default is None else str(default), False)
             data = default_value
         if data is None:
             return None
