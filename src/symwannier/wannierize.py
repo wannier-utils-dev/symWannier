@@ -422,6 +422,13 @@ class Wannierize:
             rows.append(("MPI ranks", self.kd.size))
         for key, value in rows:
             print("  {:<17s} {}".format(key, value))
+        # every keyword read from the win file, with the value used, and those not read
+        print("  {} (as given, or the default used):".format(os.path.basename(self.win.file_win)))
+        for key, value, given in self.win.settings():
+            print("    {:<20s} {}{}".format(key, value, "" if given else "  (default)"))
+        not_read = self.win.not_read()
+        print("  not read from {}: {}".format(os.path.basename(self.win.file_win),
+                                              ", ".join(not_read) if not_read else "none"))
 
     def post_process(self):
         _section("Wannier functions")
@@ -500,6 +507,9 @@ class Wannierize:
             "gradient_threshold": self.grad_thr,
             "snap_kp": bool(self.snap_kp),
             "guiding_centres": self.guide_centres is not None,
+            # the win file as read: each keyword's value as given or the default used
+            "win": {key: {"value": value, "given": given} for key, value, given in win.settings()},
+            "win_not_read": win.not_read(),
         }
         if self.disentangle:
             parameters.update({

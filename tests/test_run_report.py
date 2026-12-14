@@ -308,3 +308,45 @@ def test_bounds_not_given_are_not_compared(tmp_path, copy_inputs):
     wann = _fe_energy_window(tmp_path / "b", copy_inputs, run=False,
                              dis_win_min=None, dis_froz_min=None, dis_froz_max=-200000)
     assert wann.win.dis_froz_max == -200000
+
+
+NOT_READ = """
+num_iterr = 30
+restart = plot
+wannier_plot = .true.
+berry_task = ahc
+begin slwf_centres
+  1  0.0 0.0 0.0  dummy
+end slwf_centres
+"""
+
+
+def test_win_settings_and_keywords_not_read(tmp_path, copy_inputs):
+    """Every keyword symWannier reads is printed with the value used, as given or the
+    default; the keywords of the win file it does not read are listed as they are,
+    without a judgement, but for those that go into prefix.nnkp."""
+    log, data = _run_main(tmp_path, copy_inputs, ["-s"], win_extra=NOT_READ + "num_print_cycles = 3")
+    assert re.search(r"^    num_wann +4$", log, flags=re.M)                       # given
+    assert re.search(r"^    num_print_cycles +3$", log, flags=re.M)
+    assert re.search(r"^    dis_mix_ratio +0\.5  \(default\)$", log, flags=re.M)
+    assert re.search(r"^    guiding_centres +\.true\. \(wannier90: \.false\.\)  \(default\)$", log, flags=re.M)
+    assert re.search(r"^    kpoint_path +not given  \(default\)$", log, flags=re.M)
+    # diamond.win has write_hr and write_tb, whose files symWannier always writes
+    assert re.search(r"^  not read from diamond\.win: write_hr, write_tb, num_iterr, restart, "
+                     r"wannier_plot, berry_task, slwf_centres$", log, flags=re.M)
+
+    win = data["parameters"]["win"]
+    assert win["num_wann"] == {"value": "4", "given": True}
+    assert win["num_print_cycles"] == {"value": "3", "given": True}
+    assert win["dis_mix_ratio"] == {"value": "0.5", "given": False}
+    assert data["parameters"]["win_not_read"] == ["write_hr", "write_tb", "num_iterr", "restart",
+                                                  "wannier_plot", "berry_task", "slwf_centres"]
+
+
+@pytest.mark.parametrize("material", ["Fe_atom_proj", "GaAs", "H", "Ni_atom_proj", "Sb", "Sn",
+                                      "diamond", "graphene"])
+def test_every_default_has_a_value(test_data_dir, material):
+    """A keyword not given shows the default actually used, never a placeholder."""
+    from symwannier.win import Win
+    for key, value, given in Win(str(test_data_dir / material)).settings():
+        assert value not in ("-", "None") and not value.startswith("-100000"), (key, value)

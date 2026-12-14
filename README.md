@@ -161,7 +161,10 @@ so the options) that produced the files next to it, and the error if the run
 fails; its format is not that of wannier90's prefix.wout, hence the other name.
 
 What a run prints comes in sections, each under a line ```== Title ==```: Input,
-Parameters (the settings of the run), Disentanglement, Spread minimization (one row
+Parameters (the settings of the run, then every keyword symWannier reads from the win
+file with the value used, as given or marked ```(default)```, and the keywords of
+the win file it did not read, but those that go into prefix.nnkp: they may matter to
+wannier90.x or postw90.x, or be typos), Disentanglement, Spread minimization (one row
 per iteration: Omega, its change, the gradient at the start of the step and the
 time), Wannier functions (the final centres and spreads and Omega_I, Omega_D,
 Omega_OD and Omega), Output and Timing. The centres are printed at the start and at
