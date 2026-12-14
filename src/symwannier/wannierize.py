@@ -188,6 +188,11 @@ class Wannierize:
 
         self.mmn0 = mmn.mmn
         self.num_bands = mmn.num_bands
+        # wannier90 stops here too (overlap_read)
+        if self.num_bands != self.win.num_bands:
+            raise ValueError("{} has {} bands, but num_bands = {} in {}.win (num_wann when num_bands "
+                             "is not given); with exclude_bands, num_bands counts the bands that are "
+                             "left".format(prefix + "." + ext + "mmn", self.num_bands, self.win.num_bands, prefix))
         self.num_wann = self.win.num_wann
         self.nk = self.nnkp.nk
         self.kpts = self.nnkp.kpoints
