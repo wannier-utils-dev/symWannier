@@ -150,6 +150,16 @@ updating scripts or comparing with results of 1.1.0.
   `num_bands` for files with more bands than `num_wann` silently ran no
   disentanglement iterations (#43).
 
+- Projection centres from `prefix.nnkp`, which gives them with five decimals:
+  the lattice shifts of the centres under the symmetry operations are now
+  rounded to lattice vectors. They were off by 1e-5, which broke the symmetry
+  slightly where a centre is not a short decimal, in the expansion of Amn to
+  the full BZ (`symwannier expand`, `-s`, `-S`) and in the `-S`
+  symmetrization. Graphene: with `-S`, H(R) changes by 2e-5 eV and is now
+  symmetric to 5e-10 eV (Omega changes by 4e-9 Angstrom^2); with `-s`, H(R)
+  changes by 3e-6 eV; the expanded Amn by 2e-5. The other test inputs are
+  unchanged (#46).
+
 ### Performance
 
 - Batched contractions through BLAS and vectorized k-point lookups: the test
