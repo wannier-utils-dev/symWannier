@@ -194,8 +194,8 @@ class Win:
 
     def settings(self):
         """The keywords and blocks symWannier read, in the order it read them: (keyword,
-        value, given), the value as the win file gives it or, when it does not, the
-        default used."""
+        value, given), the value as the win file gives it (ws_search_size: as read)
+        or, when it does not, the default used."""
         return [(key, value, given) for key, (value, given) in self._settings.items()]
 
     def not_read(self):
