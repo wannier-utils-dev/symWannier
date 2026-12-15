@@ -70,6 +70,14 @@ updating scripts or comparing with results of 1.1.0.
 
 ### Added
 
+- `symwannier wannierize -S --write-hr-irr` also writes
+  `prefix_hr_irr.h5` (HDF5, with h5py: `pip install symWannier[hdf5]`), H(R)
+  by one block of each orbit of the site symmetry and of hermiticity (2.6 to 37
+  times fewer values for the test inputs; format in `docs/hr_irr_format.md`);
+  `symwannier expand-hr` writes `prefix_hr.dat` from it on the same R-vectors,
+  and `symwannier show-hr` prints it as text. When H(R) is not symmetric to
+  1e-6 eV, the file is not written and the run ends with an error that names
+  the dis_win_max to use.
 - Under Parameters, the log lists every keyword symWannier reads from the win
   file with the value it used, as given or marked `(default)`, and then the
   keywords of the win file it did not read (but those that go into

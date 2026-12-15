@@ -186,6 +186,31 @@ the history of the disentanglement and of the minimization (with Omega_I, Omega_
 and Omega_OD at every iteration), the final centres and spreads and the files
 written, in Angstrom, Angstrom^2 and eV.
 
+### The Hamiltonian by its irreducible blocks
+
+The symmetry-adapted Wannier functions of ```-S``` go into each other under the
+operations of the space group, with the matrices of prefix.isym, so H(R) is fixed by
+one block H_ab(R) (a and b the centres of the functions) of each orbit of the
+operations and of H_ba(-R) = H_ab(R)^dagger. ```symwannier wannierize -S --write-hr-irr prefix```
+also writes symwan_sa/prefix_hr_irr.h5, an HDF5 file with those blocks, the operations
+and their matrices, and the R vectors of prefix_hr.dat (the format:
+docs/hr_irr_format.md). It needs h5py: ```pip install symWannier[hdf5]```.
+For the test inputs (4x4x4 meshes) it holds 2.6 to 37 times fewer values than
+prefix_hr.dat, nearer the number of operations for a finer mesh. It is written
+only if its blocks give H(R) back to 1e-6 eV (1e-9 eV or better for the test
+inputs): if they do not, H(R) is not symmetric, for example because the outer
+window or num_bands cuts a degenerate multiplet, and the run ends with an error
+after writing its other files. The error names the energy below which every band
+is reproduced: set dis_win_max below it (for Ni_atom_proj of the tests, below
+86.12 eV), or compute more bands.
+```symwannier expand-hr symwan_sa/prefix_hr_irr.h5``` writes prefix_hr.dat from it
+again (```-o FILE``` for another name, ```-H``` for 15 decimals), on the same
+R-vectors. ```symwannier show-hr symwan_sa/prefix_hr_irr.h5``` checks the file and
+prints it as text (the header, the sites, the operations and the stored blocks), and
+```--block a b R1 R2 R3``` prints one block H_ab(R), stored or not. Each dataset
+carries a checksum, so a file damaged in a copy is refused when it is read. The position matrix of prefix_tb.dat is not covered: the finite-difference
+formula of wannier90 keeps neither the symmetry nor r_ij(R) = conj(r_ji(-R)).
+
 ### Running on several MPI ranks
 
 ```symwannier wannierize``` distributes the k-points of the full mesh over MPI

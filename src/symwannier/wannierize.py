@@ -139,7 +139,7 @@ class Wannierize:
         symwan_sa with lsite_sym, in the directory of prefix.
     """
 
-    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, optimize_memory_usage=False, projectability_disentangle=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None):
+    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, optimize_memory_usage=False, projectability_disentangle=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False):
         self.log = log or logging.getLogger(__name__)
         if not self.log.handlers:
             # Determine log level
@@ -165,6 +165,14 @@ class Wannierize:
                           self.kd.size, min(self.kd.counts), max(self.kd.counts))
         self.lsym = lsym
         self.lsite_sym = lsite_sym
+        # H(R) also by its irreducible blocks (hr_irr.py), for -S only
+        if write_hr_irr and not lsite_sym:
+            raise ValueError("--write-hr-irr needs -S: only symmetry-adapted Wannier "
+                             "functions transform into each other")
+        if write_hr_irr:
+            from symwannier import hr_irr
+            hr_irr._h5py()      # before the run, not at its end
+        self.write_hr_irr = write_hr_irr
         self.prec = prec
         self.optimize_memory_usage = optimize_memory_usage
         self.projectability_disentangle = projectability_disentangle
@@ -254,6 +262,7 @@ class Wannierize:
         self.output_dir = output_dir
         seedname = os.path.join(output_dir, os.path.basename(prefix))
         self.file_hr_dat = seedname + "_hr.dat"
+        self.file_hr_irr = seedname + "_hr_irr.h5"
         self.file_tb_dat = seedname + "_tb.dat"
         self.file_u_mat = seedname + "_u.mat"
         self.file_u_dis_mat = seedname + "_u_dis.mat"
@@ -318,6 +327,7 @@ class Wannierize:
         dis_window() or dis_window_projectability() first.
         """
         mmn = self._mmn_for_band_check
+        self._band_ceiling = None   # every band below it reproduced (Mmn.check_bands)
         if mmn is None:
             return
         window, used = None, None
@@ -328,7 +338,7 @@ class Wannierize:
             window = (self.win.dis_win_min,
                       self.win.dis_win_max if self.win.has_dis_win_max else None)
             used = self.index_win
-        mmn.check_bands(eig=self.eig.eig, window=window, used=used)
+        _, self._band_ceiling = mmn.check_bands(eig=self.eig.eig, window=window, used=used)
 
     def wannierization(self):
         """
@@ -482,6 +492,9 @@ class Wannierize:
         self.write_chk()
         if self.win.write_xyz:
             self.write_xyz()
+        if self.write_hr_irr:
+            # last, so that the other files are written when H(R) is not symmetric
+            self.write_hr_irr_file()
         self.write_json()
         self.log.info("Output written to %s", os.path.join(self.output_dir, ""))
         for file_name in self._written:
@@ -1276,45 +1289,10 @@ class Wannierize:
         a = self.win.unit_cell_cart if self.win.unit_cell_cart is not None else np.asarray(self.nnkp.a, dtype=float)
         mp_grid = self.win.mp_grid
         size = self.win.ws_search_size
-        tol2 = self.win.ws_distance_tol**2
-        key = (np.asarray(a, dtype=float).tobytes(), tuple(mp_grid), tuple(size), tol2)
+        key = (np.asarray(a, dtype=float).tobytes(), tuple(mp_grid), tuple(size), self.win.ws_distance_tol)
         if getattr(self, "_irvec_key", None) == key:
             return
-        real_metric = a @ a.T
-        # the candidates n, in wannier90's order (the last index runs fastest)
-        axes = [np.arange(-size[d]*mp_grid[d], size[d]*mp_grid[d]+1) for d in range(3)]
-        mp_list = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
-        # the shifts by superlattice vectors
-        ilist = np.array(list(itertools.product(*[range(-size[d]-1, size[d]+2) for d in range(3)])))
-        shifts = ilist * mp_grid
-
-        def dist(r):
-            r = r.astype(float)
-            return np.sum((r @ real_metric) * r, axis=1)
-
-        # the candidates first, with |n - s|^2 = |n|^2 - 2 n.s + |s|^2 one shift s at
-        # a time (all at once takes too much memory for a dense mesh), and a margin
-        # for its rounding; then the distances of the few left as wannier90 has them
-        n_f = mp_list.astype(float)
-        n2 = dist(mp_list)
-        dist_min = n2.copy()
-        for shift in shifts:
-            gs = real_metric @ shift
-            np.minimum(dist_min, n2 - 2 * (n_f @ gs) + shift @ gs, out=dist_min)
-        s2_max = np.max(np.sum((shifts @ real_metric) * shifts, axis=1))
-        irvec = mp_list[n2 - dist_min < tol2 + 1e-8 * (1 + n2 + s2_max)]
-        dist_min = dist(irvec)
-        for shift in shifts:
-            np.minimum(dist_min, dist(irvec - shift), out=dist_min)
-        ind = np.abs(dist(irvec) - dist_min) < tol2
-        irvec, dist_min = irvec[ind], dist_min[ind]
-        ndegen = np.zeros(len(irvec), dtype=int)
-        for shift in shifts:
-            ndegen += np.abs(dist(irvec - shift) - dist_min) < tol2
-        # check sum rule
-        if abs(np.sum(1/ndegen) - np.prod(mp_grid)) > 1e-8:
-            raise RuntimeError("error in finding Wigner-Seitz points: "
-                               "try a larger ws_search_size in the win file")
+        irvec, ndegen = wigner_seitz(a, mp_grid, size, self.win.ws_distance_tol)
         self.irvec = irvec
         self.ndegen = ndegen
         self._irvec_key = key
@@ -1353,20 +1331,48 @@ class Wannierize:
             return
 
         with self._open_output(self.file_hr_dat) as fp:
-            fp.write(self._header())
-            fp.write("{:12d}\n{:12d}\n".format(self.num_wann, len(self.ndegen)))
-            fp.write(textwrap.fill("".join(["{:5d}".format(x) for x in self.ndegen]), 75, drop_whitespace=False))
-            fp.write("\n")
-            for irpts in range(len(self.ndegen)):
-                for i, j in itertools.product( range(self.num_wann), repeat=2 ):
-                    line = "".join( "{:5d}".format(x) for x in self.irvec[irpts,:] )
-                    line += "{:5d}{:5d}".format(j+1, i+1)
-                    if self.prec:
-                        line += "{:20.15f}{:20.15f}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
-                    else:
-                        line += "{:12.6f}{:12.6f}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
-                    #line += "{:15.10f}{:15.10f}".format(ham_r[i,j,irpts].real, ham_r[i,j,irpts].imag)
-                    fp.write(line + "\n")
+            write_hr_file(fp, self._header(), ham_r, self.irvec, self.ndegen, self.prec)
+
+    def write_hr_irr_file(self):
+        """prefix_hr_irr.h5 (docs/hr_irr_format.md): H(R) by one block of
+        each orbit of the site symmetry, from which symwannier expand-hr writes
+        prefix_hr.dat. Not written, with an error, when the blocks do not give back
+        H(R) to hr_irr.TOL eV."""
+        from symwannier import hr_irr
+        self.calc_irvec()
+        ham_r, _ = self.calc_ham_r()
+        if not self.kd.is_root:
+            return
+        Rmat, Rshift, pos = self.amn.projection_sym_mat()
+        symm = hr_irr.SiteSymmetry.from_projections(self.sym, Rmat, Rshift, pos)
+        mp_grid = self.win.mp_grid
+        a = self.win.unit_cell_cart if self.win.unit_cell_cart is not None else np.asarray(self.nnkp.a, dtype=float)
+        ham = hr_irr.on_mesh(ham_r, self.irvec, mp_grid)
+        try:
+            version = importlib.metadata.version("symwannier")
+        except importlib.metadata.PackageNotFoundError:
+            version = "unknown"
+        try:
+            reps, dev = hr_irr.write(self.file_hr_irr, symm, ham, self.irvec, self.ndegen,
+                                     mp_grid, "symWannier " + version, unit_cell_cart=a,
+                                     wannier_centres=np.asarray(self.r.real, dtype=float),
+                                     use_ws_distance=bool(self.win.use_ws_distance),
+                                     ws_search_size=self.win.ws_search_size,
+                                     ws_distance_tol=self.win.ws_distance_tol)
+        except hr_irr.NotSymmetricError as err:
+            ceiling = getattr(self, "_band_ceiling", None)
+            if ceiling is None:
+                raise
+            raise hr_irr.NotSymmetricError(
+                "{} Here every band below {:.4f} eV is reproduced at every k-point (see the "
+                "warnings above): set dis_win_max below that in the win file, or compute "
+                "more bands (num_bands).".format(err, ceiling)) from None
+        self._written.append(self.file_hr_irr)
+        stored = sum(len(symm.orbitals[a_]) * len(symm.orbitals[b_]) for a_, b_, _ in reps)
+        print("  {}: {} blocks of {} sites, {} of the {} H_ij(R mod mp_grid); "
+              "H(R) from them differs by at most {:.1e} eV".format(
+                  os.path.basename(self.file_hr_irr), len(reps), symm.nsite, stored,
+                  int(np.prod(mp_grid)) * self.num_wann**2, dev))
 
     def calc_ws_shifts(self):
         """The shifts T of use_ws_distance for the R-vectors of calc_irvec and the
@@ -1778,6 +1784,66 @@ class Wannierize:
 _WS_NDEGENX = 8
 
 
+def wigner_seitz(a, mp_grid, size, ws_distance_tol):
+    """The lattice vectors R in the Wigner-Seitz supercell and their degeneracies, as
+    wannier90's hamiltonian_wigner_seitz finds them (Wannierize.calc_irvec)."""
+    tol2 = ws_distance_tol**2
+    real_metric = a @ a.T
+    # the candidates n, in wannier90's order (the last index runs fastest)
+    axes = [np.arange(-size[d]*mp_grid[d], size[d]*mp_grid[d]+1) for d in range(3)]
+    mp_list = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
+    # the shifts by superlattice vectors
+    ilist = np.array(list(itertools.product(*[range(-size[d]-1, size[d]+2) for d in range(3)])))
+    shifts = ilist * mp_grid
+
+    def dist(r):
+        r = r.astype(float)
+        return np.sum((r @ real_metric) * r, axis=1)
+
+    # the candidates first, with |n - s|^2 = |n|^2 - 2 n.s + |s|^2 one shift s at
+    # a time (all at once takes too much memory for a dense mesh), and a margin
+    # for its rounding; then the distances of the few left as wannier90 has them
+    n_f = mp_list.astype(float)
+    n2 = dist(mp_list)
+    dist_min = n2.copy()
+    for shift in shifts:
+        gs = real_metric @ shift
+        np.minimum(dist_min, n2 - 2 * (n_f @ gs) + shift @ gs, out=dist_min)
+    s2_max = np.max(np.sum((shifts @ real_metric) * shifts, axis=1))
+    irvec = mp_list[n2 - dist_min < tol2 + 1e-8 * (1 + n2 + s2_max)]
+    dist_min = dist(irvec)
+    for shift in shifts:
+        np.minimum(dist_min, dist(irvec - shift), out=dist_min)
+    ind = np.abs(dist(irvec) - dist_min) < tol2
+    irvec, dist_min = irvec[ind], dist_min[ind]
+    ndegen = np.zeros(len(irvec), dtype=int)
+    for shift in shifts:
+        ndegen += np.abs(dist(irvec - shift) - dist_min) < tol2
+    # check sum rule
+    if abs(np.sum(1/ndegen) - np.prod(mp_grid)) > 1e-8:
+        raise RuntimeError("error in finding Wigner-Seitz points: "
+                           "try a larger ws_search_size in the win file")
+    return irvec, ndegen
+
+
+def write_hr_file(fp, header, ham_r, irvec, ndegen, prec):
+    """prefix_hr.dat as wannier90 writes it: H_ij(R) = ham_r[i, j, iR]."""
+    num_wann = ham_r.shape[0]
+    fp.write(header)
+    fp.write("{:12d}\n{:12d}\n".format(num_wann, len(ndegen)))
+    fp.write(textwrap.fill("".join(["{:5d}".format(x) for x in ndegen]), 75, drop_whitespace=False))
+    fp.write("\n")
+    for irpts in range(len(ndegen)):
+        for i, j in itertools.product( range(num_wann), repeat=2 ):
+            line = "".join( "{:5d}".format(x) for x in irvec[irpts,:] )
+            line += "{:5d}{:5d}".format(j+1, i+1)
+            if prec:
+                line += "{:20.15f}{:20.15f}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
+            else:
+                line += "{:12.6f}{:12.6f}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
+            fp.write(line + "\n")
+
+
 def _ws_shifts(irvec, centres, a, mp_grid, size, tol, chunk=200000):
     """The supercell shifts of use_ws_distance, as wannier90's ws_translate_dist finds
     them (R_wz_sc, with R0 = 0).
@@ -2038,6 +2104,12 @@ def main(argv=None, for_cli=False):
     )
 
     parser.add_argument(
+        "--write-hr-irr", action="store_true",
+        help="with -S, also write prefix_hr_irr.h5 (HDF5, needs h5py): "
+             "H(R) by one block of each orbit of the site symmetry; symwannier "
+             "expand-hr writes prefix_hr.dat from it, symwannier show-hr prints it"
+    )
+    parser.add_argument(
         "prefix",
         help="Prefix name of input/output files"
     )
@@ -2094,7 +2166,7 @@ def main(argv=None, for_cli=False):
             for logger in loggers:
                 logger.addHandler(handler)
 
-        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, optimize_memory_usage=args.optimize_memory_usage, projectability_disentangle=args.projectability_disentangle, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir)
+        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, optimize_memory_usage=args.optimize_memory_usage, projectability_disentangle=args.projectability_disentangle, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr)
         wann.run()
         if log_fp is not None:
             log_fp.write("\n{:<10s} {}\n".format("finished", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
