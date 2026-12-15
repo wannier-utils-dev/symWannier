@@ -139,7 +139,7 @@ class Wannierize:
         symwan_sa with lsite_sym, in the directory of prefix.
     """
 
-    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, optimize_memory_usage=False, projectability_disentangle=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None):
+    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, optimize_memory_usage=False, projectability_disentangle=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False):
         self.log = log or logging.getLogger(__name__)
         if not self.log.handlers:
             # Determine log level
@@ -165,6 +165,14 @@ class Wannierize:
                           self.kd.size, min(self.kd.counts), max(self.kd.counts))
         self.lsym = lsym
         self.lsite_sym = lsite_sym
+        # H(R) also by its irreducible blocks (hr_irr.py), for -S only
+        if write_hr_irr and not lsite_sym:
+            raise ValueError("--write-hr-irr needs -S: only symmetry-adapted Wannier "
+                             "functions transform into each other")
+        if write_hr_irr:
+            from symwannier import hr_irr
+            hr_irr._h5py()      # before the run, not at its end
+        self.write_hr_irr = write_hr_irr
         self.prec = prec
         self.optimize_memory_usage = optimize_memory_usage
         self.projectability_disentangle = projectability_disentangle
@@ -254,6 +262,7 @@ class Wannierize:
         self.output_dir = output_dir
         seedname = os.path.join(output_dir, os.path.basename(prefix))
         self.file_hr_dat = seedname + "_hr.dat"
+        self.file_hr_irr = seedname + "_hr_irr.h5"
         self.file_tb_dat = seedname + "_tb.dat"
         self.file_u_mat = seedname + "_u.mat"
         self.file_u_dis_mat = seedname + "_u_dis.mat"
@@ -318,6 +327,7 @@ class Wannierize:
         dis_window() or dis_window_projectability() first.
         """
         mmn = self._mmn_for_band_check
+        self._band_ceiling = None   # every band below it reproduced (Mmn.check_bands)
         if mmn is None:
             return
         window, used = None, None
@@ -328,7 +338,7 @@ class Wannierize:
             window = (self.win.dis_win_min,
                       self.win.dis_win_max if self.win.has_dis_win_max else None)
             used = self.index_win
-        mmn.check_bands(eig=self.eig.eig, window=window, used=used)
+        _, self._band_ceiling = mmn.check_bands(eig=self.eig.eig, window=window, used=used)
 
     def wannierization(self):
         """
@@ -482,6 +492,9 @@ class Wannierize:
         self.write_chk()
         if self.win.write_xyz:
             self.write_xyz()
+        if self.write_hr_irr:
+            # last, so that the other files are written when H(R) is not symmetric
+            self.write_hr_irr_file()
         self.write_json()
         self.log.info("Output written to %s", os.path.join(self.output_dir, ""))
         for file_name in self._written:
@@ -1320,6 +1333,47 @@ class Wannierize:
         with self._open_output(self.file_hr_dat) as fp:
             write_hr_file(fp, self._header(), ham_r, self.irvec, self.ndegen, self.prec)
 
+    def write_hr_irr_file(self):
+        """prefix_hr_irr.h5 (docs/hr_irr_format.md): H(R) by one block of
+        each orbit of the site symmetry, from which symwannier expand-hr writes
+        prefix_hr.dat. Not written, with an error, when the blocks do not give back
+        H(R) to hr_irr.TOL eV."""
+        from symwannier import hr_irr
+        self.calc_irvec()
+        ham_r, _ = self.calc_ham_r()
+        if not self.kd.is_root:
+            return
+        Rmat, Rshift, pos = self.amn.projection_sym_mat()
+        symm = hr_irr.SiteSymmetry.from_projections(self.sym, Rmat, Rshift, pos)
+        mp_grid = self.win.mp_grid
+        a = self.win.unit_cell_cart if self.win.unit_cell_cart is not None else np.asarray(self.nnkp.a, dtype=float)
+        ham = hr_irr.on_mesh(ham_r, self.irvec, mp_grid)
+        try:
+            version = importlib.metadata.version("symwannier")
+        except importlib.metadata.PackageNotFoundError:
+            version = "unknown"
+        try:
+            reps, dev = hr_irr.write(self.file_hr_irr, symm, ham, self.irvec, self.ndegen,
+                                     mp_grid, "symWannier " + version, unit_cell_cart=a,
+                                     wannier_centres=np.asarray(self.r.real, dtype=float),
+                                     use_ws_distance=bool(self.win.use_ws_distance),
+                                     ws_search_size=self.win.ws_search_size,
+                                     ws_distance_tol=self.win.ws_distance_tol)
+        except hr_irr.NotSymmetricError as err:
+            ceiling = getattr(self, "_band_ceiling", None)
+            if ceiling is None:
+                raise
+            raise hr_irr.NotSymmetricError(
+                "{} Here every band below {:.4f} eV is reproduced at every k-point (see the "
+                "warnings above): set dis_win_max below that in the win file, or compute "
+                "more bands (num_bands).".format(err, ceiling)) from None
+        self._written.append(self.file_hr_irr)
+        stored = sum(len(symm.orbitals[a_]) * len(symm.orbitals[b_]) for a_, b_, _ in reps)
+        print("  {}: {} blocks of {} sites, {} of the {} H_ij(R mod mp_grid); "
+              "H(R) from them differs by at most {:.1e} eV".format(
+                  os.path.basename(self.file_hr_irr), len(reps), symm.nsite, stored,
+                  int(np.prod(mp_grid)) * self.num_wann**2, dev))
+
     def calc_ws_shifts(self):
         """The shifts T of use_ws_distance for the R-vectors of calc_irvec and the
         Wannier centres (see _ws_shifts): ndeg[R, i, j] and the shifts T in that order. Found
@@ -2050,6 +2104,12 @@ def main(argv=None, for_cli=False):
     )
 
     parser.add_argument(
+        "--write-hr-irr", action="store_true",
+        help="with -S, also write prefix_hr_irr.h5 (HDF5, needs h5py): "
+             "H(R) by one block of each orbit of the site symmetry; symwannier "
+             "expand-hr writes prefix_hr.dat from it, symwannier show-hr prints it"
+    )
+    parser.add_argument(
         "prefix",
         help="Prefix name of input/output files"
     )
@@ -2106,7 +2166,7 @@ def main(argv=None, for_cli=False):
             for logger in loggers:
                 logger.addHandler(handler)
 
-        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, optimize_memory_usage=args.optimize_memory_usage, projectability_disentangle=args.projectability_disentangle, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir)
+        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, optimize_memory_usage=args.optimize_memory_usage, projectability_disentangle=args.projectability_disentangle, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr)
         wann.run()
         if log_fp is not None:
             log_fp.write("\n{:<10s} {}\n".format("finished", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))

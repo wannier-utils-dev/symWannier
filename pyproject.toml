@@ -18,8 +18,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "h5py"]
 mpi = ["mpi4py"]
+hdf5 = ["h5py"]
 
 [tool.setuptools]
 package-dir = { "" = "src" }
