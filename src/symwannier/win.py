@@ -4,8 +4,9 @@ import numpy as np
 import os
 import logging
 
-# wannier90's default (CODATA 2006), constants.F90
-BOHR_ANGSTROM = 0.52917720859
+# wannier90 v4's default (CODATA 2022), constants.F90; 3.1 used CODATA 2006,
+# 0.52917720859
+BOHR_ANGSTROM = 0.529177210544
 
 # What is used when the win file does not give a keyword whose default is not a
 # value of its own (the read passes None and decides later)

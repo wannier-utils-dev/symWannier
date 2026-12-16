@@ -119,7 +119,8 @@ def test_centres_xyz(run_wannier):
 
 def test_centres_xyz_atoms_cart(tmp_path, copy_inputs):
     """atoms_cart in Bohr, symbols in any case, species grouped in the order they
-    first appear: as wannier90.x 3.1 writes the same win file (checked by hand)."""
+    first appear: as wannier90.x 3.1 writes the same win file (checked by hand), with
+    the Bohr of wannier90 v4 (CODATA 2022)."""
     copy_inputs("diamond", tmp_path)
     win = tmp_path / "diamond.win"
     text = win.read_text()
@@ -137,7 +138,7 @@ def test_centres_xyz_atoms_cart(tmp_path, copy_inputs):
     assert lines[-3:] == [
         "C          0.52917721       1.05835442       1.58753163",
         "C         -0.52917721      -1.05835442      -1.58753163",
-        "Si       529.17720859       0.13229430       0.06614715",
+        "Si       529.17721054       0.13229430       0.06614715",
     ]
 
 
