@@ -67,6 +67,22 @@ updating scripts or comparing with results of 1.1.0.
   the win file; `conv_window` > 1 stops the minimization when the change of
   Omega has been at most `conv_tol` for that many iterations, as in wannier90
   (off by default, as there) (#44).
+- With `-P` and neither `dis_proj_min` nor `dis_proj_max` in the win file, the
+  thresholds are determined as wannier90's develop (after 4.0.1) determines them
+  (`dis_proj_auto`, on by default): the projectabilities of all bands and
+  k-points in 64 bins over [0, 1] are split into `dis_proj_auto_num_classes` (5)
+  classes by multi-Otsu thresholding, and `dis_proj_min` and `dis_proj_max` are
+  the lowest and highest thresholds. Earlier versions had a rule of their own,
+  which, for an index that missed a factor of the number of k-points, nearly
+  always set `dis_proj_min` to its cap of 0.25: Ni_atom_proj had 9.5 bands per
+  k-point in the outer window for `num_wann` = 9, and Omega_I = 5.382
+  Angstrom^2; now dis_proj_min = 0.0547, dis_proj_max = 0.8828, 11.4 bands and
+  Omega_I = 4.904 Angstrom^2, as wannier90.x of develop gives (Fe_atom_proj
+  without its thresholds: the same thresholds as wannier90.x, 0.0547 and
+  0.8672, and the same Omega to 1e-6). As in wannier90, the win file gives both
+  thresholds or neither, `dis_proj_auto = .false.` needs both, and
+  `dis_proj_auto = .true.` with them, or `dis_proj_auto_num_classes` without
+  the automatic thresholds, is an error (#49).
 
 ### Added
 

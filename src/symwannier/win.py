@@ -15,8 +15,10 @@ _DEFAULT_TEXT = {
     "dis_win_max": "highest eigenvalue",
     "dis_froz_min": "dis_win_min",
     "dis_froz_max": "none",
-    "dis_proj_min": "from the data (-P)",
-    "dis_proj_max": "from the data (-P)",
+    "dis_proj_min": "dis_proj_auto",
+    "dis_proj_max": "dis_proj_auto",
+    "dis_proj_auto": ".true.",
+    "dis_proj_auto_num_classes": "5",
     "guiding_centres": ".true. (wannier90: .false.)",
     "write_u_matrices": ".false.",
     "write_xyz": ".false.",
@@ -111,10 +113,35 @@ class Win:
                 "" if froz_min_given else " (dis_win_min, its default)"))
         dis_proj_min = self._get_param_keyword("dis_proj_min", None, dtype=float)
         dis_proj_max = self._get_param_keyword("dis_proj_max", None, dtype=float)
+        # wannier90 checks them as it reads them
+        for name, value in (("dis_proj_min", dis_proj_min), ("dis_proj_max", dis_proj_max)):
+            if value is not None and not 0 <= value <= 1:
+                raise ValueError("{}: {} = {:g} is not in [0, 1]".format(file_win, name, value))
+        if dis_proj_min is not None and dis_proj_max is not None and dis_proj_max < dis_proj_min:
+            raise ValueError("{}: dis_proj_max = {:g} is below dis_proj_min = {:g}".format(
+                file_win, dis_proj_max, dis_proj_min))
         if dis_proj_min is not None:
             self.dis_proj_min = dis_proj_min
         if dis_proj_max is not None:
             self.dis_proj_max = dis_proj_max
+        # the thresholds from the projectabilities (multi-Otsu), as wannier90's
+        # develop (after 4.0.1) has it: on unless dis_proj_min or dis_proj_max is given,
+        # with the same checks (readwrite.F90, w90_readwrite_read_dis_manifold)
+        auto = self._get_param_keyword("dis_proj_auto", None, dtype=str)
+        num_classes = self._get_param_keyword("dis_proj_auto_num_classes", None, dtype=int)
+        self.dis_proj_auto = True if auto is None else self._as_logical("dis_proj_auto", auto)
+        if dis_proj_min is not None or dis_proj_max is not None:
+            if auto is not None and self.dis_proj_auto:
+                raise ValueError("{}: dis_proj_auto = .true. is incompatible with explicit "
+                                 "dis_proj_min/dis_proj_max".format(file_win))
+            self.dis_proj_auto = False
+        if num_classes is not None and not self.dis_proj_auto:
+            raise ValueError("{}: dis_proj_auto_num_classes is set but the automatic "
+                             "thresholds are disabled".format(file_win))
+        self.dis_proj_auto_num_classes = 5 if num_classes is None else num_classes
+        if self.dis_proj_auto and not 3 <= self.dis_proj_auto_num_classes <= 8:
+            raise ValueError("{}: dis_proj_auto_num_classes = {} must be between 3 and 8".format(
+                file_win, self.dis_proj_auto_num_classes))
         self.dis_mix_ratio = self._get_param_keyword("dis_mix_ratio", 0.5, dtype=float)
 
         # convergence, with wannier90's defaults and checks. The disentanglement has
