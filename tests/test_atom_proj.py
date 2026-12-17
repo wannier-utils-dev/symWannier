@@ -69,7 +69,7 @@ def test_fe_atom_proj_ibz_projectability(run_wannier):
     wann, workdir = run_wannier(
         "Fe_atom_proj",
         lsym=True,
-        projectability_disentangle=True,
+        dis_froz_proj=True,
     )
 
     assert wann.win.dis_proj_min == pytest.approx(0.01)

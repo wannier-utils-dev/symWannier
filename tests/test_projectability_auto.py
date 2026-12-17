@@ -1,4 +1,4 @@
-"""The thresholds of -P from the projectabilities, as wannier90's dis_proj_auto.
+"""The thresholds of the projectability windows (dis_froz_proj), as wannier90's dis_proj_auto.
 
 wannier90's develop (after 4.0.1) determines dis_proj_min and dis_proj_max by
 multi-Otsu thresholding when the win file gives neither (dis_proj_auto, on by
@@ -93,15 +93,15 @@ def test_otsu_thresholds_need_three_clusters():
     ],
 )
 def test_thresholds_of_wannier90(tmp_path, copy_inputs, material, dis_proj_min, dis_proj_max):
-    copy_inputs(material, tmp_path)
+    copy_inputs(material, tmp_path, dis_froz_proj=True)
     win = tmp_path / f"{material}.win"
     lines = [l for l in win.read_text().splitlines() if not l.strip().startswith("dis_proj_m")]
     win.write_text("\n".join(lines) + "\n")
     cwd = os.getcwd()
     try:
         os.chdir(tmp_path)
-        wann = Wannierize(prefix=material, lsym=True, projectability_disentangle=True,
-                          log_level="ERROR")
+        wann = Wannierize(prefix=material, lsym=True, log_level="ERROR")
+        assert wann.projectability_disentangle
         wann.dis_window_projectability()
     finally:
         os.chdir(cwd)
@@ -150,31 +150,45 @@ def test_win_dis_proj_auto_checks(tmp_path, text, match):
         ("dis_proj_auto = .false.", "needs dis_proj_min and dis_proj_max"),
     ],
 )
-def test_projectability_windows_need_both_thresholds(tmp_path, copy_inputs, extra, match):
-    """-P: both thresholds or neither, and neither only with dis_proj_auto, as in wannier90."""
-    copy_inputs("Ni_atom_proj", tmp_path)
+def test_projectability_windows_need_both_thresholds(tmp_path, extra, match):
+    """dis_froz_proj: both thresholds or neither, and neither only with dis_proj_auto, as
+    wannier90 checks them when it reads the win file; without dis_froz_proj, they are not
+    used and not checked."""
+    with pytest.raises(ValueError, match=match):
+        _win(tmp_path, "dis_froz_proj = .true.\n" + extra + "\n")
+    assert not _win(tmp_path, extra + "\n").dis_froz_proj
+
+
+def test_dis_froz_proj_turns_the_projectability_windows_on(tmp_path, copy_inputs):
+    """dis_froz_proj = .true. in the win file, and nothing else, decides it, as in wannier90."""
+    for on in (False, True):
+        d = tmp_path / str(on)
+        d.mkdir()
+        copy_inputs("Ni_atom_proj", d, dis_froz_proj=on)
+        cwd = os.getcwd()
+        try:
+            os.chdir(d)
+            wann = Wannierize(prefix="Ni_atom_proj", lsym=True, log_level="ERROR")
+            assert wann.win.dis_froz_proj is on
+            assert wann.projectability_disentangle is on
+            wann.win.dis_num_iter = 1
+            wann.win.num_iter = 0
+            wann.run()
+            assert hasattr(wann, "dis_proj_min_used") is on
+        finally:
+            os.chdir(cwd)
+
+
+def _ni(tmp_path, copy_inputs, extra="", dis_froz_proj=True):
+    copy_inputs("Ni_atom_proj", tmp_path, dis_froz_proj=dis_froz_proj)
     win = tmp_path / "Ni_atom_proj.win"
     win.write_text(win.read_text() + "\n" + extra + "\n")
     cwd = os.getcwd()
     try:
         os.chdir(tmp_path)
-        wann = Wannierize(prefix="Ni_atom_proj", lsym=True, projectability_disentangle=True,
-                          log_level="ERROR")
-        with pytest.raises(ValueError, match=match):
-            wann.dis_window_projectability()
-    finally:
-        os.chdir(cwd)
-
-
-def _ni(tmp_path, copy_inputs, extra=""):
-    copy_inputs("Ni_atom_proj", tmp_path)
-    win = tmp_path / "Ni_atom_proj.win"
-    win.write_text(win.read_text() + "\n" + extra + "\n")
-    cwd = os.getcwd()
-    try:
-        os.chdir(tmp_path)
-        return Wannierize(prefix="Ni_atom_proj", lsym=True, projectability_disentangle=True,
-                          log_level="ERROR")
+        wann = Wannierize(prefix="Ni_atom_proj", lsym=True, log_level="ERROR")
+        assert wann.projectability_disentangle is dis_froz_proj
+        return wann
     finally:
         os.chdir(cwd)
 
@@ -187,16 +201,19 @@ def test_arguments_take_precedence(tmp_path, copy_inputs):
 
 
 @pytest.mark.parametrize(
-    "extra, kwargs, match",
+    "extra, kwargs, match, dis_froz_proj",
     [
-        ("", dict(dis_proj_max=1.2), "not in"),
-        ("dis_proj_min = 0.1\ndis_proj_max = 0.9", dict(dis_proj_max=1.2), "not in"),
-        ("dis_proj_auto = .false.", dict(dis_proj_min=0.2), "needs dis_proj_min and dis_proj_max"),
+        ("", dict(dis_proj_max=1.2), "not in", True),
+        ("dis_proj_min = 0.1\ndis_proj_max = 0.9", dict(dis_proj_max=1.2), "not in", True),
+        # dis_froz_proj with dis_proj_auto = .false. and no thresholds stops when the
+        # win file is read; the method, called by itself, checks the same
+        ("dis_proj_auto = .false.", dict(dis_proj_min=0.2), "needs dis_proj_min and dis_proj_max",
+         False),
     ],
 )
-def test_arguments_are_checked(tmp_path, copy_inputs, extra, kwargs, match):
+def test_arguments_are_checked(tmp_path, copy_inputs, extra, kwargs, match, dis_froz_proj):
     """An argument out of [0, 1] is refused rather than replaced by the win file, and one
     argument does not bring the automatic thresholds back with dis_proj_auto = .false."""
-    wann = _ni(tmp_path, copy_inputs, extra)
+    wann = _ni(tmp_path, copy_inputs, extra, dis_froz_proj)
     with pytest.raises(ValueError, match=match):
         wann.dis_window_projectability(**kwargs)

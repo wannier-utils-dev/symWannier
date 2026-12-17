@@ -191,20 +191,19 @@ def test_expand_uses_the_window_of_the_win_file(tmp_path, copy_inputs, caplog):
 
 
 def fe_projectability(tmp_path, copy_inputs):
-    copy_inputs("Fe_atom_proj", tmp_path)
+    copy_inputs("Fe_atom_proj", tmp_path, dis_froz_proj=True)
     cwd = os.getcwd()
     try:
         os.chdir(tmp_path)
-        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, projectability_disentangle=True,
-                          log_level="WARNING")
+        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, log_level="WARNING")
     finally:
         os.chdir(cwd)
     return wann
 
 
 def test_projectability_window_decides(tmp_path, copy_inputs, caplog):
-    """-P: the bands not reproduced lie inside Fe_atom_proj's dis_win_max = 100 eV, but
-    the projectability window of -P (index_win) leaves them out: no warning."""
+    """dis_froz_proj: the bands not reproduced lie inside Fe_atom_proj's dis_win_max = 100 eV,
+    but the projectability window (index_win) leaves them out: no warning."""
     wann = fe_projectability(tmp_path, copy_inputs)
     wann.dis_window_projectability()
     caplog.clear()
@@ -215,7 +214,7 @@ def test_projectability_window_decides(tmp_path, copy_inputs, caplog):
 
 
 def test_projectability_window_includes_its_bounds(tmp_path, copy_inputs, caplog):
-    """-P takes in a band at dis_win_max exactly; so does the check."""
+    """The projectability window takes in a band at dis_win_max exactly; so does the check."""
     wann = fe_projectability(tmp_path, copy_inputs)
     n_bands, _ = wann._mmn_for_band_check.check_bands(eig=wann.eig.eig)
     k = np.flatnonzero(n_bands < wann.num_bands)

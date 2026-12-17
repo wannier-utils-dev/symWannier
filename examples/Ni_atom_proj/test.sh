@@ -21,8 +21,15 @@ symwannier expand pwscf
 $MPIRUN $WANNIER pwscf
 
 # symmetry-adapted Wannier functions directly from the IBZ files, written to
-# symwan_sa/pwscf_hr.dat and symwan_sa/pwscf_tb.dat
+# symwan_sa/pwscf_hr.dat and symwan_sa/pwscf_tb.dat, with the energy windows of
+# pwscf.win, as wannier90.x above
 symwannier wannierize -S pwscf
-# projectability disentanglement, written to a directory of its own so that it
-# does not overwrite the run above
-symwannier wannierize -P -S -o symwan_sa_proj pwscf
+# the projectability windows: the win file decides them (dis_froz_proj = .true.), so the run
+# goes into a directory of its own with a copy of pwscf.win that says so, and
+# links to the IBZ files
+mkdir -p proj
+for f in pwscf.nnkp pwscf.isym pwscf.iamn pwscf.immn pwscf.ieig; do
+    ln -sf ../$f proj/$f
+done
+{ echo 'dis_froz_proj = .true.'; cat pwscf.win; } > proj/pwscf.win
+(cd proj && symwannier wannierize -S pwscf)
