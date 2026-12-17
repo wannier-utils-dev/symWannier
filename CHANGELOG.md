@@ -152,6 +152,14 @@ updating scripts or comparing with results of 1.1.0.
 
 ### Fixed
 
+- A win file whose blocks are not each `begin name` ... `end name`, with nothing
+  else on these lines, is refused, also for the blocks symWannier does not read:
+  a keyword appended to a file that ended with `end kpoints` and no newline
+  (`end kpointsdis_froz_proj = .true.`) was lost without a word, the keyword not
+  read and the block left open (wannier90 4.0.1 also drops it; its develop
+  stops). Any other line that starts with `begin` or `end`, and a block given
+  twice, are refused too; this also refuses the labels `BEGIN` and `END` in
+  `kpoint_path` and `explicit_kpath_labels`, which wannier90 allows (#51).
 - With its output sent to a file (`> out 2>&1`), `symwannier wannierize` wrote
   the report and its messages out of order: the messages went to stderr and the
   report, buffered, to stdout, so the section headings of the report stood
