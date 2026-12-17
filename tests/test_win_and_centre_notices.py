@@ -186,7 +186,7 @@ def test_lattice_shift_report(test_data_dir, material, n_moved, n_centres, caplo
     """
     nnkp = Nnkp(file_nnkp=str(test_data_dir / f"{material}.nnkp"))
     sym = Sym(file_sym=str(test_data_dir / f"{material}.isym"), nnkp=nnkp)
-    with caplog.at_level("INFO"):
+    with caplog.at_level("DEBUG"):
         amn = Amn(file_amn=str(test_data_dir / f"{material}.iamn"), nnkp=nnkp, sym=sym)
 
     _, Rshift, pos = amn.projection_sym_mat()

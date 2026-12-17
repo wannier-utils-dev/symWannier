@@ -232,7 +232,7 @@ class Wannierize:
         num_neg = (self.projectability < 0).sum()
         # the projectability matters only for its disentanglement, -P
         proj_log = self.log.info if self.projectability_disentangle else self.log.debug
-        proj_log(
+        self.log.debug(
             "projectability stats: "
             f"min={np.min(self.projectability):.6e}, max={np.max(self.projectability):.6e}, "
             f"nan={num_nan}, inf={num_inf}, neg={num_neg}"
@@ -298,6 +298,10 @@ class Wannierize:
         # a second run() of the same object reports itself only
         self._written, self._dis_history, self._history = [], [], []
         self._dis_converged = self._min_status = None
+        # the band check closes the Input section; with disentanglement it waits
+        # for the outer window, which decides whether the bands it finds matter
+        if not self.disentangle:
+            self.check_unreproduced_bands()
         self._print_parameters()
         # disentanglement. minimize omega_I
         if self.disentangle:
@@ -306,7 +310,7 @@ class Wannierize:
                 self.dis_window_projectability()
             else:
                 self.dis_window()
-        self.check_unreproduced_bands()
+            self.check_unreproduced_bands()
         if self.disentangle:
             self.dis_project()
             self.dis_extract()
@@ -429,11 +433,20 @@ class Wannierize:
         if self.sym is not None:
             rows.append(("symmetry", "{} operations".format(len(self.sym.s))))
         if self.disentangle:
+            outer = _window(self.win.dis_win_min, self.win.dis_win_max)
+            frozen = (_window(self.win.dis_froz_min, self.win.dis_froz_max)
+                      if self.win.has_dis_froz_window else None)
+            if self.projectability_disentangle:
+                # -P: the energies only bound the windows, which projectability decides
+                outer += ", projectability >= dis_proj_min" + (
+                    ", or " + frozen if frozen is not None else "")
+                frozen = ("inside the outer window, projectability >= dis_proj_max"
+                          + (" or " + frozen if frozen is not None else ""))
             rows += [("disentanglement", "projectability (-P)" if self.projectability_disentangle else "energy windows"),
-                     ("outer window", _window(self.win.dis_win_min, self.win.dis_win_max))]
+                     ("outer window", outer)]
             # without dis_froz_max there is no frozen window
-            if self.win.has_dis_froz_window:
-                rows.append(("frozen window", _window(self.win.dis_froz_min, self.win.dis_froz_max)))
+            if frozen is not None:
+                rows.append(("frozen window", frozen))
             rows += [("dis_num_iter", self.win.dis_num_iter),
                      ("dis convergence", "|delta| < {:.1e} over {} iterations".format(
                          self.win.dis_conv_tol, self.win.dis_conv_window))]
@@ -454,8 +467,11 @@ class Wannierize:
         for key, value, given in self.win.settings():
             print("    {:<20s} {}{}".format(key, value, "" if given else "  (default)"))
         not_read = self.win.not_read()
-        print("  not read from {}: {}".format(os.path.basename(self.win.file_win),
-                                              ", ".join(not_read) if not_read else "none"))
+        note = ""
+        if "write_hr" in not_read or "write_tb" in not_read:
+            note = " (hr.dat and tb.dat are written always)"
+        print("  not read from {} (for wannier90.x or postw90.x, or misspelt): {}{}".format(
+            os.path.basename(self.win.file_win), ", ".join(not_read) if not_read else "none", note))
 
     def post_process(self):
         _section("Wannier functions")
@@ -464,6 +480,7 @@ class Wannierize:
 
         if self.lsite_sym:
             Umat_irk = self.kd.allgather(self.Umat)[self.sym.iks2ik[:]]
+            self.log.info("symmetrization of the final U")
             Umat_irk = self.amn.symmetrize_Gk(Umat_irk)
             self.Umat = self.kd.local(self.amn.symmetrize_expand(Umat_irk))
             # Group averaging leaves U off the unitary manifold; H(k) is built
@@ -687,15 +704,14 @@ class Wannierize:
         """
         self.guide_centres = None
         if getattr(self.win, "guiding_centres", None) is False:
-            self.log.info("guiding_centres = .false.: taking the principal branch of Im ln M_nn")
+            self.log.info("guiding centres: off (guiding_centres = .false.)")
             return
         centers = getattr(self.amn, "projection_centers", None)
         if centers is None:
-            self.log.info("no projection centers available: taking the principal branch "
-                          "of Im ln M_nn")
+            self.log.info("guiding centres: off (no projection centers)")
             return
         self.guide_centres = np.array(centers) @ self.nnkp.a      # crystal -> cartesian
-        self.log.info("taking the branch of Im ln M_nn closest to the projection centers")
+        self.log.info("guiding centres: on, at the projection centers")
 
     def _imln_mnn(self, mnn):
         """Im ln M_nn, on the branch closest to the guide centres."""
@@ -1083,12 +1099,13 @@ class Wannierize:
                 "the energy windows instead.".format(np.max(self.projectability)))
 
         proj = self.projectability
+        self.log.info("projectability windows (-P)")
         if dis_proj_max is not None and 0 <= dis_proj_max <= 1:
-            self.log.info(f"Using user-specified dis_proj_max = {dis_proj_max:.4f}")
+            _log_row(self.log, "dis_proj_max", "%.4f" % dis_proj_max, "argument")
         else:
             if hasattr(self.win, "dis_proj_max"):
                 dis_proj_max = self.win.dis_proj_max
-                self.log.info(f"Using win-specified dis_proj_max = {dis_proj_max:.4f}")
+                _log_row(self.log, "dis_proj_max", "%.4f" % dis_proj_max, "win file")
             else:
                 # Smart determination: freeze ~75% of num_wann to leave room for disentanglement
                 # This balances stability (frozen bands) with flexibility (optimizable bands)
@@ -1099,14 +1116,14 @@ class Wannierize:
                 dis_proj_max = proj_sorted[idx_cutoff]
                 # Add small margin to avoid floating point issues
                 dis_proj_max = max(0.90, dis_proj_max - 0.01)
-                self.log.info(f"Auto-determined dis_proj_max = {dis_proj_max:.4f} (targeting ~75% of num_wann as frozen)")
+                _log_row(self.log, "dis_proj_max", "%.4f" % dis_proj_max, "from the data")
         
         if dis_proj_min is not None and 0 <= dis_proj_min <= 1:
-            self.log.info(f"Using user-specified dis_proj_min = {dis_proj_min:.4f}")
+            _log_row(self.log, "dis_proj_min", "%.4f" % dis_proj_min, "argument")
         else:
             if hasattr(self.win, "dis_proj_min"):
                 dis_proj_min = self.win.dis_proj_min
-                self.log.info(f"Using win-specified dis_proj_min = {dis_proj_min:.4f}")
+                _log_row(self.log, "dis_proj_min", "%.4f" % dis_proj_min, "win file")
             else:
                 # Smart determination: include enough bands for disentanglement
                 # Typically want num_wann + buffer bands in the window
@@ -1117,7 +1134,7 @@ class Wannierize:
                 dis_proj_min = proj_sorted[idx_cutoff]
                 # Ensure minimum threshold is reasonable
                 dis_proj_min = max(0.05, min(0.25, dis_proj_min - 0.01))
-                self.log.info(f"Auto-determined dis_proj_min = {dis_proj_min:.4f} (buffer={buffer} bands per k-point)")
+                _log_row(self.log, "dis_proj_min", "%.4f" % dis_proj_min, "from the data")
 
         if not 0 <= dis_proj_min <= dis_proj_max <= 1:
             raise ValueError("projectability thresholds must satisfy 0 <= dis_proj_min <= dis_proj_max <= 1")
@@ -1140,8 +1157,9 @@ class Wannierize:
         self.len_nfroz = np.sum(self.index_nfroz, axis=1)
         self.ndimwin = np.sum(self.index_win, axis=1)
         self.ndimfroz = np.sum(self.index_froz, axis=1)
-        self.log.info(f"num_inner (min, max, mean): {np.min(self.ndimfroz)}, {np.max(self.ndimfroz)}, {np.mean(self.ndimfroz)}")
-        self.log.info(f"num_outer (min, max, mean): {np.min(self.ndimwin)}, {np.max(self.ndimwin)}, {np.mean(self.ndimwin)}")
+        for name, n in (("frozen bands per k-point", self.ndimfroz),
+                        ("outer-window bands per k-point", self.ndimwin)):
+            _log_row(self.log, name, "%d to %d" % (np.min(n), np.max(n)), "mean %.2f" % np.mean(n))
 
     def dis_project(self):
         """Calculate self.Umat_opt and update mmn0 from amn file."""
@@ -1164,7 +1182,7 @@ class Wannierize:
                     "the frozen window holds {} states at k-point {}, more than num_wann "
                     "= {}; {}".format(self.ndimfroz[k], k+1, self.num_wann, narrow))
         # Umat_opt[:nk_loc, :num_bands, :num_wann], this rank's block of k-points
-        self.Umat_opt = self.kd.local(self.amn.Umat(index_win = self.index_win)).copy()
+        self.Umat_opt = self.kd.local(self.amn.Umat(index_win = self.index_win, what="initial U_dis")).copy()
 
         # dis_proj_froz in wannier90
         # wannier90 uses ortho-fix which is not implemented here
@@ -1480,8 +1498,12 @@ class Wannierize:
             tics = ['"{}" {:8.5f}'.format(g, x) for g, x in zip(glabel, np.concatenate([[0.0], ends]))]
             fp.write("set xtics (" + ",".join(tics) + ")\n")
             fp.write(' plot "{}.dat"\n'.format(os.path.basename(self.file_band)))
-        self.log.info("bands along kpoint_path: %d k-points, from the R-vectors of hr.dat "
-                      "(as wannier90 with use_ws_distance = .false.)", len(xval))
+        if win.use_ws_distance:
+            how = "with the shifts of wsvec.dat (use_ws_distance = .true.)"
+        else:
+            how = "over its R-vectors as they are (use_ws_distance = .false.)"
+        self.log.info("bands along kpoint_path: %d k-points, interpolated from hr.dat %s",
+                      len(xval), how)
 
     def write_tb(self):
         self.calc_irvec()
@@ -1628,6 +1650,7 @@ class Wannierize:
         """
         if self.disentangle:
             if self.lsite_sym and not eigen_gauge:
+                self.log.info("u_matrix (U_dis^dagger U) of prefix_u.mat")
                 u = self.amn.nearest_unitary(np.einsum("kmi,kmj->kij", np.conj(self.Umat_opt), self.Umat, optimize=True))
             else:
                 ham = np.einsum("kmi,km,kmj->kij", np.conj(self.Umat), self.kd.local(self.eig.eig), self.Umat, optimize=True)
@@ -1964,6 +1987,11 @@ def _fortran_e(x, w=16, d=8):
     return s.rjust(w)
 
 
+def _log_row(log, name, value, note):
+    """One value under the heading its caller logs, as amn.log_value lines them up."""
+    log.info("  %-31s = %s (%s)", name, value, note)
+
+
 def _section(title):
     """Print the title of a section of the run's report."""
     print("\n== {} ==".format(title))
@@ -1997,10 +2025,30 @@ class _LevelFormatter(logging.Formatter):
         return text
 
 
+class _ConsoleHandler(logging.StreamHandler):
+    """The messages of a run on the console. INFO goes to stdout, where the report
+    is printed, so that the two keep their order also when stdout is a file (and so
+    is buffered); WARNING and ERROR go to stderr, after what stdout holds. The
+    stream is looked up at each message: main() puts a tee to the log file in
+    sys.stdout, and the console takes the stream behind it, as the log file has
+    a handler of its own."""
+    def __init__(self):
+        super().__init__(sys.stdout)
+        self.setFormatter(_LevelFormatter("%(message)s"))
+
+    def emit(self, record):
+        out = sys.stdout
+        if isinstance(out, _Tee):
+            out = out.stream
+        if record.levelno >= logging.WARNING:
+            out.flush()
+            out = sys.stderr
+        self.stream = out
+        super().emit(record)
+
+
 def _console_handler():
-    handler = logging.StreamHandler()
-    handler.setFormatter(_LevelFormatter("%(message)s"))
-    return handler
+    return _ConsoleHandler()
 
 
 def default_output_dir(prefix, lsite_sym):

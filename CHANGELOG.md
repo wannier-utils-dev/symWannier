@@ -130,6 +130,36 @@ updating scripts or comparing with results of 1.1.0.
 
 ### Fixed
 
+- With its output sent to a file (`> out 2>&1`), `symwannier wannierize` wrote
+  the report and its messages out of order: the messages went to stderr and the
+  report, buffered, to stdout, so the section headings of the report stood
+  empty at the end. The messages now go to stdout with the report, in the order
+  of `prefix.log`; warnings and errors still go to stderr (#48).
+- The values the symmetrization measures are listed as `name = value` under a
+  heading that says which U they are about (`symmetrization of the initial
+  U_dis`, `... initial U`, `... final U`); the change of U by the average over
+  G_k and the expansion to the full BZ together is given relative to U, as the
+  others, instead of as the sum of |dU| per k-point (#48).
+- The bands of multiplets cut by `num_bands` are reported in one warning, with
+  a table of one row per irreducible k-point (its bands as ranges and the least
+  norm they keep under G_k), instead of one `WARNING:` line per band: CeB6
+  (182 bands, 12x12x12) had 146 of them, at 13 k-points; the G_k check of Amn
+  gives the number of those bands it leaves out instead of naming each (#48).
+- The check that the symmetry expansion of Mmn holds for every band, without
+  disentanglement, is reported at the end of the input, as `Mmn: M(k+b,-b) =
+  M(k,b)^dagger after the symmetry expansion, for all N bands`, instead of after
+  the table of parameters as `Mmn: the expansion reproduces all N bands` (#48).
+- The message on the bands along `kpoint_path` said that they were interpolated
+  as by wannier90 with `use_ws_distance = .false.`, also when `use_ws_distance`
+  was on (the default since #40); it now says which of the two was used (#48).
+- Messages reworded for users: the guiding centres, the thresholds and band
+  counts of `-P` (as `name = value`), `deviation from unitarity` for `max |sigma
+  - 1|`, Bloch states instead of "bands" where band-k-point pairs are counted,
+  `min weight` in the table of cut multiplets, the energies of the windows in the
+  table of parameters with `-P` given as bounds the projectability works within,
+  and the keywords of the win file that symWannier does not read. The lattice
+  shifts of the projection centres and the statistics of the projectability are
+  logged at debug level (#48).
 - Full-BZ `.mmn` files whose neighbour blocks are ordered differently at the zone
   boundary are read correctly (#12).
 - The SVD is retried with LAPACK's `gesvd` when `gesdd` does not converge (#25).

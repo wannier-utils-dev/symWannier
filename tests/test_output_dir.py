@@ -1,10 +1,13 @@
 """Where the output goes: wannier90's file names, in a directory of their own."""
+import io
+import logging
 import os
+import sys
 
 import numpy as np
 import pytest
 
-from symwannier.wannierize import Wannierize, main
+from symwannier.wannierize import Wannierize, _ConsoleHandler, _Tee, main
 
 
 def test_site_symmetry_writes_to_symwan_sa(run_wannier):
@@ -246,3 +249,48 @@ def test_options_are_keyword_only():
     instead of being read against an order of arguments that may change."""
     with pytest.raises(TypeError):
         Wannierize("diamond", True)
+
+
+class _Recorder:
+    """A stream that records what is written to it, and its flushes, in a shared list."""
+    def __init__(self, name, events):
+        self.name, self.events = name, events
+
+    def write(self, text):
+        if text.strip():
+            self.events.append((self.name, text.strip()))
+        return len(text)
+
+    def flush(self):
+        self.events.append((self.name, "flush"))
+
+
+def test_console_messages_keep_their_order_with_the_report(monkeypatch):
+    """INFO goes to stdout, where the report is printed, so that the two keep their
+    order when stdout is a file; WARNING goes to stderr once stdout is flushed. The
+    console passes by main()'s tee: the log file has a handler of its own."""
+    events = []
+    monkeypatch.setattr(sys, "stdout", _Recorder("out", events))
+    monkeypatch.setattr(sys, "stderr", _Recorder("err", events))
+    logger = logging.getLogger("symwannier.test_console")
+    logger.propagate = False
+    logger.setLevel(logging.INFO)
+    handler = _ConsoleHandler()
+    logger.addHandler(handler)
+    try:
+        print("== Input ==")
+        logger.info("Reading diamond.isym")
+        logger.warning("something is off")
+        assert [e for e in events if e[1] != "flush"] == [
+            ("out", "== Input =="), ("out", "Reading diamond.isym"), ("err", "WARNING: something is off")]
+        warning = events.index(("err", "WARNING: something is off"))
+        assert ("out", "flush") in events[:warning]
+
+        log = io.StringIO()
+        monkeypatch.setattr(sys, "stdout", _Tee(_Recorder("out", events), log))
+        info = "Mmn: M(k+b,-b) = M(k,b)^dagger after the symmetry expansion, for all 8 bands"
+        logger.info(info)
+        assert events[-2:] == [("out", info), ("out", "flush")]
+        assert log.getvalue() == ""
+    finally:
+        logger.removeHandler(handler)

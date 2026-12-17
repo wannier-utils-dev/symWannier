@@ -7,6 +7,17 @@ import logging
 from symwannier.io_utils import open_text_or_gz
 from symwannier.kdist import KDist
 
+def _ranges(numbers):
+    """Sorted integers as runs: [71, 72, 73, 139] -> "71-73, 139"."""
+    runs = []
+    for n in numbers:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return ", ".join(str(a) if a == b else "%d-%d" % (a, b) for a, b in runs)
+
+
 class Mmn:
     """Reader for mmn files (overlap matrices between neighboring k-points)."""
 
@@ -136,7 +147,8 @@ class Mmn:
             cut = np.zeros([0, self.num_bands], dtype=bool)
 
         if not np.any(bad):
-            self.log.info("Mmn: the expansion reproduces all %d bands", self.num_bands)
+            self.log.info("Mmn: the symmetry expansion is consistent for all %d bands "
+                          "(M(k+b,-b) = M(k,b)^dagger within %.0e)", self.num_bands, thr)
             return n_bands, None
 
         # the leading bands that are fine at each affected k-point, cut multiplets
@@ -165,19 +177,31 @@ class Mmn:
             # reached only with used, or with eig and window, given
             lowest = ", the lowest at %.4f eV" % np.min(eig[bad]) if eig is not None else ""
             self.log.info(
-                "the symmetry expansion does not reproduce %d bands at %d of %d k-points "
+                "the symmetry expansion does not reproduce %d Bloch states, at %d of %d k-points "
                 "(degenerate multiplets cut by num_bands = %d%s); "
                 "all of them are outside the outer window and are not used",
                 int(np.sum(bad)), nk_bad, self.nk, self.num_bands, lowest)
             return n_bands, e_max
 
-        self.log.warning(
+        # one warning: its first line, and the details below it indented
+        lines = [
             "the symmetry expansion does not reproduce the highest bands at "
             "%d of %d k-points (as few as %d of %d bands); a degenerate multiplet is cut "
-            "by num_bands there", nk_bad, self.nk, int(n_good.min()), self.num_bands)
+            "by num_bands there" % (nk_bad, self.nk, int(n_good.min()), self.num_bands)]
         if len(cut):
-            for iks, n in np.argwhere(cut & inside[self.sym.iks2ik]):
-                self.log.warning("  " + self.sym.cut_band_text(iks, n))
+            cut_in = cut & inside[self.sym.iks2ik]
+            if np.any(cut_in):
+                lines.append("  representation matrices are not unitary for these bands, whose "
+                             "multiplet num_bands = %d cuts:" % self.num_bands)
+                lines.append("    %6s  %-28s  %10s  %s" % ("irr. k", "k (crystal)", "min weight", "bands"))
+                for iks in np.flatnonzero(np.any(cut_in, axis=1)):
+                    k = self.sym.irr_kpoints[iks]
+                    bands = np.flatnonzero(cut_in[iks])
+                    lines.append("    %6d  (%8.5f,%8.5f,%8.5f)  %10.4f  %s" % (
+                        iks + 1, k[0], k[1], k[2], np.min(self.sym.cut_norm[iks, bands]),
+                        _ranges(bands + 1)))
+                lines.append("    (min weight: the least squared norm a band keeps under an "
+                             "operation of G_k; 1 for a complete multiplet)")
         if eig is not None and (window is not None or used is not None):
             win_min, win_max = window if window is not None else (None, None)
             if window is None:
@@ -187,14 +211,15 @@ class Mmn:
                          "eigenvalue, %.4f eV, as in wannier90" % np.max(eig))
             else:
                 where = "dis_win_max = %g" % win_max
-            self.log.warning(
-                "  %d of these bands, at %d k-points, are inside the outer window "
-                "(%s), so the disentanglement may pick them up",
-                int(np.sum(inside)), int(np.sum(np.any(inside, axis=1))), where)
+            lines.append(
+                "  at %d k-points these bands are inside the outer window (%d Bloch "
+                "states; %s), so the disentanglement may pick them up"
+                % (int(np.sum(np.any(inside, axis=1))), int(np.sum(inside)), where))
         if e_max is not None:
-            self.log.warning(
+            lines.append(
                 "  every band below %.4f eV is reproduced at every k-point; keep "
-                "the outer window dis_win_max below that value", e_max)
+                "the outer window dis_win_max below that value" % e_max)
+        self.log.warning("%s", "\n".join(lines))
         return n_bands, e_max
 
     def write_mmn(self, file_mmn):

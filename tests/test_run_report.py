@@ -110,10 +110,10 @@ def test_disentanglement_table(tmp_path, copy_inputs):
     assert len(deltas) >= 3 and max(deltas[-3:]) < 1e-10 and (len(deltas) == 3 or deltas[-4] >= 1e-10)
     assert re.search(r"^  dis convergence +\|delta\| < 1\.0e-10 over 3 iterations$", log, flags=re.M)
     assert re.search(r"^  disentanglement +projectability \(-P\)$", log, flags=re.M)
-    assert "projectability stats" in log
+    assert re.search(r"^  dis_proj_max +=", log, flags=re.M)
     # the bands the expansion does not reproduce are inside dis_win_max = 100 eV,
     # but the projectability window of -P leaves them out: a line, not a warning
-    assert re.search(r"^the symmetry expansion does not reproduce \d+ bands .* all of them are "
+    assert re.search(r"^the symmetry expansion does not reproduce \d+ Bloch states, .* all of them are "
                      r"outside the outer window and are not used$", log, flags=re.M)
     assert "WARNING: the symmetry expansion" not in log
 
@@ -144,7 +144,8 @@ def test_no_disentanglement_iterations_and_a_large_window(tmp_path, copy_inputs)
                           dis_num_iter=0, dis_win_max=100001)
     assert data["disentanglement"] == {"converged": None, "history": []}
     assert data["parameters"]["dis_win"] == [-20.0, 100001.0]
-    assert re.search(r"^  outer window +-20.0000 to 100001.0000 eV$", log, flags=re.M)
+    assert re.search(r"^  outer window +-20.0000 to 100001.0000 eV, projectability >= dis_proj_min, "
+                     r"or -20.0000 to 25.4091 eV$", log, flags=re.M)
     assert "did not converge" not in log
 
 
@@ -339,8 +340,9 @@ def test_win_settings_and_keywords_not_read(tmp_path, copy_inputs):
     assert re.search(r"^    guiding_centres +\.true\. \(wannier90: \.false\.\)  \(default\)$", log, flags=re.M)
     assert re.search(r"^    kpoint_path +not given  \(default\)$", log, flags=re.M)
     # diamond.win has write_hr and write_tb, whose files symWannier always writes
-    assert re.search(r"^  not read from diamond\.win: write_hr, write_tb, num_iterr, restart, "
-                     r"wannier_plot, berry_task, slwf_centres$", log, flags=re.M)
+    assert re.search(r"^  not read from diamond\.win \(for wannier90\.x or postw90\.x, or misspelt\): "
+                     r"write_hr, write_tb, num_iterr, restart, wannier_plot, berry_task, slwf_centres "
+                     r"\(hr\.dat and tb\.dat are written always\)$", log, flags=re.M)
 
     win = data["parameters"]["win"]
     assert win["num_wann"] == {"value": "4", "given": True}
