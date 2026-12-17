@@ -1083,13 +1083,15 @@ class Wannierize:
         """Define disentanglement windows using projectability from Amn overlaps.
 
         The projectability of each Bloch state is p_mk = sum_n |<psi_mk|g_n>|^2.
-        Bands with high projectability are frozen; the outer window collects the
-        best-projected bands until a reasonable buffer over num_wann is reached.
-        
-        If dis_proj_max is not specified, it is automatically determined by:
-        - Sorting all bands by projectability across all k-points
-        - Freezing approximately 70-80% of num_wann bands with highest projectability
-        - Leaving room for disentanglement to optimize the remaining bands
+        Inside the outer energy window, the states with p at or above dis_proj_max are
+        frozen, with those of the frozen energy window, and the others with p below
+        dis_proj_min are left out, as wannier90's dis_windows_proj does.
+
+        The thresholds are the arguments, or dis_proj_min and dis_proj_max of the win
+        file (both or neither, as in wannier90), or else, with dis_proj_auto (on by
+        default), the lowest and highest of the multi-Otsu thresholds of the
+        projectabilities of all bands and k-points, as wannier90's develop (after
+        4.0.1) determines them (_otsu_thresholds).
         """
         if not self.projectability_orthonormal:
             raise ValueError(
@@ -1098,43 +1100,43 @@ class Wannierize:
                 "interface of pw2wannier90, which orthonormalizes the projectors, or "
                 "the energy windows instead.".format(np.max(self.projectability)))
 
-        proj = self.projectability
         self.log.info("projectability windows (-P)")
-        if dis_proj_max is not None and 0 <= dis_proj_max <= 1:
-            _log_row(self.log, "dis_proj_max", "%.4f" % dis_proj_max, "argument")
-        else:
-            if hasattr(self.win, "dis_proj_max"):
-                dis_proj_max = self.win.dis_proj_max
-                _log_row(self.log, "dis_proj_max", "%.4f" % dis_proj_max, "win file")
-            else:
-                # Smart determination: freeze ~75% of num_wann to leave room for disentanglement
-                # This balances stability (frozen bands) with flexibility (optimizable bands)
-                proj_flat = proj.flatten()
-                proj_sorted = np.sort(proj_flat)[::-1]  # descending order
-                num_frozen_target = int(0.75 * self.num_wann * self.nk)
-                idx_cutoff = min(num_frozen_target, len(proj_sorted) - 1)
-                dis_proj_max = proj_sorted[idx_cutoff]
-                # Add small margin to avoid floating point issues
-                dis_proj_max = max(0.90, dis_proj_max - 0.01)
-                _log_row(self.log, "dis_proj_max", "%.4f" % dis_proj_max, "from the data")
-        
-        if dis_proj_min is not None and 0 <= dis_proj_min <= 1:
-            _log_row(self.log, "dis_proj_min", "%.4f" % dis_proj_min, "argument")
-        else:
-            if hasattr(self.win, "dis_proj_min"):
-                dis_proj_min = self.win.dis_proj_min
-                _log_row(self.log, "dis_proj_min", "%.4f" % dis_proj_min, "win file")
-            else:
-                # Smart determination: include enough bands for disentanglement
-                # Typically want num_wann + buffer bands in the window
-                buffer = min(self.num_wann // 2, self.num_bands - self.num_wann)
-                proj_flat = proj.flatten()
-                proj_sorted = np.sort(proj_flat)[::-1]  # descending order
-                idx_cutoff = min(self.num_wann + buffer * self.nk, len(proj_sorted) - 1)
-                dis_proj_min = proj_sorted[idx_cutoff]
-                # Ensure minimum threshold is reasonable
-                dis_proj_min = max(0.05, min(0.25, dis_proj_min - 0.01))
-                _log_row(self.log, "dis_proj_min", "%.4f" % dis_proj_min, "from the data")
+        win = self.win
+        for name, value in (("dis_proj_min", dis_proj_min), ("dis_proj_max", dis_proj_max)):
+            if value is not None and not 0 <= value <= 1:
+                raise ValueError("{} = {:g} is not in [0, 1]".format(name, value))
+        given_min = getattr(win, "dis_proj_min", None)
+        given_max = getattr(win, "dis_proj_max", None)
+        # as wannier90 (readwrite.F90): the win file gives both thresholds or neither
+        if (given_min is None) != (given_max is None):
+            raise ValueError("found {} but not {}: give both, or neither for dis_proj_auto".format(
+                *(("dis_proj_min", "dis_proj_max") if given_max is None
+                  else ("dis_proj_max", "dis_proj_min"))))
+        # each threshold from the argument, else the win file, else dis_proj_auto
+        thresholds = {}
+        for name, arg, given in (("dis_proj_max", dis_proj_max, given_max),
+                                 ("dis_proj_min", dis_proj_min, given_min)):
+            if arg is not None:
+                thresholds[name] = (arg, "argument")
+            elif given is not None:
+                thresholds[name] = (given, "win file")
+        if len(thresholds) < 2:
+            if not getattr(win, "dis_proj_auto", True):
+                raise ValueError("-P with dis_proj_auto = .false. needs dis_proj_min and dis_proj_max")
+            classes = getattr(win, "dis_proj_auto_num_classes", 5)
+            thr, classes_eff = _otsu_thresholds(self.projectability, classes)
+            if thr is None:
+                raise ValueError("dis_proj_auto: fewer than 3 distinct projectability clusters; "
+                                 "set dis_proj_min and dis_proj_max")
+            if classes_eff < classes:
+                self.log.info("  dis_proj_auto: only %d distinct projectability clusters; "
+                              "%d classes instead of %d", classes_eff, classes_eff, classes)
+            note = "dis_proj_auto: multi-Otsu, %d classes" % classes_eff
+            thresholds.setdefault("dis_proj_max", (thr[-1], note))
+            thresholds.setdefault("dis_proj_min", (thr[0], note))
+        for name in ("dis_proj_max", "dis_proj_min"):
+            _log_row(self.log, name, "%.4f" % thresholds[name][0], thresholds[name][1])
+        dis_proj_min, dis_proj_max = thresholds["dis_proj_min"][0], thresholds["dis_proj_max"][0]
 
         if not 0 <= dis_proj_min <= dis_proj_max <= 1:
             raise ValueError("projectability thresholds must satisfy 0 <= dis_proj_min <= dis_proj_max <= 1")
@@ -1985,6 +1987,89 @@ def _fortran_e(x, w=16, d=8):
         if x < 0:
             s = "-" + s
     return s.rjust(w)
+
+
+def _otsu_thresholds(values, num_classes, nbins=64):
+    """The num_classes - 1 multi-Otsu thresholds of values in [0, 1], as wannier90's
+    dis_otsu_thresholds (disentangle.F90, develop after 4.0.1) computes them.
+
+    The values are clipped to [0, 1] and put in nbins equal bins over [0, 1]; the cuts
+    between the classes maximize the between-class variance sum_c S_c^2 / N_c (S_c the
+    sum of the bin indices, N_c the count of class c), the first maximum in ascending
+    order of the cuts winning, as wannier90's exhaustive search has it, and each
+    threshold is the centre of the last bin below its cut. At most as many classes as
+    populated bins are made. Returns (thresholds, classes used), or (None, 0) when
+    fewer than 3 bins are populated.
+
+    The search is not exhaustive here: the best value is found by dynamic programming,
+    summing the classes from the lowest up as wannier90 does (float addition is
+    monotonic, so the maximum is the same number), and the cuts by a search in
+    ascending order that skips the branches that cannot reach it.
+    """
+    d = 1.0 / nbins
+    k = np.clip(np.trunc(np.clip(np.ravel(values), 0.0, 1.0) / d).astype(int), 0, nbins - 1)
+    counts = np.bincount(k, minlength=nbins)
+    populated = np.flatnonzero(counts)
+    if len(populated) < 3:
+        return None, 0
+    classes = min(num_classes, len(populated))
+    ncut = classes - 1
+    if len(populated) == classes:
+        return (populated[:ncut] + 0.5) * d, classes
+
+    pcum = np.concatenate([[0.0], np.cumsum(counts.astype(float))])     # pcum[b+1]: bins 0..b
+    scum = np.concatenate([[0.0], np.cumsum(np.arange(nbins) * counts.astype(float))])
+    h = np.zeros([nbins, nbins])                    # h[a, b]: the class of bins a..b
+    for a in range(nbins):
+        for b in range(a, nbins):
+            n = pcum[b + 1] - pcum[a]
+            if n > 0:
+                x = scum[b + 1] - scum[a]
+                h[a, b] = x * x / n
+
+    # cut l (0-based) is the last bin of class l, and lies in [l, nbins - ncut + l - 1]
+    def last(level):
+        return nbins - ncut + level - 1
+
+    # best[l][b]: the largest sum, from the lowest class up, of classes 0..l with
+    # class l ending at bin b
+    neg = -np.inf
+    best = np.full([ncut, nbins], neg)
+    for b in range(0, last(0) + 1):
+        best[0, b] = 0.0 + h[0, b]
+    for level in range(1, ncut):
+        for b in range(level, last(level) + 1):
+            best[level, b] = max(best[level - 1, a - 1] + h[a, b] for a in range(level, b + 1))
+    top = max(best[ncut - 1, c] + h[c + 1, nbins - 1] for c in range(ncut - 1, last(ncut - 1) + 1))
+
+    # rest[l][a]: an upper bound of what classes l.. add when class l starts at bin a
+    rest = np.full([ncut + 1, nbins + 1], neg)
+    rest[ncut, :nbins] = h[:, nbins - 1]
+    for level in range(ncut - 1, -1, -1):
+        for a in range(level, nbins):
+            ends = range(a, min(last(level), nbins - 1) + 1)
+            rest[level, a] = max((h[a, b] + rest[level + 1, b + 1] for b in ends), default=neg)
+    slack = 1e-12 * max(abs(top), 1.0)
+
+    cuts = []
+
+    def search(level, a, partial):
+        for b in range(max(a, level), last(level) + 1):
+            p = partial + h[a, b]
+            if level == ncut - 1:
+                if p + h[b + 1, nbins - 1] == top:
+                    cuts.append(b)
+                    return True
+            elif p + rest[level + 1, b + 1] >= top - slack:
+                cuts.append(b)
+                if search(level + 1, b + 1, p):
+                    return True
+                cuts.pop()
+        return False
+
+    found = search(0, 0, 0.0)
+    assert found
+    return (np.array(cuts) + 0.5) * d, classes
 
 
 def _log_row(log, name, value, note):

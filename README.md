@@ -142,6 +142,15 @@ win file for wannier90.x 3.x. With ```-P``` the outer window can leave bands out
 its middle; wannier90.x and postw90.x follow it, but WannierBerri reads only windows
 that are one block of bands.
 
+With ```-P``` the windows come from the projectability p_mk = sum_n |A_mn(k)|^2, as with
+wannier90's ```dis_froz_proj = .true.```: inside the outer energy window, the states of
+the frozen energy window and those with p at or above ```dis_proj_max``` are frozen, and
+the others with p below ```dis_proj_min``` are left out. The win file gives both
+thresholds or neither; with neither, they are determined as wannier90's develop (after
+4.0.1) determines them (```dis_proj_auto```, on by default): the projectabilities of all
+bands and k-points are split into ```dis_proj_auto_num_classes``` (5) classes by
+multi-Otsu thresholding, and the lowest and highest thresholds are taken.
+
 ```bands_plot = .true.``` with a ```kpoint_path``` block writes the bands
 interpolated along the path, as wannier90's bands_plot does: symwan/prefix_band.dat,
 prefix_band.kpt, prefix_band.labelinfo.dat and prefix_band.gnu (```gnuplot
