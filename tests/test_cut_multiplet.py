@@ -6,6 +6,7 @@ the other k-points, all of which lie at 17.76 eV and above, while the outer wind
 of graphene.win ends at dis_win_max = 12 eV.
 """
 import os
+import re
 
 import numpy as np
 import pytest
@@ -44,7 +45,7 @@ def test_amn_gk_check_leaves_out_cut_multiplets(test_data_dir, caplog):
         amn = Amn(file_amn=str(test_data_dir / "graphene.iamn"), nnkp=nnkp, sym=sym)
 
     assert "Amn is not symmetric under G_k" not in caplog.text
-    assert f"left out band {CUT_BAND} at irreducible k-point {K_POINT}," in caplog.text
+    assert "excluded from the G_k check: 1 band at 1 irreducible k-point, whose degenerate multiplet num_bands cuts" in caplog.text
 
     # the deviation returned is the one of the bands checked; with band 16 it is 3e-3
     a = amn.amn[sym.iks2ik]
@@ -107,8 +108,10 @@ def test_cut_bands_inside_the_window_are_warned_about(test_data_dir, caplog):
 
     text = "\n".join(warnings(caplog))
     assert "does not reproduce the highest bands" in text
-    assert f"band {CUT_BAND} keeps only" in text          # repmat, at K
-    assert "inside the outer window (dis_win_max = 20)" in text
+    # repmat, at K: one row of the table, under the one WARNING
+    assert re.search(rf"^ +{K_POINT} +\( *0\.33333, *0\.33333, *0\.00000\) +[0-9.]+ +{CUT_BAND}$", text, flags=re.M)
+    assert len(warnings(caplog)) == 1
+    assert "Bloch states; dis_win_max = 20), so the disentanglement may pick them up" in text
     assert "keep the outer window dis_win_max below" in text
 
 
@@ -182,7 +185,7 @@ def test_expand_uses_the_window_of_the_win_file(tmp_path, copy_inputs, caplog):
         caplog.clear()
         with caplog.at_level("INFO"):
             expand_main(["graphene"])
-        assert "inside the outer window (dis_win_max = 20)" in "\n".join(warnings(caplog))
+        assert "Bloch states; dis_win_max = 20), so the disentanglement may pick them up" in "\n".join(warnings(caplog))
     finally:
         os.chdir(cwd)
 
