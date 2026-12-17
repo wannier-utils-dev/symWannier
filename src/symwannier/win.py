@@ -64,6 +64,7 @@ class Win:
         """Read and parse wannier90 .win file parameters."""
         with open (file_win) as fp:
             self.lines = fp.readlines()
+        self._check_blocks(file_win)
 
         self.num_wann = self._get_param_keyword("num_wann", 0, dtype=int)
         # as in wannier90: num_wann when not given. With exclude_bands it counts the
@@ -278,6 +279,35 @@ class Win:
             if key not in self._settings and key not in _IN_NNKP and key not in found:
                 found.append(key)
         return found
+
+    def _check_blocks(self, file_win):
+        """Every block, also those symWannier does not read, begins with "begin name"
+        and ends with "end name", once in the file, and every line that starts with
+        begin or end is one of these: a keyword glued to "end kpoints", as after
+        appending a line to a file without a final newline, would be lost inside the
+        block (wannier90 4.0.1 drops it too; its develop stops). Simpler than
+        wannier90, which lets kpoint_path and explicit_kpath_labels have the labels
+        BEGIN and END: refused here."""
+        block, seen = None, set()
+        for line in self.lines:
+            words = line.split("!")[0].split("#")[0].lower().split()
+            if not words:
+                continue
+            if block is not None and words == ["end", block]:
+                block = None
+            elif block is None and words[0] == "begin" and len(words) == 2:
+                block = words[1]
+                if block in seen:
+                    raise ValueError("{}: found begin {} more than once".format(file_win, block))
+                seen.add(block)
+            elif words[0] in ("begin", "end"):
+                raise ValueError("{}: {!r} is not a begin or end line of a block{}: "
+                                 "\"begin name\" or \"end name\" and nothing else".format(
+                                     file_win, line.strip(),
+                                     "" if block is None else " (inside begin {})".format(block)))
+        if block is not None:
+            raise ValueError("{}: found begin {} but no end {} (\"end {}\" and nothing else "
+                             "on its line)".format(file_win, block, block, block))
 
     def _get_block(self, name):
         """The lines between "begin name" and "end name", comments removed, or None."""

@@ -109,6 +109,58 @@ def test_win_reads_uppercase_mp_grid(tmp_path):
     assert list(win.mp_grid) == [2, 3, 4]
 
 
+_KPOINTS = "begin kpoints\n0.0 0.0 0.0\n0.5 0.0 0.0\n"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "end kpoints",                                # no final newline
+        "End Kpoints\n",
+        "\tend   kpoints   ! comment\n",
+        "end kpoints\ndis_froz_proj = .true.\n",
+    ],
+)
+def test_win_accepts_block_ends(tmp_path, tail):
+    (tmp_path / "a.win").write_text("num_wann = 4\nnum_bands = 8\nmp_grid = 2 1 1\n" + _KPOINTS + tail)
+    Win(str(tmp_path / "a"))
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        # a keyword appended to a file that ends with "end kpoints" and no newline:
+        # wannier90 4.0.1 drops it silently, develop stops, and so does symWannier,
+        # which read neither the block nor the keyword
+        (_KPOINTS + "end kpointsdis_froz_proj = .true.\n",
+         r"'end kpointsdis_froz_proj = .true.' is not a begin or end line of a block \(inside begin kpoints\)"),
+        (_KPOINTS, "found begin kpoints but no end kpoints"),
+        (_KPOINTS.replace("begin kpoints", "begin kpoints extra") + "end kpoints\n",
+         "'begin kpoints extra' is not a begin or end line"),
+        (_KPOINTS + "end kpoints\nend kpoints\n", "'end kpoints' is not a begin or end line"),
+        # inside the block: a wrong end, or another block begun before this one ended
+        (_KPOINTS + "end kpoints extra\nfoo = 1\nend kpoints\n",
+         r"'end kpoints extra' is not a begin or end line of a block \(inside begin kpoints\)"),
+        (_KPOINTS + "begin projections\nNi: d\nend kpoints\n",
+         "'begin projections' is not a begin or end line"),
+        (_KPOINTS + "end kpoints\n" + _KPOINTS + "end kpoints\n", "found begin kpoints more than once"),
+        (_KPOINTS + "end\nend kpoints\n", "'end' is not a begin or end line"),
+        (_KPOINTS + "begin\nend kpoints\n", "'begin' is not a begin or end line"),
+        (_KPOINTS + "begin projections extra\nend kpoints\n", "'begin projections extra' is not"),
+        (_KPOINTS + "end projections extra foo\nend kpoints\n", "'end projections extra foo' is not"),
+        # simpler than wannier90.x, which takes BEGIN and END as labels of kpoint_path
+        # and explicit_kpath_labels
+        (_KPOINTS + "end kpoints\nbegin kpoint_path\nEND 0 0 0 X 0.5 0 0\nend kpoint_path\n",
+         "'END 0 0 0 X 0.5 0 0' is not a begin or end line"),
+    ],
+)
+def test_win_refuses_broken_blocks(tmp_path, text, message):
+    """"begin name" and "end name" with nothing else on the line, for every block, also
+    those symWannier does not read, and no other line that starts with begin or end."""
+    (tmp_path / "a.win").write_text("num_wann = 4\nnum_bands = 8\nmp_grid = 2 1 1\n" + text)
+    with pytest.raises(ValueError, match=message):
+        Win(str(tmp_path / "a"))
+
 @pytest.mark.parametrize(
     "line, guided",
     [
