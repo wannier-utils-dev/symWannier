@@ -15,6 +15,7 @@ _DEFAULT_TEXT = {
     "dis_win_max": "highest eigenvalue",
     "dis_froz_min": "dis_win_min",
     "dis_froz_max": "none",
+    "dis_froz_proj": ".false.",
     "dis_proj_min": "dis_proj_auto",
     "dis_proj_max": "dis_proj_auto",
     "dis_proj_auto": ".true.",
@@ -142,6 +143,20 @@ class Win:
         if self.dis_proj_auto and not 3 <= self.dis_proj_auto_num_classes <= 8:
             raise ValueError("{}: dis_proj_auto_num_classes = {} must be between 3 and 8".format(
                 file_win, self.dis_proj_auto_num_classes))
+        # dis_froz_proj = .true. turns the projectability windows on, as in wannier90
+        # (4.0 and later), which then wants both thresholds or neither, and neither
+        # only with dis_proj_auto
+        froz_proj = self._get_param_keyword("dis_froz_proj", None, dtype=str)
+        self.dis_froz_proj = False if froz_proj is None else self._as_logical("dis_froz_proj", froz_proj)
+        if self.dis_froz_proj:
+            if (dis_proj_min is None) != (dis_proj_max is None):
+                raise ValueError("{}: found {} but not {}: give both, or neither for "
+                                 "dis_proj_auto".format(file_win, *(
+                                     ("dis_proj_min", "dis_proj_max") if dis_proj_max is None
+                                     else ("dis_proj_max", "dis_proj_min"))))
+            if not self.dis_proj_auto and dis_proj_min is None:
+                raise ValueError("{}: dis_froz_proj with dis_proj_auto = .false. needs "
+                                 "dis_proj_min and dis_proj_max".format(file_win))
         self.dis_mix_ratio = self._get_param_keyword("dis_mix_ratio", 0.5, dtype=float)
 
         # convergence, with wannier90's defaults and checks. The disentanglement has

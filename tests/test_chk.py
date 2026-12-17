@@ -3,7 +3,7 @@
 Read back here record by record. Outside the test suite it was checked with the
 programs themselves: wannier90.x restart = plot reads it and writes an hr.dat
 whose H(k) on the mesh is the one of symWannier's hr.dat (diamond, Fe_atom_proj,
-Sn, GaAs, graphene; -s, -S, -P); wannier90.x restart = wannierise starts from the
+Sn, GaAs, graphene; -s, -S, dis_froz_proj); wannier90.x restart = wannierise starts from the
 spread of symWannier; postw90.x geninterp and WannierBerri read it as well.
 """
 import os
@@ -165,14 +165,13 @@ def test_chk_too_large_is_left_out(tmp_path, copy_inputs, monkeypatch, caplog):
 
 
 def test_chk_window_with_gaps(tmp_path, copy_inputs, caplog):
-    """-P leaves bands out of the middle of the window; lwindow says so, as wannier90
+    """dis_froz_proj leaves bands out of the middle of the window; lwindow says so, as wannier90
     and postw90 read it, and the log notes that WannierBerri will not."""
-    copy_inputs("Fe_atom_proj", tmp_path)
+    copy_inputs("Fe_atom_proj", tmp_path, dis_froz_proj=True)
     cwd = os.getcwd()
     try:
         os.chdir(tmp_path)
-        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, projectability_disentangle=True,
-                          log_level="WARNING")
+        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, log_level="WARNING")
         with caplog.at_level("INFO"):
             wann.run()
     finally:

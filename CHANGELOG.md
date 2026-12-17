@@ -67,22 +67,23 @@ updating scripts or comparing with results of 1.1.0.
   the win file; `conv_window` > 1 stops the minimization when the change of
   Omega has been at most `conv_tol` for that many iterations, as in wannier90
   (off by default, as there) (#44).
-- With `-P` and neither `dis_proj_min` nor `dis_proj_max` in the win file, the
-  thresholds are determined as wannier90's develop (after 4.0.1) determines them
-  (`dis_proj_auto`, on by default): the projectabilities of all bands and
-  k-points in 64 bins over [0, 1] are split into `dis_proj_auto_num_classes` (5)
-  classes by multi-Otsu thresholding, and `dis_proj_min` and `dis_proj_max` are
-  the lowest and highest thresholds. Earlier versions had a rule of their own,
-  which, for an index that missed a factor of the number of k-points, nearly
-  always set `dis_proj_min` to its cap of 0.25: Ni_atom_proj had 9.5 bands per
-  k-point in the outer window for `num_wann` = 9, and Omega_I = 5.382
-  Angstrom^2; now dis_proj_min = 0.0547, dis_proj_max = 0.8828, 11.4 bands and
-  Omega_I = 4.904 Angstrom^2, as wannier90.x of develop gives (Fe_atom_proj
-  without its thresholds: the same thresholds as wannier90.x, 0.0547 and
-  0.8672, and the same Omega to 1e-6). As in wannier90, the win file gives both
-  thresholds or neither, `dis_proj_auto = .false.` needs both, and
-  `dis_proj_auto = .true.` with them, or `dis_proj_auto_num_classes` without
-  the automatic thresholds, is an error (#49).
+- With `dis_froz_proj = .true.` and neither `dis_proj_min` nor `dis_proj_max` in
+  the win file, the thresholds are determined as wannier90's develop (after
+  4.0.1) determines them (`dis_proj_auto`, on by default): the projectabilities
+  of all bands and k-points in 64 bins over [0, 1] are split into
+  `dis_proj_auto_num_classes` (5) classes by multi-Otsu thresholding, and
+  `dis_proj_min` and `dis_proj_max` are the lowest and highest thresholds.
+  Earlier versions had a rule of their own, which, for an index that missed a
+  factor of the number of k-points, nearly always set `dis_proj_min` to its cap
+  of 0.25: Ni_atom_proj had 9.5 bands per k-point in the outer window for
+  `num_wann` = 9, and Omega_I = 5.382 Angstrom^2; now dis_proj_min = 0.0547,
+  dis_proj_max = 0.8828, 11.4 bands and Omega_I = 4.904 Angstrom^2, as
+  wannier90.x of develop gives (Fe_atom_proj without its thresholds: the same
+  thresholds as wannier90.x, 0.0547 and 0.8672, and the same Omega to 1e-6). As
+  in wannier90, the win file gives both thresholds or neither,
+  `dis_proj_auto = .false.` needs both, and `dis_proj_auto = .true.` with them,
+  or `dis_proj_auto_num_classes` without the automatic thresholds, is an error
+  (#49).
 
 ### Added
 
@@ -101,10 +102,15 @@ updating scripts or comparing with results of 1.1.0.
   prefix.json has both (`parameters.win`, `parameters.win_not_read`) (#45).
 - Distribution of `symwannier wannierize` over k-points with MPI
   (`pip install symWannier[mpi]`, `mpirun -n N symwannier wannierize ...`) (#20).
-- Projectability disentanglement, `-P`, with `dis_proj_min` / `dis_proj_max`,
-  and the `atom_proj` interface of the bundled QE 7.4.1 / 7.6 pw2wannier90
-  patches (#13). It refuses to run when the projections are not orthonormal
-  (#18).
+- Projectability disentanglement, with `dis_proj_min` / `dis_proj_max`, and the
+  `atom_proj` interface of the bundled QE 7.4.1 / 7.6 pw2wannier90 patches
+  (#13). It refuses to run when the projections are not orthonormal (#18). As in
+  wannier90 (4.0 and later), `dis_froz_proj = .true.` in the win file turns it
+  on; there is no command-line option for it (the `-P` of the development
+  versions is gone, and so is `Wannierize(projectability_disentangle=...)`), so
+  that the win file decides the windows for symWannier and wannier90.x alike. A
+  win file with `dis_froz_proj = .true.`, which 1.1.0 did not read and ran with
+  the energy windows, now gets the projectability windows (#50).
 - `symwannier expand --dmn` writes wannier90's `.dmn` file, and `--spn` expands
   `prefix.ispn` to `prefix.spn` (#16, #17).
 - `write_u_matrices = .true.` writes `prefix_u.mat` and `prefix_u_dis.mat` in
@@ -169,13 +175,14 @@ updating scripts or comparing with results of 1.1.0.
   as by wannier90 with `use_ws_distance = .false.`, also when `use_ws_distance`
   was on (the default since #40); it now says which of the two was used (#48).
 - Messages reworded for users: the guiding centres, the thresholds and band
-  counts of `-P` (as `name = value`), `deviation from unitarity` for `max |sigma
-  - 1|`, Bloch states instead of "bands" where band-k-point pairs are counted,
-  `min weight` in the table of cut multiplets, the energies of the windows in the
-  table of parameters with `-P` given as bounds the projectability works within,
-  and the keywords of the win file that symWannier does not read. The lattice
-  shifts of the projection centres and the statistics of the projectability are
-  logged at debug level (#48).
+  counts of the projectability windows (as `name = value`),
+  `deviation from unitarity` for `max |sigma - 1|`, Bloch states instead of
+  "bands" where band-k-point pairs are counted, `min weight` in the table of cut
+  multiplets, the energies of the windows in the table of parameters with
+  `dis_froz_proj` given as bounds the projectability works within, and the
+  keywords of the win file that symWannier does not read. The lattice shifts of
+  the projection centres and the statistics of the projectability are logged at
+  debug level (#48).
 - Full-BZ `.mmn` files whose neighbour blocks are ordered differently at the zone
   boundary are read correctly (#12).
 - The SVD is retried with LAPACK's `gesvd` when `gesdd` does not converge (#25).

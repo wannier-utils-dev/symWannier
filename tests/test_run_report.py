@@ -68,7 +68,7 @@ def test_log_sections_and_tables(tmp_path, copy_inputs):
 
     assert re.search(r"^  total +\d+\.\d\d$", log, flags=re.M)
     assert "\n  diamond_hr.dat\n  diamond_tb.dat\n  diamond_wsvec.dat\n  diamond.chk\n  diamond.json\n" in log
-    # nothing about -P when -P is not used
+    # nothing about the projectability windows when they are not used
     assert "projectability" not in log
 
     # prefix.json holds the same
@@ -99,7 +99,8 @@ def test_warning_when_the_spread_does_not_converge(tmp_path, copy_inputs):
 
 
 def test_disentanglement_table(tmp_path, copy_inputs):
-    log, data = _run_main(tmp_path, copy_inputs, ["-s", "-P"], material="Fe_atom_proj")
+    log, data = _run_main(tmp_path, copy_inputs, ["-s"], material="Fe_atom_proj",
+                          win_extra="dis_froz_proj = .true.")
     assert "== Disentanglement ==" in log
     rows = _table(log, "iter    Omega_I [Ang^2]")
     assert rows and [int(r[0]) for r in rows] == list(range(1, len(rows) + 1))
@@ -109,10 +110,10 @@ def test_disentanglement_table(tmp_path, copy_inputs):
     deltas = [abs(h["delta"]) for h in data["disentanglement"]["history"]]
     assert len(deltas) >= 3 and max(deltas[-3:]) < 1e-10 and (len(deltas) == 3 or deltas[-4] >= 1e-10)
     assert re.search(r"^  dis convergence +\|delta\| < 1\.0e-10 over 3 iterations$", log, flags=re.M)
-    assert re.search(r"^  disentanglement +projectability \(-P\)$", log, flags=re.M)
+    assert re.search(r"^  disentanglement +projectability \(dis_froz_proj\)$", log, flags=re.M)
     assert re.search(r"^  dis_proj_max +=", log, flags=re.M)
     # the bands the expansion does not reproduce are inside dis_win_max = 100 eV,
-    # but the projectability window of -P leaves them out: a line, not a warning
+    # but the projectability window leaves them out: a line, not a warning
     assert re.search(r"^the symmetry expansion does not reproduce \d+ Bloch states, .* all of them are "
                      r"outside the outer window and are not used$", log, flags=re.M)
     assert "WARNING: the symmetry expansion" not in log
@@ -140,8 +141,8 @@ def test_disentanglement_table(tmp_path, copy_inputs):
 
 def test_no_disentanglement_iterations_and_a_large_window(tmp_path, copy_inputs):
     """dis_num_iter = 0 is reported as not run; an explicit bound of 100001 eV is kept."""
-    log, data = _run_main(tmp_path, copy_inputs, ["-s", "-P"], material="Fe_atom_proj",
-                          dis_num_iter=0, dis_win_max=100001)
+    log, data = _run_main(tmp_path, copy_inputs, ["-s"], material="Fe_atom_proj",
+                          win_extra="dis_froz_proj = .true.", dis_num_iter=0, dis_win_max=100001)
     assert data["disentanglement"] == {"converged": None, "history": []}
     assert data["parameters"]["dis_win"] == [-20.0, 100001.0]
     assert re.search(r"^  outer window +-20.0000 to 100001.0000 eV, projectability >= dis_proj_min, "
@@ -171,14 +172,16 @@ def _fe_energy_window(tmp_path, copy_inputs, run=True, proj=None, **keywords):
     """Fe_atom_proj with energy windows (-s), the frozen-window keywords set as given.
 
     Fe_atom_proj.win has dis_win_min = -20, dis_froz_min = -20, dis_froz_max = 25.4091;
-    a keyword given as None is removed. proj = (dis_proj_min, dis_proj_max) runs -P
-    with these thresholds instead.
+    a keyword given as None is removed. proj = (dis_proj_min, dis_proj_max) runs the
+    projectability windows (dis_froz_proj) with these thresholds instead.
     """
     tmp_path.mkdir()
     copy_inputs("Fe_atom_proj", tmp_path)
     win = tmp_path / "Fe_atom_proj.win"
     # 20 disentanglement iterations are enough to compare, and keep the test short
     keywords["dis_num_iter"] = 20
+    if proj is not None:
+        keywords["dis_froz_proj"] = ".true."
     lines = [l for l in win.read_text().splitlines()
              if not re.match(r"(?i)\s*({})\b".format("|".join(keywords)), l)]
     lines += [f"{k} = {v}" for k, v in keywords.items() if v is not None]
@@ -186,8 +189,7 @@ def _fe_energy_window(tmp_path, copy_inputs, run=True, proj=None, **keywords):
     cwd = os.getcwd()
     try:
         os.chdir(tmp_path)
-        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, log_level="WARNING",
-                          projectability_disentangle=proj is not None)
+        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, log_level="WARNING")
         if run:
             if proj is not None:
                 wann.dis_window_projectability(dis_proj_min=proj[0], dis_proj_max=proj[1])
@@ -303,7 +305,7 @@ def test_window_band_counts_are_checked(tmp_path, copy_inputs, keywords, message
     ((0.0, 0.0), r"the frozen window holds \d+ states at k-point \d+, more than num_wann = 18; raise dis_proj_max"),
 ])
 def test_window_band_counts_are_checked_with_projectability(tmp_path, copy_inputs, proj, message):
-    """The same checks for -P, whose windows the projectability thresholds decide."""
+    """The same checks for dis_froz_proj, whose windows the projectability thresholds decide."""
     with pytest.raises(ValueError, match=message):
         _fe_energy_window(tmp_path / "a", copy_inputs, proj=proj, dis_froz_min=None, dis_froz_max=None)
 

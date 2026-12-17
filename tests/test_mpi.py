@@ -72,7 +72,7 @@ def _serial(material, cwd, **kw):
     [
         ("diamond", 3, ["-s"], dict(lsym=True)),                     # 64 k-points, uneven blocks
         ("diamond", 2, ["-S"], dict(lsite_sym=True)),                # site symmetry gathers Umat
-        ("Ni_atom_proj", 2, ["-s", "-P"], dict(lsym=True, projectability_disentangle=True)),
+        ("Ni_atom_proj", 2, ["-s"], dict(lsym=True, dis_froz_proj=True)),     # projectability windows
         ("diamond", 4, [], dict()),                                  # plain full-BZ files
         ("diamond", 3, ["-s", "--minimizer", "lbfgs"], dict(lsym=True, minimizer="lbfgs")),
         ("diamond", 2, ["-s", "--minimizer", "cg"], dict(lsym=True, minimizer="cg")),
@@ -85,10 +85,12 @@ def test_mpi_matches_serial(tmp_path, copy_inputs, material, nproc, flags, kw):
     3e-13 and hr.dat to 3e-12. The bound below leaves room for the summation order
     without hiding a missing or doubled k-point, which would move them by 1/nk.
     """
+    kw = dict(kw)
+    dis_froz_proj = kw.pop("dis_froz_proj", False)
     ser, par = tmp_path / "serial", tmp_path / "mpi"
     for d in (ser, par):
         d.mkdir()
-        copy_inputs(material, d)
+        copy_inputs(material, d, dis_froz_proj=dis_froz_proj)
         if not flags:
             # the path without symmetry reads full-BZ files, made here by the expander
             here = os.getcwd()

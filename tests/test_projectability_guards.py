@@ -17,12 +17,11 @@ def test_projectability_needs_orthonormal_projections(test_data_dir, tmp_path, c
     any weight ends up frozen, the outer window is left with no room, and the
     eigensolver used to fail with an opaque LAPACK message about its index range.
     """
-    copy_inputs("graphene", tmp_path)
+    copy_inputs("graphene", tmp_path, dis_froz_proj=True)
     cwd = os.getcwd()
     try:
         os.chdir(tmp_path)
-        wann = Wannierize(prefix="graphene", lsym=True, projectability_disentangle=True,
-                          log_level="ERROR")
+        wann = Wannierize(prefix="graphene", lsym=True, log_level="ERROR")
         assert wann.projectability.max() > 1
         assert not wann.projectability_orthonormal
         with pytest.raises(ValueError, match="orthonormal"):
@@ -33,12 +32,11 @@ def test_projectability_needs_orthonormal_projections(test_data_dir, tmp_path, c
 
 def test_projectability_accepts_orthonormalized_projectors(test_data_dir, tmp_path, copy_inputs):
     """The atom_proj interface orthonormalizes its projectors, and then p stays in [0,1]."""
-    copy_inputs("Fe_atom_proj", tmp_path)
+    copy_inputs("Fe_atom_proj", tmp_path, dis_froz_proj=True)
     cwd = os.getcwd()
     try:
         os.chdir(tmp_path)
-        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, projectability_disentangle=True,
-                          log_level="ERROR")
+        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, log_level="ERROR")
         assert wann.projectability.max() <= 1 + 1e-6
         assert wann.projectability_orthonormal
         wann.dis_window_projectability()          # does not raise

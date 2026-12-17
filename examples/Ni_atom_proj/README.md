@@ -12,10 +12,10 @@ paths at the top of `test.sh`, and run:
 
 The UPF supplies the complete s, p, and d multiplets used for nine Wannier
 functions. The script follows the same command sequence as
-`examples/Fe/test.sh`, then additionally runs SymWannier projectability
-disentanglement with `-P -S`. Both the ordinary symmetry-aware
-disentanglement and projectability-disentanglement routes passed in the
-reference calculation.
+`examples/Fe/test.sh`, with the energy windows of `pwscf.win`, then also runs
+`-S` with the projectability windows, in `proj/` with a copy of `pwscf.win`
+that adds `dis_froz_proj = .true.`. Both routes passed in the reference
+calculation.
 
 ## Verifying the unitarity of -S
 

@@ -13,9 +13,10 @@ executable paths at the top of `test.sh`, and run:
 
 The input excludes eight of the 26 UPF atomic projectors and retains 18
 Wannier functions. The script follows the same command sequence as
-`examples/Fe/test.sh`, then additionally runs SymWannier projectability
-disentanglement with `-P -S`. Both the ordinary symmetry-aware
-disentanglement and projectability-disentanglement routes passed in the
+`examples/Fe/test.sh`. `pwscf.win` has `dis_froz_proj = .true.`, so
+wannier90.x and `symwannier wannierize -S` both use the projectability
+windows; the script then also runs `-S` with the energy windows, in `energy/`
+with a copy of `pwscf.win` without `dis_froz_proj`. Both routes passed in the
 reference calculation.
 
 The projectability route uses `dis_proj_min=0.01` and `dis_proj_max=0.90`

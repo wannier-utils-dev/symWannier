@@ -3,7 +3,6 @@ num_bands = 50
 num_wann = 18
 dis_num_iter = 200
 num_iter = 0
-dis_froz_proj = .true.
 dis_froz_max = 25.4091
 dis_froz_min = -20
 dis_win_max = 100

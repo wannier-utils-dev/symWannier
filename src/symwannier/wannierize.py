@@ -109,8 +109,6 @@ class Wannierize:
     optimize_memory_usage : bool, optional
         If True, prioritize memory efficiency over speed (default: False).
         If False (default), prioritize speed (may use more memory). 
-    projectability_disentangle : bool, optional
-        If True, build disentanglement windows from AMN projectability instead of energy windows.
     log_level : int or str, optional
         Logging level (e.g., logging.DEBUG, logging.INFO, or 'DEBUG', 'INFO').
     log : logging.Logger, optional
@@ -139,7 +137,7 @@ class Wannierize:
         symwan_sa with lsite_sym, in the directory of prefix.
     """
 
-    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, optimize_memory_usage=False, projectability_disentangle=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False):
+    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, optimize_memory_usage=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False):
         self.log = log or logging.getLogger(__name__)
         if not self.log.handlers:
             # Determine log level
@@ -175,7 +173,9 @@ class Wannierize:
         self.write_hr_irr = write_hr_irr
         self.prec = prec
         self.optimize_memory_usage = optimize_memory_usage
-        self.projectability_disentangle = projectability_disentangle
+        # dis_froz_proj = .true. in the win file: windows from the projectability, as
+        # in wannier90
+        self.projectability_disentangle = self.win.dis_froz_proj
         if self.lsite_sym:
             self.lsym = True
 
@@ -230,7 +230,7 @@ class Wannierize:
         num_nan = np.isnan(self.projectability).sum()
         num_inf = np.isinf(self.projectability).sum()
         num_neg = (self.projectability < 0).sum()
-        # the projectability matters only for its disentanglement, -P
+        # the projectability matters only for its disentanglement, dis_froz_proj
         proj_log = self.log.info if self.projectability_disentangle else self.log.debug
         self.log.debug(
             "projectability stats: "
@@ -325,8 +325,8 @@ class Wannierize:
         """Report the bands the symmetry expansion does not reproduce (Mmn.check_bands).
 
         A warning when the calculation takes them in - the outer window, index_win,
-        with projectability for -P, or every band without disentanglement - and a
-        line of information otherwise. Only with lsym; collective under MPI.
+        with projectability for dis_froz_proj, or every band without
+        disentanglement - and a line of information otherwise. Only with lsym; collective under MPI.
         run() calls it; with disentanglement it needs the outer window, so call
         dis_window() or dis_window_projectability() first.
         """
@@ -437,12 +437,13 @@ class Wannierize:
             frozen = (_window(self.win.dis_froz_min, self.win.dis_froz_max)
                       if self.win.has_dis_froz_window else None)
             if self.projectability_disentangle:
-                # -P: the energies only bound the windows, which projectability decides
+                # dis_froz_proj: the energies only bound the windows, which the
+                # projectability decides
                 outer += ", projectability >= dis_proj_min" + (
                     ", or " + frozen if frozen is not None else "")
                 frozen = ("inside the outer window, projectability >= dis_proj_max"
                           + (" or " + frozen if frozen is not None else ""))
-            rows += [("disentanglement", "projectability (-P)" if self.projectability_disentangle else "energy windows"),
+            rows += [("disentanglement", "projectability (dis_froz_proj)" if self.projectability_disentangle else "energy windows"),
                      ("outer window", outer)]
             # without dis_froz_max there is no frozen window
             if frozen is not None:
@@ -1100,7 +1101,7 @@ class Wannierize:
                 "interface of pw2wannier90, which orthonormalizes the projectors, or "
                 "the energy windows instead.".format(np.max(self.projectability)))
 
-        self.log.info("projectability windows (-P)")
+        self.log.info("projectability windows (dis_froz_proj)")
         win = self.win
         for name, value in (("dis_proj_min", dis_proj_min), ("dis_proj_max", dis_proj_max)):
             if value is not None and not 0 <= value <= 1:
@@ -1122,7 +1123,7 @@ class Wannierize:
                 thresholds[name] = (given, "win file")
         if len(thresholds) < 2:
             if not getattr(win, "dis_proj_auto", True):
-                raise ValueError("-P with dis_proj_auto = .false. needs dis_proj_min and dis_proj_max")
+                raise ValueError("dis_froz_proj with dis_proj_auto = .false. needs dis_proj_min and dis_proj_max")
             classes = getattr(win, "dis_proj_auto_num_classes", 5)
             thr, classes_eff = _otsu_thresholds(self.projectability, classes)
             if thr is None:
@@ -1768,10 +1769,11 @@ class Wannierize:
                 gaps = sum(1 for w in self.index_win if np.any(w)
                            and not np.all(w[np.flatnonzero(w)[0]:np.flatnonzero(w)[-1] + 1]))
                 if gaps:
-                    # -P can leave bands out of the middle of the window; wannier90 and
-                    # postw90 follow lwindow, WannierBerri's reader asks for one block
+                    # dis_froz_proj can leave bands out of the middle of the window;
+                    # wannier90 and postw90 follow lwindow, WannierBerri's reader asks
+                    # for one block
                     self.log.info("%s: the outer window is not one block of bands at %d "
-                                  "k-points (-P); WannierBerri does not read such a file",
+                                  "k-points (dis_froz_proj); WannierBerri does not read such a file",
                                   os.path.basename(self.file_chk), gaps)
                 record(fp, np.array([self.omega_parts[0]], dtype=float))
                 record(fp, self.index_win.astype(np.int32))         # lwindow(i, k)
@@ -2214,12 +2216,6 @@ def main(argv=None, for_cli=False):
     )
 
     parser.add_argument(
-        "-P", "--projectability-disentangle",
-        action="store_true",
-        help="Use AMN projectability to define disentanglement windows instead of energy windows"
-    )
-
-    parser.add_argument(
         "--minimizer",
         choices=["cg", "sd", "lbfgs"], default="cg",
         help="Spread minimization: conjugate gradients with a parabolic line "
@@ -2299,7 +2295,7 @@ def main(argv=None, for_cli=False):
             for logger in loggers:
                 logger.addHandler(handler)
 
-        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, optimize_memory_usage=args.optimize_memory_usage, projectability_disentangle=args.projectability_disentangle, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr)
+        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, optimize_memory_usage=args.optimize_memory_usage, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr)
         wann.run()
         if log_fp is not None:
             log_fp.write("\n{:<10s} {}\n".format("finished", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
