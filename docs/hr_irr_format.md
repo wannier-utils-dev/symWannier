@@ -1,7 +1,8 @@
 # prefix_hr_irr.h5: H(R) by its irreducible blocks (format version 1)
 
 `symwannier wannierize -S --write-hr-irr` writes it; `symwannier expand-hr`
-reads it and writes `prefix_hr.dat`; `symwannier show-hr` prints it as text. It
+reads it and writes `prefix_hr.dat` next to it, but not over an existing one, or
+FILE with `-o FILE`; `symwannier show-hr` prints it as text. It
 holds the tight-binding Hamiltonian of symmetry-adapted Wannier functions by
 one block of each orbit of the symmetry relations, with everything needed to
 rebuild H(R) on every R vector of `prefix_hr.dat` without other files. It is an
@@ -77,10 +78,11 @@ An HDF5 file. Attributes of the root group:
 
 Strings are scalar variable-length UTF-8 attributes (as h5py writes a Python
 string); integers are scalar or 1-dimensional integer attributes, `ws_distance_tol`
-a scalar float. A reader refuses an attribute of another type or shape.
+a scalar float. That is what the writer writes; a reader also takes byte strings
+and an integer `ws_distance_tol`, but refuses an attribute of another kind or shape.
 
 Datasets (`*` is a length given by the data). Integer datasets must have an
-integer type and float datasets a real (not complex, not string) type. Complex numbers are stored as a
+integer type and float datasets a real (integer or float, not complex, not string) type. Complex numbers are stored as a
 float array with a last axis of length 2, (Re, Im). Site and function indices
 are 1-based, as in `prefix_hr.dat`; lattice vectors are crystal integers.
 

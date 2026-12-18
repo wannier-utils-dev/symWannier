@@ -30,10 +30,13 @@ examples, and run:
 
 The tested QE source is
 `src/pw2wannier90/qe7.6/pw2wannier90.f90`. The reference calculation
-completes AMN and IBZ MMN and reaches `JOB DONE`. SymWannier expansion gives
-`symmetrize Gk diff1 = 1.61420e-3`; the ordinary UPF Ni case gives
-`4.41654e-3`. Wannier90 and SymWannier energy disentanglement give total
-spreads 6.673898109 and 6.67399836 Angstrom^2, respectively.
+completes AMN and IBZ MMN and reaches `JOB DONE`. In the reference
+calculation, the change of Amn by the average over G_k (sum |dA| over the
+irreducible k-points divided by their number, then printed as
+`symmetrize Gk diff1`) was 1.61420e-3, against 4.41654e-3 for the ordinary UPF
+Ni case. symWannier no longer averages Amn over G_k: it checks it and prints
+its relative deviation from G_k symmetry instead. Wannier90 and SymWannier
+energy disentanglement give total spreads 6.673898109 and 6.67399836 Angstrom^2, respectively.
 
 Projectability disentanglement is intentionally omitted from this script.
 For this deliberately duplicated external radial set, its automatically
