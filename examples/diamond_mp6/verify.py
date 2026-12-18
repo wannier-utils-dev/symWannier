@@ -26,7 +26,7 @@ TWO DIFFERENT ERRORS ARE REPORTED -- they answer different questions:
 (A) DFT bands vs Wannier bands.  Reference = the QE eigenvalues eps_DFT read
     from the .ieig file, i.e. an EXTERNAL reference.  This is the error a user
     of the model actually sees.  Its floor is NOT set by the Fourier transform
-    but by the unitarity of the MLWF gauge matrix U (~1e-11 here): H(k) is
+    but by the unitarity of the MLWF gauge matrix U (~1e-15 here): H(k) is
     built as U^dag diag(eps_DFT) U, so if U is not exactly unitary the
     eigenvalues of H(k) already differ from eps_DFT before any transform.  That
     floor is printed too, so the snapped number can be recognised as sitting on
@@ -119,7 +119,7 @@ print("      --snap-kp false  (H(R) from 8-digit .nnkp k) : {:.2e} eV".format(
 print("      --snap-kp true   (H(R) from exact i/mp_grid) : {:.2e} eV".format(
     np.max(np.abs(Hk_exact - H))))
 print()
-print("Underlying cause: the written H(R) coefficients themselves differ by")
+print("Underlying cause: the H(R) coefficients themselves differ by")
 print("  max| H(R)_false - H(R)_true | = {:.2e} eV  (over {} R-vectors, {}x{} elements)"
       .format(np.max(np.abs(HR_nnkp - HR_exact)), len(R), nw, nw))
 print("and the k-points differ by  max| k_exact - k_nnkp | = {:.2e}"

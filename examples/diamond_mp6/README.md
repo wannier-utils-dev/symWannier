@@ -24,22 +24,26 @@ System: 6x6x6 mesh = 216 k-points, 4 bands -> 4 Wannier functions (no disentangl
     reference: QE eigenvalues from .ieig (external)
     max over 216 mesh k-points and 4 bands, in eV:
       --snap-kp false  (H(R) from 8-digit .nnkp k) : 2.34e-06 eV
-      --snap-kp true   (H(R) from exact i/mp_grid) : 1.98e-10 eV
+      --snap-kp true   (H(R) from exact i/mp_grid) : 3.91e-14 eV
     floor of this metric, with NO Fourier transform at all:
-      max| eig H(k) - eps_DFT | = 1.98e-10 eV   (MLWF gauge U, ||U^dag U - 1|| = 6.9e-12)
+      max| eig H(k) - eps_DFT | = 2.84e-14 eV   (MLWF gauge U, ||U^dag U - 1|| = 1.6e-15)
+    -> the snapped value sits on this pre-existing gauge floor, not on
+       a leftover of the k-point truncation.
 
 (B) Fourier self-consistency   max | H(R)->H(k) - H(k) |
-    reference: symWannier's own H(k) (internal; the gauge floor cancels)
+    reference: symWannier's own H(k) (internal; the gauge floor cancels,
+    so this isolates the Fourier-transform error the snap fixes)
     max over 216 mesh k-points and 4x4 matrix elements, in eV:
       --snap-kp false  (H(R) from 8-digit .nnkp k) : 1.76e-06 eV
-      --snap-kp true   (H(R) from exact i/mp_grid) : 3.74e-14 eV
+      --snap-kp true   (H(R) from exact i/mp_grid) : 3.42e-14 eV
 
-Underlying cause: the written H(R) coefficients themselves differ by
-  max| H(R)_false - H(R)_true | = 2.07e-07 eV
+Underlying cause: the H(R) coefficients themselves differ by
+  max| H(R)_false - H(R)_true | = 2.07e-07 eV  (over 216 R-vectors, 4x4 elements)
+and the k-points differ by  max| k_exact - k_nnkp | = 3.33e-09
 ```
 
 (the last digits vary a little with the BLAS/platform; the point is ~1e-6
-before the fix versus the respective floors after it)
+without snapping versus the floors, ~1e-14, with it)
 
 **What the two numbers mean.** They use different references and answer
 different questions:
@@ -47,10 +51,9 @@ different questions:
 - **(A) is the error a user of the model sees**: the interpolated Wannier bands
   against the DFT eigenvalues from QE (an *external* reference). Its floor is
   set not by the Fourier transform but by the unitarity of the MLWF gauge
-  matrix `U` — `H(k)` is built as `U†·diag(ε_DFT)·U`, so a `U` that is unitary
-  only to ~7e-12 already shifts the eigenvalues by ~2e-10 eV before any
-  transform. The snapped value lands exactly on that pre-existing floor, so
-  nothing of the truncation is left.
+  matrix `U` — `H(k)` is built as `U†·diag(ε_DFT)·U`, so a `U` unitary to
+  ~1e-15 shifts the eigenvalues by ~3e-14 eV before any transform. The
+  snapped value lands on that floor, so nothing of the truncation is left.
 - **(B) isolates the bug**: comparing against symWannier's own `H(k)` (an
   *internal* reference) puts the same `H` on both sides, so the gauge floor
   cancels and only the Fourier-transform error remains. This is a
