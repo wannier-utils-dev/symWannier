@@ -115,7 +115,7 @@ or a directory that holds the input files, the files are overwritten.
 
 With ```-S```, ```--write-hr-irr``` also writes prefix_hr_irr.h5, which stores
 only the symmetry-irreducible blocks of H(R) (needs h5py:
-```pip install symWannier[hdf5]```; format: docs/hr_irr_format.md).
+```pip install symWannier[hdf5]```; format: [docs/hr_irr_format.md](https://github.com/wannier-utils-dev/symWannier/blob/main/docs/hr_irr_format.md)).
 ```symwannier expand-hr -o FILE prefix_hr_irr.h5``` converts it to hr.dat, and
 ```symwannier show-hr prefix_hr_irr.h5``` prints it.
 
@@ -125,15 +125,18 @@ the ranks. Use one rank per core with ```OMP_NUM_THREADS=1```:
 mpirun -n 8 symwannier wannierize -s prefix
 ```
 
-The details are in [docs/wannierize.md](docs/wannierize.md).
+The details are in [docs/wannierize.md](https://github.com/wannier-utils-dev/symWannier/blob/main/docs/wannierize.md).
 
 
 ## Bundled pw2wannier90 interfaces
 
-Patched `pw2wannier90.f90` sources are provided under `src/pw2wannier90`.
+Patched `pw2wannier90.f90` sources are provided under
+[`src/pw2wannier90`](https://github.com/wannier-utils-dev/symWannier/tree/main/src/pw2wannier90) of the GitHub
+repository (they are not part of the pip package).
 The `qe7.6` version also supports `atom_proj` (with projector exclusion, UPF
 projectors and external projectors) together with `irr_bz`. Examples are in
-`examples/Fe_atom_proj`, `examples/Ni_atom_proj`, and `examples/Ni_atom_proj_ext`.
+[`examples/`](https://github.com/wannier-utils-dev/symWannier/tree/main/examples): `Fe_atom_proj`, `Ni_atom_proj`
+and `Ni_atom_proj_ext`.
 
 ## Paper
 
