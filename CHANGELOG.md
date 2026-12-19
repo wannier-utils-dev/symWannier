@@ -74,6 +74,12 @@ updating scripts or comparing with results of 1.1.0.
 
 ### Added
 
+- `symwannier nnkp prefix` writes prefix.nnkp from prefix.win, the same file as
+  `wannier90.x -pp prefix` of wannier90 4.x apart from the date (b-vector
+  shells, including `shell_list`, `kmesh_tol` and `search_shells`; the
+  projections syntax; `auto_projections`; `exclude_bands`). Random projections,
+  `select_projections`, `gamma_only`, `kmesh_shell_from_file` and
+  `higher_order_n` stop with an error (#60).
 - `symwannier wannierize -S --write-hr-irr` writes `prefix_hr_irr.h5` (HDF5,
   `pip install symWannier[hdf5]`) with only the symmetry-irreducible blocks of
   H(R) (2.6 to 37 times fewer values for the test inputs; format in

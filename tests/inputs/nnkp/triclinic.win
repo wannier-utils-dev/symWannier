@@ -1,0 +1,18 @@
+! triclinic cell, six b-vector shells; atoms_cart, k-points from mp_grid
+num_wann = 5
+begin atoms_cart
+ang
+X  0.1 0.2 0.3
+Y  1.0 1.0 1.0
+end atoms_cart
+begin projections
+X: s;p
+Y: s
+end projections
+begin unit_cell_cart
+ang
+ 3.1  0.2  0.1
+ 0.4  2.9 -0.3
+ 0.2 -0.5  4.2
+end unit_cell_cart
+mp_grid : 3 4 2

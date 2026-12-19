@@ -33,6 +33,17 @@ Prepare prefix.win and generate prefix.nnkp. You can use the same prefix.win tha
 wannier90.x -pp prefix
 ```
 
+```symwannier nnkp prefix``` writes the same prefix.nnkp without wannier90.x:
+the lattice, k-points, b-vectors, projections and exclude_bands of wannier90
+4.x, in its format (only the date in the first line differs, and the x-axis
+noted below). It does not
+support random projections, ```select_projections```, ```gamma_only```,
+```kmesh_shell_from_file``` or ```higher_order_n```; use wannier90.x -pp for
+those. Where wannier90 chooses a random x-axis (pz, dz2, fz3 or s with a z-axis
+not orthogonal to the default x), it writes a fixed one, which these orbitals do
+not depend on. A length in bohr is converted with wannier90 4.x's value (CODATA
+2022).
+
 Run pw2wannier90.x with ```irr_bz = .true.``` to compute prefix.immn, prefix.iamn, prefix.ieig. Symmetry information is stored in prefix.isym.
 
 Note: Quantum ESPRESSO version 7.3 or later is required for this step.
