@@ -36,7 +36,12 @@ The output files have wannier90's names and formats and are written to
 ```symwan/``` (```symwan_sa/``` with ```-S```) in the directory of prefix, so
 that they are kept apart from the output of wannier90.x.
 ```--output-dir DIR``` (```-o DIR```) writes to DIR instead; ```-o .``` writes
-to the current directory, as wannier90.x does. Versions before 2.0 wrote
+to the current directory, as wannier90.x does. If the output directory already
+holds files of a previous run, symwannier wannierize renames it to
+```symwan.1/``` (```symwan_sa.1/```, ```DIR.1/```; ```.2```, ```.3```, ... if
+taken) before the run; with ```-o .```, or any directory that holds the input
+files or the current directory, the files are overwritten instead. The
+Wannierize class does not move anything. Versions before 2.0 wrote
 prefix_py_hr.dat, prefix_py_tb.dat, prefix_py_u.mat and prefix_py_u_dis.mat
 next to the input files.
 

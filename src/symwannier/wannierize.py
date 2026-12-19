@@ -2048,6 +2048,28 @@ class _ConsoleHandler(logging.StreamHandler):
         super().emit(record)
 
 
+def _move_previous_output(out_dir, prefix):
+    """Rename an output directory that holds files of a previous run to out_dir.1
+    (or .2, ...) and return the new name. Nothing is moved, and None returned, when
+    the directory is empty or missing, or holds the current directory or the input
+    files (as with -o .): their files are overwritten."""
+    path = os.path.realpath(out_dir)
+    if not os.path.isdir(path) or not os.listdir(path):
+        return None
+    for keep in (os.getcwd(), os.path.dirname(os.path.abspath(prefix))):
+        try:
+            if os.path.commonpath([path, os.path.realpath(keep)]) == path:
+                return None
+        except ValueError:      # on different drives (Windows)
+            pass
+    base = os.path.normpath(out_dir)
+    n = 1
+    while os.path.lexists("{}.{}".format(base, n)):
+        n += 1
+    os.rename(base, "{}.{}".format(base, n))
+    return "{}.{}".format(base, n)
+
+
 def default_output_dir(prefix, lsite_sym):
     """symwan/, or symwan_sa/ for the symmetry-adapted functions, next to the inputs."""
     return os.path.join(os.path.dirname(prefix), "symwan_sa" if lsite_sym else "symwan")
@@ -2129,7 +2151,8 @@ def main(argv=None, for_cli=False):
         "-o", "--output-dir",
         default=None, metavar="DIR",
         help="Output directory (default: symwan, or symwan_sa with -S, in the "
-             "directory of prefix)"
+             "directory of prefix). The output of a previous run there is moved "
+             "to DIR.1 (.2, ...), unless DIR holds the inputs"
     )
 
     parser.add_argument(
@@ -2170,6 +2193,7 @@ def main(argv=None, for_cli=False):
         if is_root:
             # inside the try, so that an error aborts every MPI rank
             out_dir = args.output_dir if args.output_dir is not None else default_output_dir(args.prefix, args.site_symmetry)
+            moved = _move_previous_output(out_dir, args.prefix)
             os.makedirs(out_dir, exist_ok=True)
             log_fp = open(os.path.join(out_dir, os.path.basename(args.prefix) + ".log"), "w")
             sys.stdout = _Tee(stdout, log_fp)
@@ -2182,6 +2206,9 @@ def main(argv=None, for_cli=False):
             _print("{:<10s} {}".format("directory", os.getcwd()))
             if comm is not None:
                 _print("{:<10s} {}".format("MPI ranks", comm.Get_size()))
+            if moved:
+                _print("{:<10s} {} moved to {}".format("previous", os.path.join(out_dir, ""),
+                                                       os.path.join(moved, "")))
             handler = logging.StreamHandler(log_fp)
             handler.setFormatter(_LevelFormatter("%(message)s"))
             for logger in loggers:

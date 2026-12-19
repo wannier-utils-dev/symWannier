@@ -20,6 +20,10 @@ updating scripts or comparing with results of 1.1.0.
 - `--output-dir DIR` (`-o DIR`) writes to DIR instead. `-o .` writes to the
   current directory, as wannier90.x does, and overwrites wannier90.x's files of
   the same name.
+- `symwannier wannierize` renames an output directory that holds files of a
+  previous run to `symwan.1/` (`symwan_sa.1/`, `DIR.1/` with `-o DIR`; `.2`,
+  `.3`, ... if taken) before the run, unless it holds the input files or the
+  current directory (#59).
 - The first lines of the files are the same as in wannier90 (TRIQS parses
   them); the version and options of a run are recorded in `symwan/prefix.log`
   (#30).
