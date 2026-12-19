@@ -51,7 +51,8 @@ def test_log_sections_and_tables(tmp_path, copy_inputs):
     log, data = _run_main(tmp_path, copy_inputs, ["-S"])
 
     titles = re.findall(r"^    =+ (.+?) =+$", log, flags=re.M)
-    assert titles == ["Input", "Parameters", "Spread minimization", "Wannier functions", "Output", "Timing [s]"]
+    assert titles[0].startswith("symWannier ")
+    assert titles[1:] == ["Input", "Parameters", "Spread minimization", "Wannier functions", "Output", "Timing [s]"]
     assert re.search(r"^      num_wann +4$", log, flags=re.M)
     assert re.search(r"^      k-mesh +4 x 4 x 4 \(64 k-points, 8 irreducible\)$", log, flags=re.M)
     assert re.search(r"^      mode +symmetry-adapted \(-S\)$", log, flags=re.M)

@@ -96,9 +96,10 @@ interpolate in the same way.
 (moved into the home cell with ```translate_home_cell = .true.```) and the atoms
 of the win file, in wannier90's format.
 
-The console output, also written to prefix.log, begins with the version (and the
-git commit when symWannier runs from a git checkout), the start time, the command
-line and the directory, and ends with the time it finished. Every line is
+The console output, also written to prefix.log, begins with a heading with the
+version, followed by the git commit (when symWannier runs from a git checkout),
+the start time, the command line and the directory, and ends with the time it
+finished. Every line is
 indented by four blanks, lines longer than 80 characters are wrapped at blanks,
 and the output is divided into sections with headings
 such as ```==== Input ====```:

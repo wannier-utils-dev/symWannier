@@ -1966,11 +1966,12 @@ def _git_commit():
         return None
 
 
-def _section(title):
-    """Print the title of a section of the run's report."""
+def _section(title, first=False):
+    """Print the title of a section of the run's report (first: without the blank
+    line above, at the top of the report)."""
     title = " {} ".format(title)
     n = _WIDTH - len(_INDENT) - len(title)
-    print("\n" + _INDENT + "=" * (n // 2) + title + "=" * (n - n // 2) + "\n")
+    print(("" if first else "\n") + _INDENT + "=" * (n // 2) + title + "=" * (n - n // 2) + "\n")
 
 
 # the longest Fortran record gfortran writes without splitting it into subrecords
@@ -2147,7 +2148,9 @@ def main(argv=None, for_cli=False):
             log_fp = open(os.path.join(out_dir, os.path.basename(args.prefix) + ".log"), "w")
             sys.stdout = _Tee(stdout, log_fp)
             commit = _git_commit()
-            _print("symWannier {}{}".format(_version(), " (git {})".format(commit) if commit else ""))
+            _section("symWannier {}".format(_version()), first=True)
+            if commit:
+                _print("{:<10s} {}".format("git", commit))
             _print("{:<10s} {}".format("started", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
             _print("{:<10s} {}".format("command", shlex.join(progname.split() + list(argv))))
             _print("{:<10s} {}".format("directory", os.getcwd()))

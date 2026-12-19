@@ -76,7 +76,7 @@ def test_log_keeps_what_the_run_printed(tmp_path, copy_inputs):
         os.chdir(here)
 
     log = (tmp_path / "symwan" / "diamond.log").read_text()
-    assert log.startswith("    symWannier ")
+    assert re.match(r"    =+ symWannier \S+ =+\n", log)
     assert "\n    command    python wannierize.py -s diamond\n" in log
     assert "!   Final:" in log
     assert log.rstrip().splitlines()[-1].startswith("    finished   ")
