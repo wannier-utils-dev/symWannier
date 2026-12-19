@@ -19,7 +19,8 @@ from symwannier.eig import Eig
 from symwannier.wannierize import Wannierize, _band_path, _fortran_e, _ws_shifts
 from symwannier.win import Win
 
-# GaAs_band.labelinfo.dat and GaAs_band.gnu written by wannier90.x 3.1
+# GaAs_band.labelinfo.dat written by wannier90.x 3.1, and the special points and
+# ranges of its GaAs_band.gnu
 GAAS_LABELINFO = """\
 L                               1         0.0000000000      0.5000000000      0.5000000000      0.5000000000
 G                             101         0.9628045108      0.0000000000      0.0000000000      0.0000000000
@@ -29,19 +30,9 @@ L                             356         3.4165574324      0.5000000000      0.
 K                             427         4.0973630309      0.7500000000      0.3750000000      0.3750000000
 G                             549         5.2765529177      0.0000000000      0.0000000000      0.0000000000
 """
-GAAS_GNU = """\
-set style data dots
-set nokey
-set xrange [0: 5.27655]
-set yrange [ -6.10924 :  8.63169]
-set arrow from  0.96280,  -6.10924 to  0.96280,   8.63169 nohead
-set arrow from  2.07456,  -6.10924 to  2.07456,   8.63169 nohead
-set arrow from  2.63043,  -6.10924 to  2.63043,   8.63169 nohead
-set arrow from  3.41656,  -6.10924 to  3.41656,   8.63169 nohead
-set arrow from  4.09736,  -6.10924 to  4.09736,   8.63169 nohead
-set xtics ("L"  0.00000,"G"  0.96280,"X"  2.07456,"W"  2.63043,"L"  3.41656,"K"  4.09736,"G"  5.27655)
- plot "GaAs_band.dat"
-"""
+GAAS_GNU_POINTS = [("L", "0.00000"), ("G", "0.96280"), ("X", "2.07456"), ("W", "2.63043"),
+                   ("L", "3.41656"), ("K", "4.09736"), ("G", "5.27655")]
+GAAS_GNU_YRANGE = ("-6.10924", "8.63169")
 
 
 def read_band_dat(path):
@@ -95,11 +86,44 @@ def run_gaas(tmp_path, copy_inputs, keywords=""):
     return wann, eig
 
 
+def test_band_gnu_of_a_path_with_a_jump(tmp_path, copy_inputs):
+    """The parts of the path on either side of a jump (X|K) are plotted apart."""
+    copy_inputs("GaAs", tmp_path)
+    win = tmp_path / "GaAs.win"
+    text = win.read_text()
+    start, end = text.index("Begin Kpoint_Path"), text.index("End Kpoint_Path")
+    win.write_text(text[:start] + "Begin Kpoint_Path\n"
+                   "L 0.5 0.5 0.5 G 0.0 0.0 0.0\n"
+                   "G 0.0 0.0 0.0 X 0.5 0.0 0.5\n"
+                   'K"1 0.75 0.375 0.375 G 0.0 0.0 0.0\n' + text[end:])
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        wann = Wannierize(prefix="GaAs", lsym=True, log_level="WARNING")
+        wann.run()
+    finally:
+        os.chdir(cwd)
+    gnu = (tmp_path / wann.output_dir / "GaAs_band.gnu").read_text()
+    assert '\nset xtics ("L" x0, "G" x1, "X|K\\"1" x2, "G" x3)\n' in gnu
+    bands = read_band_dat(tmp_path / wann.output_dir / "GaAs_band.dat")
+    jump = int(np.flatnonzero(np.diff(bands[0, :, 0]) == 0)[0]) + 1
+    assert gnu.endswith('\nplot "GaAs_band.dat" every ::0::{} with lines lc rgb "black", \\\n'
+                        '     "" every ::{}::{} with lines lc rgb "black"\n'
+                        .format(jump - 1, jump, bands.shape[1] - 1))
+
+
 def test_bands_gaas(tmp_path, copy_inputs):
     wann, eig = run_gaas(tmp_path, copy_inputs)
     out = tmp_path / wann.output_dir
     assert (out / "GaAs_band.labelinfo.dat").read_text() == GAAS_LABELINFO
-    assert (out / "GaAs_band.gnu").read_text() == GAAS_GNU
+    gnu = (out / "GaAs_band.gnu").read_text()
+    for i, (label, x) in enumerate(GAAS_GNU_POINTS):
+        assert "\nx{} = {}    # {}\n".format(i, x, label) in gnu
+    assert "\nxmin = x0\nxmax = x6\nymin = {}\nymax = {}\n".format(*GAAS_GNU_YRANGE) in gnu
+    assert '\nset xtics ("L" x0, "G" x1, "X" x2, "W" x3, "L" x4, "K" x5, "G" x6)\n' in gnu
+    assert [l for l in gnu.splitlines() if l.startswith("set arrow")] == [
+        "set arrow from x{0}, ymin to x{0}, ymax nohead".format(i) for i in range(1, 6)]
+    assert gnu.endswith('\nplot "GaAs_band.dat" with lines lc rgb "black"\n')
     kpt = (out / "GaAs_band.kpt").read_text().splitlines()
     assert kpt[0] == "         549" and len(kpt) == 550
     assert kpt[1] == "    0.500000    0.500000    0.500000   1.0"
