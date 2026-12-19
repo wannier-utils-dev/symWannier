@@ -45,12 +45,12 @@ def test_u_mat_with_disentanglement(run_wannier, site_sym, projectability):
     """U_dis U, with the compact rows of U_dis put back on their bands, is the final U.
 
     Ni_atom_proj has 25 bands and 9 Wannier functions; dis_win_max = 86 eV leaves
-    out different bands at different k-points. With projectability windows (-P) the
+    out different bands at different k-points. With projectability windows (dis_froz_proj) the
     bands in the window are not contiguous at about half of the k-points, which
     exercises the order of the compact rows. With -S the final U is
     symmetrized after the minimization, so the two factors are taken apart again.
     """
-    kw = dict(lsym=not site_sym, lsite_sym=site_sym, projectability_disentangle=projectability)
+    kw = dict(lsym=not site_sym, lsite_sym=site_sym, dis_froz_proj=projectability)
     # 86 eV is below the cut multiplet (Mmn.check_bands) and leaves 20 to 25 bands
     # in the window depending on k
     wann, workdir = run_wannier("Ni_atom_proj", win_extra=WRITE_U + "\ndis_win_max = 86.0", **kw)

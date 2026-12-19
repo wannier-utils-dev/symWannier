@@ -27,22 +27,19 @@ import numpy as np
 
 FORMAT = "symwannier_hr_irr"
 VERSION = 1
-# The largest difference (eV) between H(R) and the H(R) of the blocks that the
-# writer accepts, and the largest disagreement of the routes to one block that a
-# reader accepts
+# tolerance (eV) of the writer (H(R) vs. its blocks) and of the reader
 TOL = 1e-6
 
 
 class NotSymmetricError(ValueError):
-    """H(R) does not have the symmetry of the operations, so its blocks do not give
-    it back."""
+    """H(R) is not symmetric under the operations."""
 
 
 class SiteSymmetry:
     """The action of the symmetry operations on the sites of the Wannier functions.
 
     s[g] (3x3 integers, R -> R s), ft[g] (x -> x s - ft), t_rev[g], D[g]
-    (num_wann x num_wann), the orbitals of each site (0-based) and their centres
+    (num_wann x num_wann), the orbitals of each site (0-based) and their centers
     (crystal), and for each operation and site the image site and the lattice
     vector T of the shift.
     """
@@ -76,7 +73,7 @@ class SiteSymmetry:
                 images = set(site_of[rows])
                 if len(images) != 1:
                     raise ValueError("symmetry operation {} takes the projections of one "
-                                     "centre to several".format(g + 1))
+                                     "center to several".format(g + 1))
                 image[g, a] = images.pop()
                 shift[g, a] = np.round(Rshift[g, orb[0]])
         symm = cls(sym.s, sym.ft, sym.t_rev, Rmat, orbitals, centres, image, shift)
@@ -229,11 +226,8 @@ def on_mesh(ham_r, irvec, mp_grid, tol=1e-8):
 
 def _check_geometry(num_wann, unit_cell_cart, wannier_centres, use_ws_distance,
                     ws_search_size, ws_distance_tol):
-    """ValueError unless the lattice (3x3, finite, nonsingular), the centres
-    (num_wann x 3, finite), ws_search_size (three positive integers) and
-    ws_distance_tol (finite, > 0: the Wigner-Seitz searches compare
-    with < tol) are usable when given, use_ws_distance is given, and all four
-    are given with use_ws_distance true."""
+    """Check the lattice, the centers, ws_search_size and ws_distance_tol (all
+    required with use_ws_distance true); ValueError if one is invalid."""
     if use_ws_distance is None:
         raise ValueError("use_ws_distance is not given: how H(k) is interpolated from H(R) "
                          "must be in the file")
@@ -306,16 +300,12 @@ def write(file_name, symm, ham, irvec, ndegen, mp_grid, program,
     dev = np.abs(rebuilt - ham).max()
     if dev > tol:
         raise NotSymmetricError(
-            "H(R) is not symmetric: the H(R) of its irreducible blocks differs from it by "
-            "{:.1e} eV (more than {:.0e} eV), so {} is not written. This happens when the "
-            "outer window or num_bands cuts a degenerate multiplet: move them so that "
-            "each multiplet is inside or outside.".format(dev, tol, os.path.basename(file_name)))
+            "H(R) is not symmetric (deviation {:.1e} eV > {:.0e} eV), so {} is not "
+            "written. Usually the outer window or num_bands cuts a degenerate "
+            "multiplet.".format(dev, tol, os.path.basename(file_name)))
 
     sizes = [len(o) for o in symm.orbitals]
-    # the file format of HDF5 1.10, at most (an upper bound "latest" would let a new
-    # library use structures that 1.10 cannot read); with the chunk index of 1.8
-    # ("earliest") a file of a few blocks is four times as large (60 kB for
-    # diamond instead of 16 kB)
+    # HDF5 1.10 format: readable by 1.10, and smaller than with libver "earliest"
     with h5py.File(file_name, "w", libver=("v110", "v110")) as f:
         f.attrs["format"] = FORMAT
         f.attrs["version"] = VERSION
@@ -563,7 +553,7 @@ def show(data, file_name, block=None, fp=None):
             p("\nunit_cell_cart (Angstrom)")
             for row in data["unit_cell_cart"]:
                 p("  {} {} {}".format(*map(_fmt, row)))
-        p("\nsites: centre (crystal), functions")
+        p("\nsites: center (crystal), functions")
         for a, (x, orb) in enumerate(zip(symm.centres, symm.orbitals)):
             p("  {:3d}  {:9.5f} {:9.5f} {:9.5f}   {}".format(a + 1, *x, " ".join(str(j + 1) for j in orb)))
         p("\nsymmetry: {} operations (g t s f; for each site: image and T)".format(symm.nsym))
@@ -587,14 +577,12 @@ def main(argv=None, for_cli=False):
     progname = "symwannier expand-hr" if for_cli else "python hr_irr.py"
     parser = argparse.ArgumentParser(
         prog=progname,
-        description="Write prefix_hr.dat from prefix_hr_irr.h5, the "
-                    "irreducible blocks of H(R) that symwannier wannierize -S "
-                    "--write-hr-irr writes.")
+        description="Write prefix_hr.dat from prefix_hr_irr.h5.")
     parser.add_argument("file", help="prefix_hr_irr.h5")
-    parser.add_argument("-o", "--output", help="the hr.dat to write (default: prefix_hr.dat "
-                        "next to the input; an existing file is not overwritten)")
+    parser.add_argument("-o", "--output", help="Output file (default: prefix_hr.dat next "
+                        "to the input; an existing file is not overwritten)")
     parser.add_argument("-H", "--high-precision", action="store_true",
-                        help="the values with 15 decimals, as wannierize -H")
+                        help="Write 15 decimals, as wannierize -H")
     args = parser.parse_args(argv)
     output = args.output
     if output is None:
@@ -617,14 +605,12 @@ def main_show(argv=None, for_cli=False):
     progname = "symwannier show-hr" if for_cli else "python -m symwannier.hr_irr show"
     parser = argparse.ArgumentParser(
         prog=progname,
-        description="Check prefix_hr_irr.h5 and print a summary as text: "
-                    "the header, the sites, the symmetry operations (without D) and the "
-                    "stored blocks (not the R vectors of hr.dat), or with --block one "
-                    "block of H(R).")
+        description="Check prefix_hr_irr.h5 and print its header, sites, symmetry "
+                    "operations and stored blocks.")
     parser.add_argument("file", help="prefix_hr_irr.h5")
     parser.add_argument("--block", nargs=5, type=int, metavar=("A", "B", "R1", "R2", "R3"),
-                        help="print H_ab(R) for the sites a, b (1-based) and the lattice vector R, "
-                             "rebuilt from the stored blocks")
+                        help="Print the block H_ab(R) for sites a, b (1-based) and "
+                             "lattice vector R")
     args = parser.parse_args(argv)
     data = read(args.file)
     try:

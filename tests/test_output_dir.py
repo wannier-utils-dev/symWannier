@@ -1,10 +1,15 @@
 """Where the output goes: wannier90's file names, in a directory of their own."""
+import io
+import logging
 import os
+import re
+import subprocess
+import sys
 
 import numpy as np
 import pytest
 
-from symwannier.wannierize import Wannierize, main
+from symwannier.wannierize import Wannierize, _ConsoleHandler, _Tee, main
 
 
 def test_site_symmetry_writes_to_symwan_sa(run_wannier):
@@ -71,10 +76,10 @@ def test_log_keeps_what_the_run_printed(tmp_path, copy_inputs):
         os.chdir(here)
 
     log = (tmp_path / "symwan" / "diamond.log").read_text()
-    assert log.startswith("symWannier ")
-    assert "\ncommand    python wannierize.py -s diamond\n" in log
-    assert "! Final:" in log
-    assert log.rstrip().splitlines()[-1].startswith("finished   ")
+    assert re.match(r"    =+ symWannier \S+ =+\n", log)
+    assert "\n    command    python wannierize.py -s diamond\n" in log
+    assert "!   Final:" in log
+    assert log.rstrip().splitlines()[-1].startswith("    finished   ")
 
 
 def test_log_keeps_the_error(tmp_path, copy_inputs):
@@ -90,7 +95,7 @@ def test_log_keeps_the_error(tmp_path, copy_inputs):
 
     log = (tmp_path / "symwan" / "diamond.log").read_text()
     assert "Traceback" in log and "FileNotFoundError" in log
-    assert "\nfinished " not in log
+    assert "finished   " not in log
 
 
 def test_no_log_through_the_api(run_wannier):
@@ -247,3 +252,117 @@ def test_options_are_keyword_only():
     instead of being read against an order of arguments that may change."""
     with pytest.raises(TypeError):
         Wannierize("diamond", True)
+
+
+class _Recorder:
+    """A stream that records what is written to it, and its flushes, in a shared list."""
+    def __init__(self, name, events):
+        self.name, self.events = name, events
+
+    def write(self, text):
+        if text.strip():
+            self.events.append((self.name, text.strip()))
+        return len(text)
+
+    def flush(self):
+        self.events.append((self.name, "flush"))
+
+
+def test_console_messages_keep_their_order_with_the_report(monkeypatch):
+    """INFO goes to stdout, where the report is printed, so that the two keep their
+    order when stdout is a file; WARNING goes to stderr once stdout is flushed. The
+    console passes by main()'s tee: the log file has a handler of its own."""
+    events = []
+    monkeypatch.setattr(sys, "stdout", _Recorder("out", events))
+    monkeypatch.setattr(sys, "stderr", _Recorder("err", events))
+    logger = logging.getLogger("symwannier.test_console")
+    logger.propagate = False
+    logger.setLevel(logging.INFO)
+    handler = _ConsoleHandler()
+    logger.addHandler(handler)
+    try:
+        print("== Input ==")
+        logger.info("Reading diamond.isym")
+        logger.warning("something is off")
+        assert [e for e in events if e[1] != "flush"] == [
+            ("out", "== Input =="), ("out", "Reading diamond.isym"), ("err", "WARNING: something is off")]
+        warning = events.index(("err", "WARNING: something is off"))
+        assert ("out", "flush") in events[:warning]
+
+        log = io.StringIO()
+        monkeypatch.setattr(sys, "stdout", _Tee(_Recorder("out", events), log))
+        info = "Mmn: M(k+b,-b) = M(k,b)^dagger after the symmetry expansion, for all 8 bands"
+        logger.info(info)
+        assert events[-2:] == [("out", info), ("out", "flush")]
+        assert log.getvalue() == ""
+    finally:
+        logger.removeHandler(handler)
+
+
+@pytest.mark.parametrize("status, expected", [
+    ((0, b""), "abc1234"), ((0, b" M src/x.py\n"), "abc1234-dirty"), ((128, b""), None)])
+def test_git_commit(monkeypatch, status, expected):
+    from symwannier import wannierize
+    src = os.path.dirname(os.path.abspath(wannierize.__file__))
+    answers = {"rev-parse --show-toplevel": (0, os.path.dirname(os.path.dirname(src)).encode()),
+               "rev-parse --short=7 HEAD": (0, b"abc1234\n"),
+               "status --porcelain --untracked-files=no": status}
+
+    def run(cmd, **kwargs):
+        code, out = answers[" ".join(cmd[3:])]
+        return subprocess.CompletedProcess(cmd, code, stdout=out, stderr=b"")
+    monkeypatch.setattr(wannierize.subprocess, "run", run)
+    wannierize._git_commit.cache_clear()
+    try:
+        assert wannierize._git_commit() == expected
+    finally:
+        wannierize._git_commit.cache_clear()
+
+
+def test_git_commit_without_git(monkeypatch):
+    from symwannier import wannierize
+
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(wannierize.subprocess, "run", no_git)
+    wannierize._git_commit.cache_clear()
+    try:
+        assert wannierize._git_commit() is None
+    finally:
+        wannierize._git_commit.cache_clear()
+
+
+def test_git_commit_of_this_checkout():
+    from symwannier import wannierize
+    src = os.path.dirname(os.path.abspath(wannierize.__file__))
+    if not os.path.exists(os.path.join(src, "..", "..", ".git")):
+        pytest.skip("symwannier is not imported from a git checkout")
+    wannierize._git_commit.cache_clear()
+    assert re.fullmatch(r"[0-9a-f]{7,}(-dirty)?", wannierize._git_commit())
+
+
+def test_a_second_run_moves_the_previous_output_aside(tmp_path, copy_inputs, monkeypatch):
+    copy_inputs("diamond", tmp_path)
+    monkeypatch.chdir(tmp_path)
+    main(["-s", "diamond"])
+    first = (tmp_path / "symwan" / "diamond_hr.dat").read_text()
+    main(["-s", "diamond"])
+    main(["-s", "diamond"])
+    assert (tmp_path / "symwan.1" / "diamond_hr.dat").read_text() == first
+    assert (tmp_path / "symwan.2" / "diamond.log").exists()
+    assert not (tmp_path / "symwan.3").exists()
+    log = (tmp_path / "symwan" / "diamond.log").read_text()
+    assert "\n    previous   symwan/ moved to symwan.2/\n" in log
+
+
+def test_the_output_is_not_moved_from_the_input_directory(tmp_path, copy_inputs, monkeypatch):
+    from symwannier.wannierize import _move_previous_output
+    copy_inputs("diamond", tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "sub").mkdir()
+    assert _move_previous_output("empty", "diamond") is None          # nothing in it
+    assert _move_previous_output(".", "diamond") is None              # -o .
+    monkeypatch.chdir(tmp_path / "sub")
+    assert _move_previous_output("..", "../diamond") is None          # holds the inputs and cwd
+    assert (tmp_path / "diamond.win").exists() and (tmp_path / "empty").is_dir()

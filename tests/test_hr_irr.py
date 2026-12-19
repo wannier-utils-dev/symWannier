@@ -1,6 +1,7 @@
 """prefix_hr_irr.h5 (experimental, HDF5): H(R) of -S by its irreducible blocks, and
 symwannier expand-hr, which writes prefix_hr.dat from it."""
 import os
+import sys
 
 import shutil
 
@@ -92,7 +93,7 @@ def test_hr_irr_refuses_a_hamiltonian_that_is_not_symmetric(tmp_path, copy_input
     window, which leaves H(R) symmetric to 1e-4 eV only: its blocks cannot give it
     back, so prefix_hr_irr.h5 is not written, and the error comes after the other
     files are."""
-    with pytest.raises(hr_irr.NotSymmetricError, match="below 86.1212 eV is reproduced at every k-point.*set dis_win_max below that"):
+    with pytest.raises(hr_irr.NotSymmetricError, match="below 86.1212 eV are reproduced by the symmetry expansion: set dis_win_max below this value"):
         _run(tmp_path, copy_inputs, "Ni_atom_proj", ["-S", "--write-hr-irr"])
     out = tmp_path / "symwan_sa"
     assert not (out / "Ni_atom_proj_hr_irr.h5").exists()
@@ -114,7 +115,7 @@ def test_hr_irr_of_ni_with_the_outer_window_the_error_names(tmp_path, copy_input
     finally:
         os.chdir(here)
     out = capsys.readouterr().out
-    dev = float(out.split("Ni_atom_proj_hr_irr.h5: ")[1].split("differs by at most ")[1].split()[0])
+    dev = float(out.split("Ni_atom_proj_hr_irr.h5: ")[1].split("max deviation ")[1].split()[0])
     assert dev < 1e-10
     data = hr_irr.read(str(tmp_path / "symwan_sa" / "Ni_atom_proj_hr_irr.h5"))
     head, index, ham = _read_hr(tmp_path / "symwan_sa" / "Ni_atom_proj_hr.dat")
@@ -147,7 +148,7 @@ def test_hr_irr_sees_an_operation_that_keeps_a_block_in_place(tmp_path):
     symm = _toy(swap)
     ham = np.zeros((1, 1, 1, 2, 2), dtype=complex)
     ham[0, 0, 0] = np.diag([1.0, 2.0])
-    with pytest.raises(hr_irr.NotSymmetricError, match="differs from it by 5.0e-01 eV"):
+    with pytest.raises(hr_irr.NotSymmetricError, match=r"deviation 5.0e-01 eV"):
         _write_toy(tmp_path / "x_hr_irr.h5", symm, ham, (1, 1, 1))
     assert not (tmp_path / "x_hr_irr.h5").exists()
     ham[0, 0, 0] = [[1.5, 0.2], [0.2, 1.5]]
@@ -310,7 +311,7 @@ def test_hr_irr_reader_refuses_a_file_that_is_not_hdf5(tmp_path):
 
 
 def test_hr_irr_without_h5py_stops_before_the_run(tmp_path, copy_inputs, monkeypatch):
-    monkeypatch.setitem(__import__("sys").modules, "h5py", None)
+    monkeypatch.setitem(sys.modules, "h5py", None)
     with pytest.raises(ImportError, match=r"pip install symWannier\[hdf5\]"):
         _run(tmp_path, copy_inputs, "diamond", ["-S", "--write-hr-irr"])
     assert not (tmp_path / "symwan_sa" / "diamond_hr.dat").exists()

@@ -30,6 +30,11 @@ def _run_main(tmp_path, copy_inputs, args, material="diamond", win_extra="", **k
     return (out_dir / f"{material}.log").read_text(), json.loads((out_dir / f"{material}.json").read_text())
 
 
+def _flat(log):
+    """The log with every run of blanks and newlines as one blank: long lines are wrapped."""
+    return " ".join(log.split())
+
+
 def _table(log, header):
     """The rows of the table under the line that starts with header, up to a line that is not a row."""
     lines = log.splitlines()
@@ -45,11 +50,12 @@ def _table(log, header):
 def test_log_sections_and_tables(tmp_path, copy_inputs):
     log, data = _run_main(tmp_path, copy_inputs, ["-S"])
 
-    titles = re.findall(r"^== (.+) ==$", log, flags=re.M)
-    assert titles == ["Input", "Parameters", "Spread minimization", "Wannier functions", "Output", "Timing [s]"]
-    assert re.search(r"^  num_wann +4$", log, flags=re.M)
-    assert re.search(r"^  k-mesh +4 x 4 x 4 \(64 k-points, 8 irreducible\)$", log, flags=re.M)
-    assert re.search(r"^  mode +symmetry-adapted \(-S\)$", log, flags=re.M)
+    titles = re.findall(r"^    =+ (.+?) =+$", log, flags=re.M)
+    assert titles[0].startswith("symWannier ")
+    assert titles[1:] == ["Input", "Parameters", "Spread minimization", "Wannier functions", "Output", "Timing [s]"]
+    assert re.search(r"^      num_wann +4$", log, flags=re.M)
+    assert re.search(r"^      k-mesh +4 x 4 x 4 \(64 k-points, 8 irreducible\)$", log, flags=re.M)
+    assert re.search(r"^      mode +symmetry-adapted \(-S\)$", log, flags=re.M)
 
     # one row per iteration from 0; the first has no change and no gradient
     rows = _table(log, "iter      Omega [Ang^2]")
@@ -58,17 +64,20 @@ def test_log_sections_and_tables(tmp_path, copy_inputs):
     assert "converged after {} iterations".format(len(rows) - 1) in log
 
     # the centres at the start and the end; the last Omega is the Final one
-    assert log.count("    WF     x [Ang]") == 2
-    final = float(re.search(r"! Final:\s+omega_tot =\s+(\S+)", log).group(1))
-    omega = float(re.search(r"^  Omega +(\S+) Ang\^2$", log, flags=re.M).group(1))
+    assert log.count("        WF     x [Ang]") == 2
+    final = float(re.search(r"!   Final:\s+omega_tot =\s+(\S+)", log).group(1))
+    omega = float(re.search(r"^      Omega +(\S+) Ang\^2$", log, flags=re.M).group(1))
     assert omega == pytest.approx(final, abs=1e-7)
-    assert "! Initial:" in log
+    assert "!   Initial:" in log
     assert "WARNING" not in log
     assert "-0.000000" not in log
 
-    assert re.search(r"^  total +\d+\.\d\d$", log, flags=re.M)
-    assert "\n  diamond_hr.dat\n  diamond_tb.dat\n  diamond_wsvec.dat\n  diamond.chk\n  diamond.json\n" in log
-    # nothing about -P when -P is not used
+    assert re.search(r"^      total +\d+\.\d\d +100\.0%$", log, flags=re.M)
+    assert re.search(r"^        read mmn +\d+\.\d\d +\d+\.\d%$", log, flags=re.M)
+    assert re.search(r"^        final U +\d+\.\d\d +\d+\.\d%$", log, flags=re.M)
+    assert "other" not in log[log.index("Timing [s]"):]
+    assert "\n      diamond_hr.dat\n      diamond_tb.dat\n      diamond_wsvec.dat\n      diamond.chk\n      diamond.json\n" in log
+    # nothing about the projectability windows when they are not used
     assert "projectability" not in log
 
     # prefix.json holds the same
@@ -87,34 +96,36 @@ def test_log_sections_and_tables(tmp_path, copy_inputs):
 
 def test_num_print_cycles_prints_the_centres(tmp_path, copy_inputs):
     log, _ = _run_main(tmp_path, copy_inputs, ["-s"], win_extra="num_print_cycles = 1")
-    cycles = [int(c) for c in re.findall(r"^  centres and spreads at iteration (\d+)$", log, flags=re.M)]
+    cycles = [int(c) for c in re.findall(r"^      centers and spreads at iteration (\d+)$", log, flags=re.M)]
     assert cycles and cycles == list(range(1, len(cycles) + 1))
-    assert log.count("    WF     x [Ang]") == len(cycles) + 2
+    assert log.count("        WF     x [Ang]") == len(cycles) + 2
 
 
 def test_warning_when_the_spread_does_not_converge(tmp_path, copy_inputs):
     log, data = _run_main(tmp_path, copy_inputs, ["-s"], num_iter=1)
-    assert re.search(r"^WARNING: the spread did not converge in num_iter = 1 iterations", log, flags=re.M)
+    assert re.search(r"^    WARNING: the spread did not converge in num_iter = 1 iterations", log, flags=re.M)
     assert data["minimization"]["status"] == "not converged"
 
 
 def test_disentanglement_table(tmp_path, copy_inputs):
-    log, data = _run_main(tmp_path, copy_inputs, ["-s", "-P"], material="Fe_atom_proj")
+    log, data = _run_main(tmp_path, copy_inputs, ["-s"], material="Fe_atom_proj",
+                          win_extra="dis_froz_proj = .true.")
     assert "== Disentanglement ==" in log
     rows = _table(log, "iter    Omega_I [Ang^2]")
     assert rows and [int(r[0]) for r in rows] == list(range(1, len(rows) + 1))
-    assert re.search(r"^  converged after {} iterations: \|delta\| < 1\.0e-10 over 3 iterations, "
-                     r"Omega_I = \d+\.\d{{10}} Ang\^2$".format(len(rows)), log, flags=re.M)
+    assert re.search(r" converged after {} iterations: \|delta\| < 1\.0e-10 over 3 iterations, "
+                     r"Omega_I = \d+\.\d{{10}} Ang\^2 ".format(len(rows)), _flat(log))
     # as wannier90: the last dis_conv_window = 3 deltas below dis_conv_tol, not the one before
     deltas = [abs(h["delta"]) for h in data["disentanglement"]["history"]]
     assert len(deltas) >= 3 and max(deltas[-3:]) < 1e-10 and (len(deltas) == 3 or deltas[-4] >= 1e-10)
-    assert re.search(r"^  dis convergence +\|delta\| < 1\.0e-10 over 3 iterations$", log, flags=re.M)
-    assert re.search(r"^  disentanglement +projectability \(-P\)$", log, flags=re.M)
-    assert "projectability stats" in log
+    assert re.search(r"^      dis convergence +\|delta\| < 1\.0e-10 over 3 iterations$", log, flags=re.M)
+    assert re.search(r"^      disentanglement +projectability \(dis_froz_proj\)$", log, flags=re.M)
+    assert re.search(r"^      dis_proj_max +=", log, flags=re.M)
     # the bands the expansion does not reproduce are inside dis_win_max = 100 eV,
-    # but the projectability window of -P leaves them out: a line, not a warning
-    assert re.search(r"^the symmetry expansion does not reproduce \d+ bands .* all of them are "
-                     r"outside the outer window and are not used$", log, flags=re.M)
+    # but the projectability window leaves them out: a line, not a warning
+    assert re.search(r"^    num_bands = \d+ cuts degenerate multiplets at ", log, flags=re.M)
+    assert re.search(r" num_bands = \d+ cuts degenerate multiplets at .*; they are "
+                     r"outside the outer window ", _flat(log))
     assert "WARNING: the symmetry expansion" not in log
 
     # this input disentangles only (num_iter = 0): not run, which is not a failure
@@ -140,11 +151,12 @@ def test_disentanglement_table(tmp_path, copy_inputs):
 
 def test_no_disentanglement_iterations_and_a_large_window(tmp_path, copy_inputs):
     """dis_num_iter = 0 is reported as not run; an explicit bound of 100001 eV is kept."""
-    log, data = _run_main(tmp_path, copy_inputs, ["-s", "-P"], material="Fe_atom_proj",
-                          dis_num_iter=0, dis_win_max=100001)
+    log, data = _run_main(tmp_path, copy_inputs, ["-s"], material="Fe_atom_proj",
+                          win_extra="dis_froz_proj = .true.", dis_num_iter=0, dis_win_max=100001)
     assert data["disentanglement"] == {"converged": None, "history": []}
     assert data["parameters"]["dis_win"] == [-20.0, 100001.0]
-    assert re.search(r"^  outer window +-20.0000 to 100001.0000 eV$", log, flags=re.M)
+    assert re.search(r" outer window -20.0000 to 100001.0000 eV, projectability >= dis_proj_min, "
+                     r"or -20.0000 to 25.4091 eV ", _flat(log))
     assert "did not converge" not in log
 
 
@@ -170,14 +182,16 @@ def _fe_energy_window(tmp_path, copy_inputs, run=True, proj=None, **keywords):
     """Fe_atom_proj with energy windows (-s), the frozen-window keywords set as given.
 
     Fe_atom_proj.win has dis_win_min = -20, dis_froz_min = -20, dis_froz_max = 25.4091;
-    a keyword given as None is removed. proj = (dis_proj_min, dis_proj_max) runs -P
-    with these thresholds instead.
+    a keyword given as None is removed. proj = (dis_proj_min, dis_proj_max) runs the
+    projectability windows (dis_froz_proj) with these thresholds instead.
     """
     tmp_path.mkdir()
     copy_inputs("Fe_atom_proj", tmp_path)
     win = tmp_path / "Fe_atom_proj.win"
     # 20 disentanglement iterations are enough to compare, and keep the test short
     keywords["dis_num_iter"] = 20
+    if proj is not None:
+        keywords["dis_froz_proj"] = ".true."
     lines = [l for l in win.read_text().splitlines()
              if not re.match(r"(?i)\s*({})\b".format("|".join(keywords)), l)]
     lines += [f"{k} = {v}" for k, v in keywords.items() if v is not None]
@@ -185,8 +199,7 @@ def _fe_energy_window(tmp_path, copy_inputs, run=True, proj=None, **keywords):
     cwd = os.getcwd()
     try:
         os.chdir(tmp_path)
-        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, log_level="WARNING",
-                          projectability_disentangle=proj is not None)
+        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, log_level="WARNING")
         if run:
             if proj is not None:
                 wann.dis_window_projectability(dis_proj_min=proj[0], dis_proj_max=proj[1])
@@ -200,11 +213,7 @@ def _fe_energy_window(tmp_path, copy_inputs, run=True, proj=None, **keywords):
 
 
 def test_no_frozen_window_keywords_means_no_frozen_window(tmp_path, copy_inputs):
-    """Without dis_froz_max (and dis_froz_min) there is no frozen window, as in wannier90.
-
-    The +100000 placeholder used to freeze every band in the outer window, more than
-    num_wann, and dis_project stopped with a shape mismatch.
-    """
+    """Without dis_froz_max (and dis_froz_min) there is no frozen window."""
     wann = _fe_energy_window(tmp_path / "a", copy_inputs, dis_froz_min=None, dis_froz_max=None)
     assert not wann.win.has_dis_froz_window
     assert not np.any(wann.index_froz)
@@ -224,17 +233,16 @@ def test_no_frozen_window_keywords_means_no_frozen_window(tmp_path, copy_inputs)
     out = tmp_path / "a" / "symwan"
     log = (out / "Fe_atom_proj.log").read_text()
     data = json.loads((out / "Fe_atom_proj.json").read_text())
-    assert re.search(r"^  disentanglement +energy windows$", log, flags=re.M)
+    assert re.search(r"^      disentanglement +energy windows$", log, flags=re.M)
     assert "frozen window" not in log
     assert data["parameters"]["dis_froz"] is None
 
 
 @pytest.mark.parametrize("dis_froz_min", [None, -100])
 def test_frozen_bands_come_from_the_outer_window(tmp_path, copy_inputs, dis_froz_min):
-    """As in wannier90, dis_froz_min defaults to dis_win_min, and no band below the
-    outer window is frozen. Fe_atom_proj has its semicore bands below dis_win_min =
-    -20 eV; frozen with them, more than num_wann bands were frozen and dis_project
-    stopped with a shape mismatch."""
+    """No band below the outer window is frozen: the semicore bands of Fe_atom_proj
+    below dis_win_min = -20 eV stay out, whether dis_froz_min is not given (it then
+    defaults to dis_win_min) or lies below dis_win_min."""
     wann = _fe_energy_window(tmp_path / "a", copy_inputs, dis_froz_min=dis_froz_min)
     if dis_froz_min is None:
         assert wann.win.dis_froz_min == wann.win.dis_win_min
@@ -245,9 +253,8 @@ def test_frozen_bands_come_from_the_outer_window(tmp_path, copy_inputs, dis_froz
 
 
 def test_dis_froz_min_alone_is_an_error(tmp_path, copy_inputs):
-    """wannier90 stops on dis_froz_min without dis_froz_max; so does symWannier now,
-    instead of freezing everything above dis_froz_min."""
-    with pytest.raises(ValueError, match="dis_froz_min is given but not dis_froz_max"):
+    """dis_froz_min without dis_froz_max is an error, as in wannier90."""
+    with pytest.raises(ValueError, match="dis_froz_min is given without dis_froz_max"):
         _fe_energy_window(tmp_path / "a", copy_inputs, run=False, dis_froz_max=None)
 
 
@@ -258,7 +265,7 @@ def test_dis_froz_min_alone_is_an_error(tmp_path, copy_inputs):
      r"dis_froz_max = -30 is below dis_froz_min = -20 \(dis_win_min, its default\)"),
 ])
 def test_windows_upside_down_are_an_error(tmp_path, copy_inputs, keywords, message):
-    """wannier90 stops on these; they used to give an empty window without a word."""
+    """Inverted windows are an error, as in wannier90."""
     with pytest.raises(ValueError, match=message):
         _fe_energy_window(tmp_path / "a", copy_inputs, run=False, **keywords)
 
@@ -302,7 +309,7 @@ def test_window_band_counts_are_checked(tmp_path, copy_inputs, keywords, message
     ((0.0, 0.0), r"the frozen window holds \d+ states at k-point \d+, more than num_wann = 18; raise dis_proj_max"),
 ])
 def test_window_band_counts_are_checked_with_projectability(tmp_path, copy_inputs, proj, message):
-    """The same checks for -P, whose windows the projectability thresholds decide."""
+    """The same checks for dis_froz_proj, whose windows the projectability thresholds decide."""
     with pytest.raises(ValueError, match=message):
         _fe_energy_window(tmp_path / "a", copy_inputs, proj=proj, dis_froz_min=None, dis_froz_max=None)
 
@@ -333,14 +340,15 @@ def test_win_settings_and_keywords_not_read(tmp_path, copy_inputs):
     default; the keywords of the win file it does not read are listed as they are,
     without a judgement, but for those that go into prefix.nnkp."""
     log, data = _run_main(tmp_path, copy_inputs, ["-s"], win_extra=NOT_READ + "num_print_cycles = 3")
-    assert re.search(r"^    num_wann +4$", log, flags=re.M)                       # given
-    assert re.search(r"^    num_print_cycles +3$", log, flags=re.M)
-    assert re.search(r"^    dis_mix_ratio +0\.5  \(default\)$", log, flags=re.M)
-    assert re.search(r"^    guiding_centres +\.true\. \(wannier90: \.false\.\)  \(default\)$", log, flags=re.M)
-    assert re.search(r"^    kpoint_path +not given  \(default\)$", log, flags=re.M)
+    assert re.search(r"^        num_wann +4$", log, flags=re.M)                       # given
+    assert re.search(r"^        num_print_cycles +3$", log, flags=re.M)
+    assert re.search(r"^        dis_mix_ratio +0\.5  \(default\)$", log, flags=re.M)
+    assert re.search(r"^        guiding_centres +\.true\. \(wannier90: \.false\.\)  \(default\)$", log, flags=re.M)
+    assert re.search(r"^        kpoint_path +not given  \(default\)$", log, flags=re.M)
     # diamond.win has write_hr and write_tb, whose files symWannier always writes
-    assert re.search(r"^  not read from diamond\.win: write_hr, write_tb, num_iterr, restart, "
-                     r"wannier_plot, berry_task, slwf_centres$", log, flags=re.M)
+    assert re.search(r" ignored keywords of diamond\.win: "
+                     r"write_hr, write_tb, num_iterr, restart, wannier_plot, berry_task, slwf_centres "
+                     r"\(hr\.dat and tb\.dat are always written\) ", _flat(log))
 
     win = data["parameters"]["win"]
     assert win["num_wann"] == {"value": "4", "given": True}
@@ -376,15 +384,15 @@ def test_conv_window_stops_the_minimization(tmp_path, copy_inputs):
     """conv_tol / conv_window as in wannier90: the minimization stops at the first
     iteration after which the last conv_window changes of Omega are all <= conv_tol."""
     log, data = _run_main(tmp_path, copy_inputs, ["-s"], win_extra="conv_window = 2\nconv_tol = 1e-3")
-    assert re.search(r"^  convergence +gradient < 1\.0e-04 Ang\^2, or the change of Omega "
-                     r"< 1\.0e-03 Ang\^2 over 2 iterations$", log, flags=re.M)
+    assert re.search(r" convergence gradient < 1\.0e-04 Ang\^2, or the change of Omega "
+                     r"< 1\.0e-03 Ang\^2 over 2 iterations ", _flat(log))
     omega = [h["omega"] for h in data["minimization"]["history"]]
     changes = np.abs(np.diff(omega))
     stop = next(n for n in range(2, len(changes) + 1) if max(changes[n - 2:n]) <= 1e-3)
     assert len(changes) == stop
     assert data["minimization"]["status"] == "converged"
-    assert ("  converged after {} iterations: the change of Omega < 1.0e-03 Ang^2 over 2 "
-            "iterations".format(stop)) in log
+    assert (" converged after {} iterations: the change of Omega < 1.0e-03 Ang^2 over 2 "
+            "iterations ".format(stop)) in _flat(log)
     assert (data["parameters"]["conv_tol"], data["parameters"]["conv_window"]) == (1e-3, 2)
 
 
@@ -402,9 +410,9 @@ def test_dis_conv_window(tmp_path, copy_inputs, window):
     assert (data["parameters"]["dis_conv_tol"], data["parameters"]["dis_conv_window"]) == (1e-8, window)
 
 
-@pytest.mark.parametrize("keyword, message", [("dis_conv_tol = -1", "dis_conv_tol must be positive"),
-                                              ("dis_conv_window = -1", "dis_conv_window must be positive"),
-                                              ("conv_tol = -1", "conv_tol must be positive")])
+@pytest.mark.parametrize("keyword, message", [("dis_conv_tol = -1", "dis_conv_tol must not be negative"),
+                                              ("dis_conv_window = -1", "dis_conv_window must not be negative"),
+                                              ("conv_tol = -1", "conv_tol must not be negative")])
 def test_negative_convergence_keywords_are_errors(tmp_path, copy_inputs, keyword, message):
     with pytest.raises(ValueError, match=message):
         _run_main(tmp_path, copy_inputs, ["-s"], win_extra=keyword)
@@ -435,3 +443,45 @@ def test_num_bands_must_match_the_full_bz_files(tmp_path, copy_inputs):
         os.chdir(here)
     with pytest.raises(ValueError, match=re.escape("GaAs.mmn has 4 bands, but num_bands = 3 in GaAs.win")):
         _run_main(tmp_path, copy_inputs, [], material="GaAs", num_wann=3)
+
+
+def test_layout_indents_wraps_and_keeps_the_mark():
+    from symwannier.wannierize import _layout
+    assert _layout("a\n\n  b") == "    a\n\n      b"
+    assert _layout("! Final:  omega_tot =  1.0") == "!   Final:  omega_tot =  1.0"
+    lines = _layout("  " + "word " * 30).split("\n")
+    assert len(lines) > 1 and all(len(line) <= 90 for line in lines)
+    assert lines[0].startswith("      word") and lines[1].startswith("          word")
+    # a short line keeps its inner blanks (tables)
+    assert _layout("   1    0.000000") == "       1    0.000000"
+
+
+def test_timing_details_only_in_log(tmp_path, copy_inputs, monkeypatch):
+    """The log file has the parts of each step in the timing, indented below
+    it; the console handler leaves them out when main() writes a log file."""
+    import io
+    import logging
+    from symwannier.wannierize import _ConsoleHandler, _Tee
+    log, _ = _run_main(tmp_path, copy_inputs, ["-S"])
+    in_log = log[log.index("Timing [s]"):]
+    for step in ("total", "input", "spread minimization", "output"):
+        assert re.search(rf"^      {step} +\d", in_log, flags=re.M), step
+    for part in ("read mmn", "initial U", "final U", "hr.dat"):
+        assert re.search(rf"^        {part} +\d", in_log, flags=re.M), part
+    assert re.search(r"^          symmetrize U +\d", in_log, flags=re.M)
+
+    def record(text, **extra):
+        r = logging.LogRecord("t", logging.INFO, "", 0, text, None, None)
+        r.__dict__.update(extra)
+        return r
+
+    handler = _ConsoleHandler()
+    console = io.StringIO()
+    # with the log file (main's tee in sys.stdout), and without it
+    for stdout, shown in ((_Tee(console, io.StringIO()), ["step"]), (console, ["step", "part"])):
+        console.seek(0)
+        console.truncate()
+        monkeypatch.setattr("sys.stdout", stdout)
+        handler.emit(record("step"))
+        handler.emit(record("part", detail=True))
+        assert console.getvalue().split() == shown

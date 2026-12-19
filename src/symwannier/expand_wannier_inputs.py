@@ -18,6 +18,7 @@ from symwannier.win import Win
 from symwannier.dmn import Dmn
 from symwannier.spn import Spn
 from symwannier.kdist import world_comm
+from symwannier.wannierize import _LevelFormatter
 
 def main(argv=None, for_cli=False):
     """Expand symmetry-reduced Wannier input files to full k-point sets.
@@ -33,7 +34,9 @@ def main(argv=None, for_cli=False):
         argv = sys.argv[1:]
     progname = "symwannier expand" if for_cli else "python expand_wannier_inputs.py"
 
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    handler = logging.StreamHandler()
+    handler.setFormatter(_LevelFormatter("%(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
     log = logging.getLogger(__name__)
 
     parser = argparse.ArgumentParser(
@@ -44,13 +47,13 @@ def main(argv=None, for_cli=False):
     parser.add_argument(
         "--dmn",
         action="store_true",
-        help="Also write prefix.dmn, the symmetry file wannier90 needs for site_symmetry"
+        help="Also write prefix.dmn for wannier90's site_symmetry"
     )
 
     parser.add_argument(
         "--spn",
         action="store_true",
-        help="Also expand prefix.ispn to prefix.spn, the spin matrix elements postw90 uses"
+        help="Also expand prefix.ispn to prefix.spn"
     )
 
     parser.add_argument(
@@ -91,8 +94,8 @@ def main(argv=None, for_cli=False):
     if os.path.exists(prefix + ".win"):
         try:
             win = Win(prefix, log=log)
-        except Exception as e:
-            log.info("%s.win could not be read (%s); every band counts as used", prefix, e)
+        except ValueError as e:
+            log.warning("%s.win could not be read (%s); every band counts as used", prefix, e)
         else:
             if mmn.num_bands > win.num_wann:
                 window = (win.dis_win_min, win.dis_win_max if win.has_dis_win_max else None)

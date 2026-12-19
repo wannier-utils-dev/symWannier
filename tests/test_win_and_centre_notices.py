@@ -71,9 +71,7 @@ def test_win_keywords_survive_a_comment(tmp_path, line, attr, expected):
 @pytest.mark.parametrize(
     "line, attr, expected",
     [
-        # wannier90 also takes a blank as the separator, and keywords in any case.
-        # Both used to be missed, and the default was used without a word: no outer
-        # window for the first line, 200 iterations for the second
+        # "=", ":" or a blank as the separator, keywords in any case
         ("dis_win_max 20.5", "dis_win_max", 20.5),
         ("num_iter   50", "num_iter", 50),
         ("Num_Iter = 50", "num_iter", 50),
@@ -96,7 +94,7 @@ def test_win_keyword_spellings(tmp_path, line, attr, expected):
     ("num_iter = 50\nNUM_ITER 60", "num_iter is defined more than once"),
 ])
 def test_win_refuses_a_keyword_without_one_value(tmp_path, line, message):
-    """As wannier90 does: a bare keyword used to leave the default in place."""
+    """A keyword without a value, or given twice, is an error, as in wannier90."""
     (tmp_path / "a.win").write_text("num_wann = 4\nnum_bands = 8\nmp_grid : 2 2 2\n" + line + "\n")
     with pytest.raises(ValueError, match=message):
         Win(str(tmp_path / "a"))
@@ -108,6 +106,58 @@ def test_win_reads_uppercase_mp_grid(tmp_path):
     assert (win.num_wann, win.num_bands) == (4, 8)
     assert list(win.mp_grid) == [2, 3, 4]
 
+
+_KPOINTS = "begin kpoints\n0.0 0.0 0.0\n0.5 0.0 0.0\n"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "end kpoints",                                # no final newline
+        "End Kpoints\n",
+        "\tend   kpoints   ! comment\n",
+        "end kpoints\ndis_froz_proj = .true.\n",
+    ],
+)
+def test_win_accepts_block_ends(tmp_path, tail):
+    (tmp_path / "a.win").write_text("num_wann = 4\nnum_bands = 8\nmp_grid = 2 1 1\n" + _KPOINTS + tail)
+    Win(str(tmp_path / "a"))
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        # a keyword appended to a file that ends with "end kpoints" and no newline:
+        # wannier90 4.0.1 drops it silently, develop stops, and so does symWannier,
+        # which read neither the block nor the keyword
+        (_KPOINTS + "end kpointsdis_froz_proj = .true.\n",
+         r"'end kpointsdis_froz_proj = .true.' in block kpoints"),
+        (_KPOINTS, "begin kpoints without end kpoints"),
+        (_KPOINTS.replace("begin kpoints", "begin kpoints extra") + "end kpoints\n",
+         "'begin kpoints extra'"),
+        (_KPOINTS + "end kpoints\nend kpoints\n", "'end kpoints'"),
+        # inside the block: a wrong end, or another block begun before this one ended
+        (_KPOINTS + "end kpoints extra\nfoo = 1\nend kpoints\n",
+         r"'end kpoints extra' in block kpoints"),
+        (_KPOINTS + "begin projections\nNi: d\nend kpoints\n",
+         "'begin projections'"),
+        (_KPOINTS + "end kpoints\n" + _KPOINTS + "end kpoints\n", "found begin kpoints more than once"),
+        (_KPOINTS + "end\nend kpoints\n", "'end'"),
+        (_KPOINTS + "begin\nend kpoints\n", "'begin'"),
+        (_KPOINTS + "begin projections extra\nend kpoints\n", "'begin projections extra'"),
+        (_KPOINTS + "end projections extra foo\nend kpoints\n", "'end projections extra foo'"),
+        # simpler than wannier90.x, which takes BEGIN and END as labels of kpoint_path
+        # and explicit_kpath_labels
+        (_KPOINTS + "end kpoints\nbegin kpoint_path\nEND 0 0 0 X 0.5 0 0\nend kpoint_path\n",
+         "'END 0 0 0 X 0.5 0 0'"),
+    ],
+)
+def test_win_refuses_broken_blocks(tmp_path, text, message):
+    """"begin name" and "end name" with nothing else on the line, for every block, also
+    those symWannier does not read, and no other line that starts with begin or end."""
+    (tmp_path / "a.win").write_text("num_wann = 4\nnum_bands = 8\nmp_grid = 2 1 1\n" + text)
+    with pytest.raises(ValueError, match=message):
+        Win(str(tmp_path / "a"))
 
 @pytest.mark.parametrize(
     "line, guided",
@@ -186,7 +236,7 @@ def test_lattice_shift_report(test_data_dir, material, n_moved, n_centres, caplo
     """
     nnkp = Nnkp(file_nnkp=str(test_data_dir / f"{material}.nnkp"))
     sym = Sym(file_sym=str(test_data_dir / f"{material}.isym"), nnkp=nnkp)
-    with caplog.at_level("INFO"):
+    with caplog.at_level("DEBUG"):
         amn = Amn(file_amn=str(test_data_dir / f"{material}.iamn"), nnkp=nnkp, sym=sym)
 
     _, Rshift, pos = amn.projection_sym_mat()

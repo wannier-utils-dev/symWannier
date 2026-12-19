@@ -6,6 +6,7 @@ the other k-points, all of which lie at 17.76 eV and above, while the outer wind
 of graphene.win ends at dis_win_max = 12 eV.
 """
 import os
+import re
 
 import numpy as np
 import pytest
@@ -44,7 +45,7 @@ def test_amn_gk_check_leaves_out_cut_multiplets(test_data_dir, caplog):
         amn = Amn(file_amn=str(test_data_dir / "graphene.iamn"), nnkp=nnkp, sym=sym)
 
     assert "Amn is not symmetric under G_k" not in caplog.text
-    assert f"left out band {CUT_BAND} at irreducible k-point {K_POINT}," in caplog.text
+    assert "excluding 1 Bloch states at 1 irreducible k-points whose degenerate multiplets are cut by num_bands" in caplog.text
 
     # the deviation returned is the one of the bands checked; with band 16 it is 3e-3
     a = amn.amn[sym.iks2ik]
@@ -87,12 +88,21 @@ def check_bands(test_data_dir, material, caplog, **kw):
     return n_bands, e_max, eig
 
 
+def test_check_bands_of_a_full_bz_mmn_without_symmetry(test_data_dir, tmp_path, caplog):
+    nnkp, sym = read(test_data_dir, "H")
+    Mmn(file_mmn=str(test_data_dir / "H.immn"), nnkp=nnkp, sym=sym).write_mmn(str(tmp_path / "H.mmn"))
+    mmn = Mmn(file_mmn=str(tmp_path / "H.mmn"), nnkp=nnkp)
+    with caplog.at_level("INFO"):
+        n_bands, e_max = mmn.check_bands()
+    assert np.all(n_bands == mmn.num_bands) and e_max is None
+
+
 def test_cut_bands_outside_the_window_are_one_line_of_info(test_data_dir, caplog):
     """graphene.win stops the outer window at 12 eV, below every band not reproduced."""
     n_bands, e_max, eig = check_bands(test_data_dir, "graphene", caplog, window=(-30.0, 12.0))
 
     assert warnings(caplog) == []
-    info = [m for m in caplog.messages if "does not reproduce" in m]
+    info = [m for m in caplog.messages if "cuts degenerate multiplets" in m]
     assert len(info) == 1
     assert "outside the outer window" in info[0]
 
@@ -107,9 +117,11 @@ def test_cut_bands_inside_the_window_are_warned_about(test_data_dir, caplog):
 
     text = "\n".join(warnings(caplog))
     assert "does not reproduce the highest bands" in text
-    assert f"band {CUT_BAND} keeps only" in text          # repmat, at K
-    assert "inside the outer window (dis_win_max = 20)" in text
-    assert "keep the outer window dis_win_max below" in text
+    # repmat, at K: one row of the table, under the one WARNING
+    assert re.search(rf"^ +{K_POINT} +\( *0\.33333, *0\.33333, *0\.00000\) +[0-9.]+ +{CUT_BAND}$", text, flags=re.M)
+    assert len(warnings(caplog)) == 1
+    assert "are inside the outer window; dis_win_max = 20" in text
+    assert "set dis_win_max below this value" in text
 
 
 def test_without_a_window_every_band_counts(test_data_dir, caplog):
@@ -182,37 +194,49 @@ def test_expand_uses_the_window_of_the_win_file(tmp_path, copy_inputs, caplog):
         caplog.clear()
         with caplog.at_level("INFO"):
             expand_main(["graphene"])
-        assert "inside the outer window (dis_win_max = 20)" in "\n".join(warnings(caplog))
+        assert "are inside the outer window; dis_win_max = 20" in "\n".join(warnings(caplog))
     finally:
         os.chdir(cwd)
 
 
+def test_expand_warns_about_a_win_file_it_cannot_read(tmp_path, copy_inputs, monkeypatch, caplog):
+    from symwannier.expand_wannier_inputs import main as expand_main
+
+    copy_inputs("graphene", tmp_path)
+    win = tmp_path / "graphene.win"
+    win.write_text(win.read_text() + "\nend kpoints\n")
+    monkeypatch.chdir(tmp_path)
+    with caplog.at_level("INFO"):
+        expand_main(["graphene"])
+    assert any("graphene.win could not be read" in w for w in warnings(caplog))
+    assert (tmp_path / "graphene.amn").exists()
+
+
 def fe_projectability(tmp_path, copy_inputs):
-    copy_inputs("Fe_atom_proj", tmp_path)
+    copy_inputs("Fe_atom_proj", tmp_path, dis_froz_proj=True)
     cwd = os.getcwd()
     try:
         os.chdir(tmp_path)
-        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, projectability_disentangle=True,
-                          log_level="WARNING")
+        wann = Wannierize(prefix="Fe_atom_proj", lsym=True, log_level="WARNING")
     finally:
         os.chdir(cwd)
     return wann
 
 
 def test_projectability_window_decides(tmp_path, copy_inputs, caplog):
-    """-P: the bands not reproduced lie inside Fe_atom_proj's dis_win_max = 100 eV, but
-    the projectability window of -P (index_win) leaves them out: no warning."""
+    """dis_froz_proj: the bands not reproduced lie inside Fe_atom_proj's dis_win_max = 100 eV,
+    but the projectability window (index_win) leaves them out: no warning."""
     wann = fe_projectability(tmp_path, copy_inputs)
     wann.dis_window_projectability()
     caplog.clear()
     with caplog.at_level("INFO"):
         wann.check_unreproduced_bands()
     assert warnings(caplog) == []
-    assert "all of them are outside the outer window" in caplog.text
+    assert "they are outside the outer window" in caplog.text
 
 
 def test_projectability_window_includes_its_bounds(tmp_path, copy_inputs, caplog):
-    """-P takes in a band at dis_win_max exactly; so does the check."""
+    """The projectability window takes in a band at dis_win_max exactly; so does the check."""
     wann = fe_projectability(tmp_path, copy_inputs)
     n_bands, _ = wann._mmn_for_band_check.check_bands(eig=wann.eig.eig)
     k = np.flatnonzero(n_bands < wann.num_bands)
@@ -238,7 +262,7 @@ def test_ceiling_counts_cut_multiplets(test_data_dir, caplog):
     bad = sym.cut_bands[sym.equiv]                          # band 16 at K and its images
     k = np.flatnonzero(np.any(bad, axis=1))
     assert e_max == pytest.approx(np.min(eig.eig[k, CUT_BAND - 2]))
-    assert "as few as 15 of 16 bands" in "\n".join(warnings(caplog))
+    assert "as few as 15 of 16 are reproduced" in "\n".join(warnings(caplog))
 
 
 def test_used_without_eig_names_no_energy(test_data_dir, caplog):
@@ -248,7 +272,7 @@ def test_used_without_eig_names_no_energy(test_data_dir, caplog):
     with caplog.at_level("INFO"):
         mmn.check_bands(used=np.zeros([mmn.nk, mmn.num_bands], dtype=bool))
     assert warnings(caplog) == []
-    line = [m for m in caplog.messages if "does not reproduce" in m]
+    line = [m for m in caplog.messages if "cuts degenerate multiplets" in m]
     assert len(line) == 1 and "nan" not in line[0] and "eV" not in line[0]
 
 
