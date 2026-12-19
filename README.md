@@ -97,6 +97,11 @@ are symWannier's own):
 - the band files with ```bands_plot = .true.```, prefix_centres.xyz with ```write_xyz = .true.```
 - prefix.log (what the run printed) and prefix.json (its parameters and results, for scripts)
 
+```symwannier wannierize``` does not overwrite the output of a previous run: its
+directory is renamed to ```symwan.1/``` (```symwan_sa.1/``` with ```-S```,
+```DIR.1/``` with ```-o DIR```; ```.2```, ```.3```, ... if taken). With ```-o .```,
+or a directory that holds the input files, the files are overwritten.
+
 With ```-S```, ```--write-hr-irr``` also writes prefix_hr_irr.h5, which stores
 only the symmetry-irreducible blocks of H(R) (needs h5py:
 ```pip install symWannier[hdf5]```; format: docs/hr_irr_format.md).

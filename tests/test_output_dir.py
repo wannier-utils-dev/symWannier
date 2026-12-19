@@ -338,3 +338,30 @@ def test_git_commit_of_this_checkout():
         pytest.skip("symwannier is not imported from a git checkout")
     wannierize._git_commit.cache_clear()
     assert re.fullmatch(r"[0-9a-f]{7,}(-dirty)?", wannierize._git_commit())
+
+
+def test_a_second_run_moves_the_previous_output_aside(tmp_path, copy_inputs, monkeypatch):
+    copy_inputs("diamond", tmp_path)
+    monkeypatch.chdir(tmp_path)
+    main(["-s", "diamond"])
+    first = (tmp_path / "symwan" / "diamond_hr.dat").read_text()
+    main(["-s", "diamond"])
+    main(["-s", "diamond"])
+    assert (tmp_path / "symwan.1" / "diamond_hr.dat").read_text() == first
+    assert (tmp_path / "symwan.2" / "diamond.log").exists()
+    assert not (tmp_path / "symwan.3").exists()
+    log = (tmp_path / "symwan" / "diamond.log").read_text()
+    assert "\n    previous   symwan/ moved to symwan.2/\n" in log
+
+
+def test_the_output_is_not_moved_from_the_input_directory(tmp_path, copy_inputs, monkeypatch):
+    from symwannier.wannierize import _move_previous_output
+    copy_inputs("diamond", tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "sub").mkdir()
+    assert _move_previous_output("empty", "diamond") is None          # nothing in it
+    assert _move_previous_output(".", "diamond") is None              # -o .
+    monkeypatch.chdir(tmp_path / "sub")
+    assert _move_previous_output("..", "../diamond") is None          # holds the inputs and cwd
+    assert (tmp_path / "diamond.win").exists() and (tmp_path / "empty").is_dir()
