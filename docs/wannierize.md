@@ -97,8 +97,9 @@ interpolate in the same way.
 of the win file, in wannier90's format.
 
 The console output is also written to prefix.log, together with the version and
-the command line. It is divided into sections with the headings
-```== Title ==```:
+the command line. Every line is indented by four blanks, lines longer than 90
+characters are wrapped at blanks, and the output is divided into sections with headings
+such as ```==== Input ====```:
 
 - Input
 - Parameters: the settings of the run, each win keyword used with its value
@@ -116,8 +117,8 @@ the command line. It is divided into sections with the headings
 The centers are printed at the start and at the end, and every n iterations
 with ```num_print_cycles = n```. Warnings start with ```WARNING:```, including
 when the minimization or the disentanglement reaches num_iter or dis_num_iter
-without converging. The lines ```! Initial:``` and ```! Final:``` give the
-spread before and after the minimization.
+without converging. The lines that start with ```!```, ```!   Initial:``` and
+```!   Final:```, give the spread before and after the minimization.
 
 prefix.json contains the same results for scripts: the parameters, the history
 of the disentanglement and of the minimization (with Omega_I, Omega_D and

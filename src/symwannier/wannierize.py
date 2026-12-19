@@ -315,11 +315,11 @@ class Wannierize:
 
         omega = self.calc_omega(self.mmn)
         self.log.debug(f"Initial omega_tot = {omega:.8f}")
-        print("  initial centers and spreads")
+        _print("  initial centers and spreads")
         self.show_spreads()
-        print("! Initial:  omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
-        print()
-        print("  {:>4s}  {:>17s}  {:>10s}  {:>10s}  {:>9s}".format("iter", "Omega [Ang^2]", "change", "gradient", "time [s]"))
+        _print("! Initial:  omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
+        _print()
+        _print("  {:>4s}  {:>17s}  {:>10s}  {:>10s}  {:>9s}".format("iter", "Omega [Ang^2]", "change", "gradient", "time [s]"))
         self._print_iteration(0, omega, None, None)
         self._reset_minimizer()
         self.time.start_clock("wannierization")
@@ -334,26 +334,26 @@ class Wannierize:
             if self._converged:
                 self.log.debug("Wannierization converged")
                 self._min_status = "converged"
-                print("  converged after {} iterations (gradient {:.2e} < {:.1e} Ang^2)".format(
+                _print("  converged after {} iterations (gradient {:.2e} < {:.1e} Ang^2)".format(
                     n_done, self.grad_norm, self.grad_thr))
                 break
             if self._stalled:
                 self._min_status = "stalled"
-                print("  stopped after {} iterations: no step lowers the spread (gradient {:.2e} Ang^2)".format(
+                _print("  stopped after {} iterations: no step lowers the spread (gradient {:.2e} Ang^2)".format(
                     n_done, self.grad_norm))
                 break
             n_done = i + 1
             self.log.debug(f"Iteration {i+1}: omega_tot = {omega:.8f}, delta_omega = {abs(omega - omega_prev):.2e}, gradient = {self.grad_norm:.2e}")
             self._print_iteration(i + 1, omega, omega_prev, self.grad_norm)
             if self.num_print_cycles and (i + 1) % self.num_print_cycles == 0:
-                print("  centers and spreads at iteration {}".format(i + 1))
+                _print("  centers and spreads at iteration {}".format(i + 1))
                 self.show_spreads()
             # wannier90's test (wann_main, internal_test_convergence), for conv_window > 1
             changes.append(omega - omega_prev)
             window = self.win.conv_window
             if window > 1 and len(changes) >= window and all(abs(d) <= self.win.conv_tol for d in changes[-window:]):
                 self._min_status = "converged"
-                print("  converged after {} iterations: the change of Omega < {:.1e} Ang^2 over {} iterations".format(
+                _print("  converged after {} iterations: the change of Omega < {:.1e} Ang^2 over {} iterations".format(
                     n_done, self.win.conv_tol, window))
                 break
         self.time.stop_clock("wannierization")
@@ -361,13 +361,13 @@ class Wannierize:
             self.log.warning("the spread did not converge in num_iter = %d iterations "
                              "(gradient %.2e, threshold %.1e Ang^2)",
                              self.win.num_iter, self.grad_norm, self.grad_thr)
-        print("! Final:    omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
+        _print("! Final:    omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
 
     def _print_iteration(self, i, omega, omega_prev, grad_norm):
         """One row of the minimization table; the spread decomposed goes to prefix.json."""
         omega_i, omega_d, omega_od = self.calc_omega_detail(self.mmn)
         self._history.append((i, omega, omega_i, omega_d, omega_od, grad_norm))
-        print("  {:4d}  {:17.10f}  {:>10s}  {:>10s}  {:9.2f}".format(
+        _print("  {:4d}  {:17.10f}  {:>10s}  {:>10s}  {:9.2f}".format(
             i, omega,
             "-" if omega_prev is None else "{:.2e}".format(omega - omega_prev),
             "-" if grad_norm is None else "{:.2e}".format(grad_norm),
@@ -422,16 +422,16 @@ class Wannierize:
         if self.kd.size > 1:
             rows.append(("MPI ranks", self.kd.size))
         for key, value in rows:
-            print("  {:<17s} {}".format(key, value))
+            _print("  {:<17s} {}".format(key, value))
         # every keyword read from the win file, with the value used, and those not read
-        print("  {}:".format(os.path.basename(self.win.file_win)))
+        _print("  {}:".format(os.path.basename(self.win.file_win)))
         for key, value, given in self.win.settings():
-            print("    {:<20s} {}{}".format(key, value, "" if given else "  (default)"))
+            _print("    {:<26s} {}{}".format(key, value, "" if given else "  (default)"))
         not_read = self.win.not_read()
         note = ""
         if "write_hr" in not_read or "write_tb" in not_read:
             note = " (hr.dat and tb.dat are always written)"
-        print("  ignored keywords of {}: {}{}".format(
+        _print("  ignored keywords of {}: {}{}".format(
             os.path.basename(self.win.file_win), ", ".join(not_read) if not_read else "none", note))
 
     def post_process(self):
@@ -452,10 +452,10 @@ class Wannierize:
         self.calc_omega(self.mmn)
         self.show_spreads()
         self.omega_parts = self.calc_omega_detail(self.mmn)
-        print()
+        _print()
         for name, value in zip(("Omega_I", "Omega_D", "Omega_OD", "Omega"),
                                self.omega_parts + (sum(self.omega_parts),)):
-            print("  {:<9s} {:15.10f} Ang^2".format(name, value))
+            _print("  {:<9s} {:15.10f} Ang^2".format(name, value))
         _section("Output")
         self.write_hr()
         self.write_tb()
@@ -575,12 +575,12 @@ class Wannierize:
 
     def show_spreads(self):
         """Print the Wannier centers (Cartesian, Ang) and spreads (Ang^2)."""
-        print("  {:>4s}  {:>10s}  {:>10s}  {:>10s}  {:>15s}".format("WF", "x [Ang]", "y [Ang]", "z [Ang]", "spread [Ang^2]"))
+        _print("  {:>4s}  {:>10s}  {:>10s}  {:>10s}  {:>15s}".format("WF", "x [Ang]", "y [Ang]", "z [Ang]", "spread [Ang^2]"))
         for nw in range(self.num_wann):
             r = np.round(self.r[nw].real, 6) + 0.0   # no "-0.000000"
-            print("  {:4d}  {:10.6f}  {:10.6f}  {:10.6f}  {:15.8f}".format(nw + 1, r[0], r[1], r[2], self.spreads[nw].real))
+            _print("  {:4d}  {:10.6f}  {:10.6f}  {:10.6f}  {:15.8f}".format(nw + 1, r[0], r[1], r[2], self.spreads[nw].real))
         r = np.round(np.sum(self.r.real, axis=0), 6) + 0.0
-        print("  {:>4s}  {:10.6f}  {:10.6f}  {:10.6f}  {:15.8f}".format("sum", r[0], r[1], r[2], np.sum(self.spreads.real)))
+        _print("  {:>4s}  {:10.6f}  {:10.6f}  {:10.6f}  {:15.8f}".format("sum", r[0], r[1], r[2], np.sum(self.spreads.real)))
 
     def update_Mmn_by_Umat(self, mmn, Umat):
         """Transform overlap matrix Mmn by unitary rotation.
@@ -1130,9 +1130,9 @@ class Wannierize:
         return self.num_wann * np.sum(self.wb) - self.kd.sum(np.einsum("b,kbmn,kbmn->", self.wb, mmn, np.conj(mmn), optimize=True)).real/self.nk
 
     def dis_extract(self):
-        print()
+        _print()
         # delta = Omega_I(previous Z) / Omega_I - 1, as in wannier90
-        print("  {:>4s}  {:>17s}  {:>11s}  {:>9s}".format("iter", "Omega_I [Ang^2]", "delta", "time [s]"))
+        _print("  {:>4s}  {:>17s}  {:>11s}  {:>9s}".format("iter", "Omega_I [Ang^2]", "delta", "time [s]"))
         converged = False
         for i in range(self.win.dis_num_iter):
             zmat_froz, zmat_nfroz = self.init_zmatrix()
@@ -1160,7 +1160,7 @@ class Wannierize:
 
             delta = womegaI1/womegaI - 1
             self._dis_history.append((i + 1, womegaI, delta))
-            print("  {:4d}  {:17.10f}  {:11.2e}  {:9.2f}".format(i + 1, womegaI, delta, self.time.get_time()))
+            _print("  {:4d}  {:17.10f}  {:11.2e}  {:9.2f}".format(i + 1, womegaI, delta, self.time.get_time()))
             recent = self._dis_history[len(self._dis_history) - self.win.dis_conv_window:]
             if (len(self._dis_history) >= self.win.dis_conv_window
                     and all(abs(d) < self.win.dis_conv_tol for _, _, d in recent)):
@@ -1171,7 +1171,7 @@ class Wannierize:
         self._dis_converged = converged if self.win.dis_num_iter > 0 else None
         if self.win.dis_num_iter > 0:
             if converged:
-                print("  converged after {} iterations: |delta| < {:.1e} over {} iterations, "
+                _print("  converged after {} iterations: |delta| < {:.1e} over {} iterations, "
                       "Omega_I = {:.10f} Ang^2".format(i + 1, self.win.dis_conv_tol,
                                                        self.win.dis_conv_window, womegaI))
             else:
@@ -1253,7 +1253,7 @@ class Wannierize:
                 "dis_win_max below this value, or compute more bands.".format(err, ceiling)) from None
         self._written.append(self.file_hr_irr)
         stored = sum(len(symm.orbitals[a_]) * len(symm.orbitals[b_]) for a_, b_, _ in reps)
-        print("  {}: {} blocks on {} sites, {} of {} matrix elements of H(R); "
+        _print("  {}: {} blocks on {} sites, {} of {} matrix elements of H(R); "
               "max deviation {:.1e} eV".format(
                   os.path.basename(self.file_hr_irr), len(reps), symm.nsite, stored,
                   int(np.prod(mp_grid)) * self.num_wann**2, dev))
@@ -1906,9 +1906,46 @@ def _version():
         return "unknown"
 
 
+# the report: every line starts with _INDENT, longer lines than _WIDTH are wrapped,
+# and the section titles are centered in a rule of _RULE characters
+_INDENT = "    "
+_WIDTH = 90
+_RULE = 70
+
+
+def _layout(text):
+    """text as lines of the report: indented, wrapped when longer than _WIDTH (the
+    continuation lines indented four more), and a leading "!" kept in the first
+    column, as QE does."""
+    out = []
+    for line in text.split("\n"):
+        if not line.strip():
+            out.append("")
+            continue
+        lead = _INDENT
+        if line.startswith("!"):
+            lead, line = "!" + _INDENT[1:], line[1:].lstrip()
+        body = line.lstrip()
+        lead += line[:len(line) - len(body)]
+        if len(lead) + len(body) <= _WIDTH:
+            out.append(lead + body)
+        else:
+            out.extend(textwrap.wrap(body, _WIDTH, initial_indent=lead,
+                                     subsequent_indent=" " * len(lead) + "    ",
+                                     break_long_words=False, break_on_hyphens=False))
+    return "\n".join(out)
+
+
+def _print(text=""):
+    """Print text as lines of the report (see _layout)."""
+    print(_layout(text))
+
+
 def _section(title):
     """Print the title of a section of the run's report."""
-    print("\n== {} ==".format(title))
+    title = " {} ".format(title)
+    n = _RULE - len(title)
+    print("\n" + _INDENT + "=" * (n // 2) + title + "=" * (n - n // 2) + "\n")
 
 
 # the longest Fortran record gfortran writes without splitting it into subrecords
@@ -1931,12 +1968,13 @@ def _window(lo, hi):
 
 
 class _LevelFormatter(logging.Formatter):
-    """The message alone, with "WARNING: " or "ERROR: " in front of those."""
+    """The message, with "WARNING: " or "ERROR: " in front of those, as lines of
+    the report (see _layout)."""
     def format(self, record):
         text = super().format(record)
         if record.levelno >= logging.WARNING:
             text = "{}: {}".format(record.levelname, text)
-        return text
+        return _layout(text)
 
 
 class _ConsoleHandler(logging.StreamHandler):

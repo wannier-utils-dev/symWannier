@@ -18,6 +18,7 @@ from symwannier.win import Win
 from symwannier.dmn import Dmn
 from symwannier.spn import Spn
 from symwannier.kdist import world_comm
+from symwannier.wannierize import _LevelFormatter
 
 def main(argv=None, for_cli=False):
     """Expand symmetry-reduced Wannier input files to full k-point sets.
@@ -33,7 +34,9 @@ def main(argv=None, for_cli=False):
         argv = sys.argv[1:]
     progname = "symwannier expand" if for_cli else "python expand_wannier_inputs.py"
 
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    handler = logging.StreamHandler()
+    handler.setFormatter(_LevelFormatter("%(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
     log = logging.getLogger(__name__)
 
     parser = argparse.ArgumentParser(

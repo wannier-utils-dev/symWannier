@@ -100,7 +100,9 @@ updating scripts or comparing with results of 1.1.0.
   results (#33).
 - The console output is divided into sections, with a table of parameters and
   one row per iteration; a run that reaches `num_iter` or `dis_num_iter`
-  without converging gives a warning (#33, #48).
+  without converging gives a warning (#33, #48). As in QE, every line is
+  indented by four blanks, and lines longer than 90 characters are wrapped; the
+  spread is on the lines `!   Initial:` and `!   Final:` (#57).
 - Warnings when the representation matrices are not unitary because
   `num_bands` cuts a degenerate multiplet, and when such bands are inside the
   outer window (#15, #16, #34).
