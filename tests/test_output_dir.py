@@ -2,6 +2,8 @@
 import io
 import logging
 import os
+import re
+import subprocess
 import sys
 
 import numpy as np
@@ -74,10 +76,10 @@ def test_log_keeps_what_the_run_printed(tmp_path, copy_inputs):
         os.chdir(here)
 
     log = (tmp_path / "symwan" / "diamond.log").read_text()
-    assert log.startswith("symWannier ")
-    assert "\ncommand    python wannierize.py -s diamond\n" in log
+    assert log.startswith("    symWannier ")
+    assert "\n    command    python wannierize.py -s diamond\n" in log
     assert "!   Final:" in log
-    assert log.rstrip().splitlines()[-1].startswith("finished   ")
+    assert log.rstrip().splitlines()[-1].startswith("    finished   ")
 
 
 def test_log_keeps_the_error(tmp_path, copy_inputs):
@@ -93,7 +95,7 @@ def test_log_keeps_the_error(tmp_path, copy_inputs):
 
     log = (tmp_path / "symwan" / "diamond.log").read_text()
     assert "Traceback" in log and "FileNotFoundError" in log
-    assert "\nfinished " not in log
+    assert "finished   " not in log
 
 
 def test_no_log_through_the_api(run_wannier):
@@ -294,3 +296,45 @@ def test_console_messages_keep_their_order_with_the_report(monkeypatch):
         assert log.getvalue() == ""
     finally:
         logger.removeHandler(handler)
+
+
+@pytest.mark.parametrize("status, expected", [
+    ((0, b""), "abc1234"), ((0, b" M src/x.py\n"), "abc1234-dirty"), ((128, b""), None)])
+def test_git_commit(monkeypatch, status, expected):
+    from symwannier import wannierize
+    src = os.path.dirname(os.path.abspath(wannierize.__file__))
+    answers = {"rev-parse --show-toplevel": (0, os.path.dirname(os.path.dirname(src)).encode()),
+               "rev-parse --short=7 HEAD": (0, b"abc1234\n"),
+               "status --porcelain --untracked-files=no": status}
+
+    def run(cmd, **kwargs):
+        code, out = answers[" ".join(cmd[3:])]
+        return subprocess.CompletedProcess(cmd, code, stdout=out, stderr=b"")
+    monkeypatch.setattr(wannierize.subprocess, "run", run)
+    wannierize._git_commit.cache_clear()
+    try:
+        assert wannierize._git_commit() == expected
+    finally:
+        wannierize._git_commit.cache_clear()
+
+
+def test_git_commit_without_git(monkeypatch):
+    from symwannier import wannierize
+
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(wannierize.subprocess, "run", no_git)
+    wannierize._git_commit.cache_clear()
+    try:
+        assert wannierize._git_commit() is None
+    finally:
+        wannierize._git_commit.cache_clear()
+
+
+def test_git_commit_of_this_checkout():
+    from symwannier import wannierize
+    src = os.path.dirname(os.path.abspath(wannierize.__file__))
+    if not os.path.exists(os.path.join(src, "..", "..", ".git")):
+        pytest.skip("symwannier is not imported from a git checkout")
+    wannierize._git_commit.cache_clear()
+    assert re.fullmatch(r"[0-9a-f]{7,}(-dirty)?", wannierize._git_commit())

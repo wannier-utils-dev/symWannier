@@ -387,8 +387,8 @@ def test_conv_window_stops_the_minimization(tmp_path, copy_inputs):
     stop = next(n for n in range(2, len(changes) + 1) if max(changes[n - 2:n]) <= 1e-3)
     assert len(changes) == stop
     assert data["minimization"]["status"] == "converged"
-    assert ("  converged after {} iterations: the change of Omega < 1.0e-03 Ang^2 over 2 "
-            "iterations".format(stop)) in log
+    assert (" converged after {} iterations: the change of Omega < 1.0e-03 Ang^2 over 2 "
+            "iterations ".format(stop)) in _flat(log)
     assert (data["parameters"]["conv_tol"], data["parameters"]["conv_window"]) == (1e-3, 2)
 
 

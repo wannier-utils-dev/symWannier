@@ -11,6 +11,8 @@
 import numpy as np
 import scipy.linalg
 import itertools
+import functools
+import subprocess
 import textwrap
 import datetime
 import importlib.metadata
@@ -532,6 +534,7 @@ class Wannierize:
         data = {
             "program": "symWannier",
             "version": version,
+            "git": _git_commit(),
             "prefix": os.path.basename(self.prefix),
             "written": datetime.datetime.now().isoformat(timespec="seconds"),
             "units": {"length": "Ang", "spread": "Ang^2", "energy": "eV"},
@@ -1906,11 +1909,10 @@ def _version():
         return "unknown"
 
 
-# the report: every line starts with _INDENT, longer lines than _WIDTH are wrapped,
-# and the section titles are centered in a rule of _RULE characters
+# the report: every line starts with _INDENT, lines longer than _WIDTH are wrapped,
+# and the section titles are centered in a rule that also ends at _WIDTH
 _INDENT = "    "
-_WIDTH = 90
-_RULE = 70
+_WIDTH = 80
 
 
 def _layout(text):
@@ -1941,10 +1943,33 @@ def _print(text=""):
     print(_layout(text))
 
 
+@functools.lru_cache(maxsize=None)
+def _git_commit():
+    """The commit of the source when symWannier runs from its git checkout
+    (pip install -e), with "-dirty" for uncommitted changes; None otherwise."""
+    src = os.path.dirname(os.path.abspath(__file__))
+
+    def git(*args):
+        r = subprocess.run(["git", "-C", src] + list(args), capture_output=True, timeout=5)
+        return r.stdout.decode("utf-8", errors="replace").strip() if r.returncode == 0 else None
+
+    try:
+        top = git("rev-parse", "--show-toplevel")
+        if top is None or not os.path.samefile(os.path.join(top, "src", "symwannier"), src):
+            return None
+        commit = git("rev-parse", "--short=7", "HEAD")
+        status = git("status", "--porcelain", "--untracked-files=no")
+        if not commit or status is None:
+            return None
+        return commit + "-dirty" if status else commit
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def _section(title):
     """Print the title of a section of the run's report."""
     title = " {} ".format(title)
-    n = _RULE - len(title)
+    n = _WIDTH - len(_INDENT) - len(title)
     print("\n" + _INDENT + "=" * (n // 2) + title + "=" * (n - n // 2) + "\n")
 
 
@@ -2120,14 +2145,14 @@ def main(argv=None, for_cli=False):
             out_dir = args.output_dir if args.output_dir is not None else default_output_dir(args.prefix, args.site_symmetry)
             os.makedirs(out_dir, exist_ok=True)
             log_fp = open(os.path.join(out_dir, os.path.basename(args.prefix) + ".log"), "w")
-            version = _version()
-            log_fp.write("symWannier {}\n".format(version))
-            log_fp.write("{:<10s} {}\n".format("started", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-            log_fp.write("{:<10s} {}\n".format("command", shlex.join(progname.split() + list(argv))))
-            log_fp.write("{:<10s} {}\n".format("directory", os.getcwd()))
-            if comm is not None:
-                log_fp.write("{:<10s} {}\n".format("MPI ranks", comm.Get_size()))
             sys.stdout = _Tee(stdout, log_fp)
+            commit = _git_commit()
+            _print("symWannier {}{}".format(_version(), " (git {})".format(commit) if commit else ""))
+            _print("{:<10s} {}".format("started", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+            _print("{:<10s} {}".format("command", shlex.join(progname.split() + list(argv))))
+            _print("{:<10s} {}".format("directory", os.getcwd()))
+            if comm is not None:
+                _print("{:<10s} {}".format("MPI ranks", comm.Get_size()))
             handler = logging.StreamHandler(log_fp)
             handler.setFormatter(_LevelFormatter("%(message)s"))
             for logger in loggers:
@@ -2135,8 +2160,8 @@ def main(argv=None, for_cli=False):
 
         wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr)
         wann.run()
-        if log_fp is not None:
-            log_fp.write("\n{:<10s} {}\n".format("finished", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+        if is_root:
+            _print("\n{:<10s} {}".format("finished", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
     except Exception:
         if log_fp is not None:
             traceback.print_exc(file=log_fp)
