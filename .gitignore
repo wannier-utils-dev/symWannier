@@ -3,5 +3,4 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# local instructions for Claude Code, not part of the package
 CLAUDE.md

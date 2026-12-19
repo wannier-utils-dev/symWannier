@@ -19,9 +19,9 @@ checkout, so both sides run the same code otherwise.
 WHY IT IS LARGE HERE.  Ni_atom_proj has num_bands = 25, and at k = (0,0,1/4) the
 degenerate multiplet of band 25 is cut by num_bands, so d(h) is not unitary
 there (Sym.check_repmat warns at load time).  The average is then not a
-projector, and U shrinks by ~1e-5 instead of only being symmetrized.  Keeping
-the outer window below the ceiling Mmn.check_bands reports (86.12 eV here)
-removes band 25 from U and with it most of the effect; both windows are run.
+projector, and U^dag U deviates from 1 by ~4e-5.  Keeping the outer window
+below the ceiling Mmn.check_bands reports (86.12 eV here) removes band 25 from
+U and with it most of the effect; both windows are run.
 
 WHAT IS REPORTED -- each part answers a different question:
 
@@ -71,8 +71,7 @@ def run(project, dis_win_max=None):
     else:
         Amn.nearest_unitary = lambda self, U: U
         # the unitarity check in Amn.Umat would stop the unprojected run
-        Amn.Umat = lambda self, index_win=None, check=True, Umat_opt=None: \
-            Umat(self, index_win=index_win, check=False, Umat_opt=Umat_opt)
+        Amn.Umat = lambda self, **kwargs: Umat(self, **dict(kwargs, check=False))
     work = tempfile.mkdtemp()
     for ext in ["nnkp", "isym", "ieig", "iamn", "immn"]:
         src = os.path.join(inputs, prefix + "." + ext)

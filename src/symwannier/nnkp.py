@@ -55,12 +55,11 @@ class Nnkp:
         if resid < 1e-10:
             return                                   # already exact (e.g. dyadic grid)
         if resid > 1e-4:
-            self.log.info("  Note: k-points are not on a standard Monkhorst-Pack "
-                          "grid; leaving them unchanged (--snap-kp).")
+            self.log.info("k-points of the nnkp file are not on a Monkhorst-Pack grid; "
+                          "kept as written")
             return
-        self.log.info("  Note: snapping .nnkp k-points to exact i/mp_grid rationals "
-                      "(finite-digit output, residual %.1e). Disable with "
-                      "--snap-kp false.", resid)
+        self.log.info("k-points of the nnkp file rounded to the Monkhorst-Pack grid "
+                      "(by at most %.1e)", resid)
         self.kpoints = m / two_n
 
 

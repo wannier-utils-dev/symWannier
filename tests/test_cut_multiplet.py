@@ -190,6 +190,19 @@ def test_expand_uses_the_window_of_the_win_file(tmp_path, copy_inputs, caplog):
         os.chdir(cwd)
 
 
+def test_expand_warns_about_a_win_file_it_cannot_read(tmp_path, copy_inputs, monkeypatch, caplog):
+    from symwannier.expand_wannier_inputs import main as expand_main
+
+    copy_inputs("graphene", tmp_path)
+    win = tmp_path / "graphene.win"
+    win.write_text(win.read_text() + "\nend kpoints\n")
+    monkeypatch.chdir(tmp_path)
+    with caplog.at_level("INFO"):
+        expand_main(["graphene"])
+    assert any("graphene.win could not be read" in w for w in warnings(caplog))
+    assert (tmp_path / "graphene.amn").exists()
+
+
 def fe_projectability(tmp_path, copy_inputs):
     copy_inputs("Fe_atom_proj", tmp_path, dis_froz_proj=True)
     cwd = os.getcwd()

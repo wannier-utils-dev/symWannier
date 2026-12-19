@@ -55,8 +55,9 @@ def test_site_symmetry_keeps_umat_unitary(run_wannier):
     """The G_k average does not preserve unitarity, so -S has to restore it.
 
     Ni_atom_proj has a multiplet cut by num_bands at k = (0,0,1/4), where the
-    average is not a projector and shrinks U by ~1e-4. H(k) = U^dagger diag(e) U
-    is written from the final U, so a non-unitary one ends up in hr.dat.
+    average is not a projector: U^dagger U deviates from 1 by ~4e-5.
+    H(k) = U^dagger diag(e) U is written from the final U, so a non-unitary one
+    ends up in hr.dat.
     """
     wann, _ = run_wannier("Ni_atom_proj", lsite_sym=True)
 
