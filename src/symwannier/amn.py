@@ -9,21 +9,15 @@ from symwannier.io_utils import open_text_or_gz
 
 
 def log_value(log, quantity, value, note):
-    """One measured value under the heading its caller logs: "  quantity = value (note)",
-    the = signs in a column."""
+    """Log '  quantity = value (note)' with the = signs in a column."""
     log.info("  %-31s = %.5e (%s)", quantity, value, note)
 
 
 def svd(m, full_matrices=True, log=None):
     """scipy.linalg.svd with LAPACK's gesdd, retried with gesvd when gesdd fails.
 
-    gesdd (divide and conquer, scipy's default) can stop with "SVD did not
-    converge" on matrices whose singular values all coincide, which is exactly
-    the form of an already unitary U(k). This was seen with MKL 2023.1 run on one
-    thread, for a 182 x 72 U(k) with all singular values equal to 1 within 1e-13;
-    the same matrix succeeds on four threads, with gesvd, or after a perturbation
-    of 1e-14. gesvd (QR iteration) is the more robust of the two, and for the
-    sizes met here the cost of the retry is negligible.
+    gesdd can fail to converge when all singular values coincide, as for an
+    already unitary U(k) (seen with MKL 2023.1 on one thread).
     """
     try:
         return scipy.linalg.svd(m, full_matrices=full_matrices)
@@ -96,27 +90,16 @@ class Amn():
             self.amn = self.symmetrize_expand(amn)
 
     def check_symmetry_Gk(self, amn, thr=1e-4):
-        """Check that Amn is invariant under the site symmetry G_k of the irreducible k-points.
+        """Check that Amn of the irreducible k-points is invariant under G_k.
 
-        Amn read from prefix.iamn is already G_k symmetric whenever the projections and
-        the wave functions written by pw2wannier90.x are consistent, so it is checked
-        here instead of being symmetrized: the G_k average would change it by ~1e-9 at
-        best, and where it does change it appreciably it is because repmat is not
-        unitary (see Sym.check_repmat), in which case the average shrinks the affected
-        bands instead of improving them.
-
-        The bands whose degenerate multiplet is cut by num_bands (Sym.cut_bands) are
-        left out of the check: repmat is not unitary for them, so the G_k average
-        cannot reproduce them whatever Amn is, and counting them would hide a real
-        asymmetry of the other bands behind theirs (or report one that is not there).
-        They are only counted here; Mmn.check_bands lists them, where the outer
-        window decides whether they matter.
-
-        Returns the relative deviation from G_k symmetry of the bands checked.
+        Amn from prefix.iamn is G_k symmetric when pw2wannier90.x is consistent,
+        so it is checked, not symmetrized. Bands whose multiplet is cut by
+        num_bands (Sym.cut_bands) are left out; Mmn.check_bands reports them.
+        Returns the relative deviation of the bands checked.
         """
         amn_sym = self._symmetrize_Gk_internal(amn)
-        cut = getattr(self.sym, "cut_bands", None)
-        if cut is None or cut.shape != amn.shape[:2]:
+        cut = self.sym.cut_bands
+        if cut.shape != amn.shape[:2]:
             cut = np.zeros(amn.shape[:2], dtype=bool)
         dev = amn_sym - amn
         norm = np.linalg.norm(amn[~cut])
@@ -128,8 +111,6 @@ class Amn():
         else:
             self.log.info("Amn: deviation from G_k symmetry = %.5e (relative)", diff)
         if np.any(cut):
-            # counted only: Mmn.check_bands lists the bands, where the outer window
-            # says whether they matter
             n_band, n_k = int(np.sum(cut)), int(np.sum(np.any(cut, axis=1)))
             self.log.info(
                 "  excluding %d Bloch states at %d irreducible k-points whose degenerate "
@@ -210,16 +191,8 @@ class Amn():
         return Umat
 
     def nearest_unitary(self, Umat):
-        """Project each U(k) back onto the unitary manifold, in place.
-
-        Averaging unitary matrices over a little group does not preserve
-        unitarity, so every symmetrization has to be followed by this. The
-        SVD form u @ v is the unitary matrix closest to the input in the
-        Frobenius norm, which is the same construction used to build U from
-        Amn in the first place. max |sigma - 1| is how far the input was from
-        unitary; it is large where repmat is not unitary (see Sym.check_repmat).
-        It is logged as a row under the caller's heading.
-        """
+        """Replace each U(k) by the nearest unitary matrix (u @ v of its SVD), in
+        place, and log max |sigma - 1|."""
         dev = 0.0
         for k in range(Umat.shape[0]):
             u, s, v = svd(Umat[k, :, :], full_matrices=False, log=self.log)
@@ -245,7 +218,7 @@ class Amn():
             Umat_new = self.symmetrize_expand(Umat_irk)
         norm = np.linalg.norm(Umat)
         diff = np.linalg.norm(Umat_new - Umat) / norm if norm > 0 else 0.0
-        # against the input U: includes the average over G_k logged above
+        # change from the input U, including the average over G_k
         log_value(self.log, "total change of U", diff,
                   "relative")
         Umat_new = self.nearest_unitary(Umat_new)
@@ -304,34 +277,20 @@ class Amn():
             Umat = self.Umat_symmetrize( Umat, Umat_opt, what=what )
 
         if check:
-            # check Umat^\dagger Umat = I (also on the symmetrized path: the
-            # symmetrization is exactly what used to break it)
+            # check Umat^\dagger Umat = I
             for k in range(self.nk):
                 assert np.allclose( np.matmul(np.transpose(np.conj(Umat[k,:,:])), Umat[k,:,:]), np.eye(self.num_wann), atol=1e-5 ), "Umat is not unitary for k = {}".format(k)
 
         return Umat
 
     def _init_projection_centers(self):
-        """Initialize projection centers from prefix.isym or prefix.nnkp."""
-        # Priority 1: sym.centers from .isym file if available
-        if (self.sym is not None and 
-            hasattr(self.sym, 'centers') and 
-            self.sym.centers is not None and
-            self.sym.centers.shape[0] == self.num_wann):
-            self.projection_centers = self.sym.centers
-            self.log.debug("projection centers: read from the isym file")
-            return
-        
-        # Priority 2: Fall back to nnkp.nw2r from .nnkp file
-        if (self.nnkp is not None and
-            hasattr(self.nnkp, 'nw2r') and
-            self.nnkp.nw2r is not None and
-            self.nnkp.nw2r.shape[0] == self.num_wann):
-            self.projection_centers = self.nnkp.nw2r
-            self.log.debug("projection centers: read from the nnkp file")
-            return
-        
-        # No centers available
+        """Projection centers from prefix.isym, else from prefix.nnkp, else None."""
+        for source, name in ((self.sym, "isym"), (self.nnkp, "nnkp")):
+            pos = getattr(source, "centers" if name == "isym" else "nw2r", None)
+            if pos is not None and pos.shape[0] == self.num_wann:
+                self.projection_centers = pos
+                self.log.debug("projection centers: read from the %s file", name)
+                return
         self.projection_centers = None
 
     def projection_sym_mat(self):
@@ -346,8 +305,7 @@ class Amn():
             for iw in range(self.num_wann):
                 rpos = pos[ np.logical_not(Rmat[isym,:,iw] == 0) ]
                 if len(rpos) == 0:
-                    # pw2wannier90 omits a rotation matrix whose entries are all below
-                    # 1e-10, which leaves the block zero and the image undefined
+                    # pw2wannier90 omits rotation matrices below 1e-10
                     raise ValueError(
                         "symmetry operation {} does not rotate projection {} into any "
                         "other; prefix.isym has no rotation matrix for it"
@@ -363,27 +321,15 @@ class Amn():
             raise ValueError("Rshift is not a lattice vector; the projection centers of "
                              "prefix.isym or prefix.nnkp are not consistent with the "
                              "symmetry operations")
-        # a lattice vector exactly: prefix.nnkp gives the centres with five decimals
-        # (0.33333), which leaves Rshift off by 1e-5 and the phase exp(-2 pi i k.Rshift)
-        # off enough that the operations no longer compose (graphene: H(R) of -S
-        # broke the symmetry by 4e-5 eV)
+        # exact lattice vectors: prefix.nnkp has the centers to 5 decimals only
         Rshift = np.round(Rshift)
 
         self._report_lattice_shifts(Rshift, pos)
         return Rmat, Rshift, pos
 
     def _report_lattice_shifts(self, Rshift, pos):
-        """Report how often a symmetry operation moves a projection by a lattice vector.
-
-        The expansion multiplies Amn by exp(-2 pi i k Rshift), so where Rshift vanishes
-        the phase is one everywhere and the symmetry acts on the projections by rotation
-        alone. That is the case when every projection center is a point the operations
-        leave where it is, which is worth aiming for: a center sitting elsewhere brings
-        the phase in even when the group is symmorphic and all the projections share one
-        center - GaAs has its single center at (1/4,1/4,1/4) and 36 of its 48 operations
-        move it by a lattice vector. A nonsymmorphic group, or projections spread over
-        several sites, cannot avoid it.
-        """
+        """Log (debug) how many symmetry operations move a projection to another
+        cell, which brings in the phase exp(-2 pi i k.Rshift)."""
         if self._reported_lattice_shifts:
             return
         self._reported_lattice_shifts = True
@@ -399,7 +345,4 @@ class Amn():
             "equivalent site in another cell (%d distinct center%s); the expansion takes "
             "this into account with a phase",
             nsym_moved, Rshift.shape[0], len(centers), "" if len(centers) == 1 else "s")
-        self.log.debug(
-            "putting the origin on the site the projections sit at removes the phase "
-            "where the space group allows")
 

@@ -99,7 +99,6 @@ class Wannierize:
     ----------
     prefix : str
         Prefix for input/output files (e.g., ``prefix.win``, ``prefix.mmn``).
-        It is the only positional argument; the others are given by name.
     lsym : bool, optional
         Use symmetry-aware inputs (``*.isym``, ``*.immn``, ``*.iamn``, ``*.ieig``).
     lsite_sym : bool, optional
@@ -111,20 +110,13 @@ class Wannierize:
     log : logging.Logger, optional
         Logger to use; if not provided a module logger is created.
     minimizer : {"cg", "sd", "lbfgs"}, optional
-        How the spread is minimized: conjugate gradients with wannier90's parabolic
-        line search, as wannier90 does (default), steepest descent with the same
-        line search, or L-BFGS, which needs the fewest iterations and can reach
-        lower minima than wannier90 does. See update_mmn.
+        Conjugate gradients with wannier90's line search (default), steepest
+        descent, or L-BFGS. See update_mmn.
     comm : mpi4py communicator, optional
-        Distribute the k-points of the full mesh over the ranks of comm. Mmn and
-        everything derived from it, and the rotations Umat and Umat_opt, then hold
-        only this rank's block of k-points, while Amn, the eigenvalues and the
-        windows are kept whole on every rank. The spreads, centers and outputs are
-        the same on every rank, and only rank 0 writes files. Two things are left
-        to the caller, as main() does them: silencing the other ranks, which print
-        too, and calling comm.Abort() on an exception. An error found at one
-        k-point is raised only on the rank that holds it, and the others would wait
-        for that rank in their next exchange for as long as the job runs.
+        Distribute the k-points over the ranks of comm. Mmn, Umat and Umat_opt
+        hold only the local k-points; Amn, the eigenvalues and the windows are
+        kept on every rank. Only rank 0 writes files. The caller silences the
+        other ranks and calls comm.Abort() on an exception (see main()).
     snap_kp : bool, optional
         Snap the k-points of prefix.nnkp to the exact i/mp_grid rationals of the
         Monkhorst-Pack grid (default: True).
@@ -144,7 +136,7 @@ class Wannierize:
                 level = getattr(logging, log_level.upper(), logging.INFO)
             else:
                 level = log_level
-            logging.basicConfig(level=level, handlers=[_console_handler()])
+            logging.basicConfig(level=level, handlers=[_ConsoleHandler()])
         _section("Input")
         self.log.debug(f"Initializing Wannierize with prefix={prefix}, lsym={lsym}, lsite_sym={lsite_sym}")
         self.prefix = prefix
@@ -166,11 +158,9 @@ class Wannierize:
                              "functions transform into each other")
         if write_hr_irr:
             from symwannier import hr_irr
-            hr_irr._h5py()      # before the run, not at its end
+            hr_irr._h5py()      # fail early if h5py is missing
         self.write_hr_irr = write_hr_irr
         self.prec = prec
-        # dis_froz_proj = .true. in the win file: windows from the projectability, as
-        # in wannier90
         self.projectability_disentangle = self.win.dis_froz_proj
         if self.lsite_sym:
             self.lsym = True
@@ -216,29 +206,15 @@ class Wannierize:
         self._mmn_for_band_check = mmn if self.sym is not None else None
         self._setup_guide_centres()
 
-        # Projectability p_mk = sum_n |<psi_mk|g_n>|^2 for optional disentanglement mode
+        # projectability p_mk = sum_n |<psi_mk|g_n>|^2
         self.projectability = np.einsum(
             "knm,knm->kn", self.amn.amn, np.conj(self.amn.amn), optimize=True
         ).real
-        is_finite = np.isfinite(self.projectability)
-        num_nan = np.isnan(self.projectability).sum()
-        num_inf = np.isinf(self.projectability).sum()
-        num_neg = (self.projectability < 0).sum()
-        # the projectability matters only for its disentanglement, dis_froz_proj
+        if not np.all(np.isfinite(self.projectability)):
+            raise ValueError("Amn contains NaN or inf")
         proj_log = self.log.info if self.projectability_disentangle else self.log.debug
-        self.log.debug(
-            "projectability stats: "
-            f"min={np.min(self.projectability):.6e}, max={np.max(self.projectability):.6e}, "
-            f"nan={num_nan}, inf={num_inf}, neg={num_neg}"
-        )
-        if not is_finite.all():
-            raise ValueError("projectability contains NaN or inf")
-        if num_neg != 0:
-            raise ValueError("projectability contains negative values")
-        # p_mk = sum_n |<psi_mk|g_n>|^2 is bounded by 1 only for orthonormal trial
-        # orbitals. The projections written by hand in the win file overlap, and then
-        # the thresholds dis_proj_min and dis_proj_max, which live in [0,1], mean
-        # nothing: everything with any weight ends up frozen.
+        # p_mk > 1 shows that the projections are not orthonormal, and then the
+        # thresholds dis_proj_min and dis_proj_max have no meaning
         self.projectability_orthonormal = np.max(self.projectability) <= 1 + 1e-6
         if not self.projectability_orthonormal:
             proj_log(
@@ -248,9 +224,7 @@ class Wannierize:
         self._validate_inputs()
         self.Umat_opt = None
 
-        # the output has wannier90's file names, in a directory of its own so that it
-        # is not taken for (or overwritten by) the output of wannier90.x: symwan/, or
-        # symwan_sa/ for the symmetry-adapted functions of -S, next to the inputs
+        # default: symwan/ (symwan_sa/ with -S) next to the inputs
         if output_dir is None:
             output_dir = default_output_dir(prefix, self.lsite_sym)
         self.output_dir = output_dir
@@ -276,7 +250,7 @@ class Wannierize:
         self.grad_thr = 1e-4
         self.lbfgs_memory = 10   # steps the L-BFGS minimization remembers
         self.num_cg_steps = 5    # conjugate steps between restarts, wannier90's default
-        # the centres and spreads are printed at the start and the end, and every
+        # the centers and spreads are printed at the start and the end, and every
         # num_print_cycles iterations when the win file asks for it
         self.num_print_cycles = self.win.num_print_cycles
         self._written = []       # output files, for the summary at the end
@@ -286,14 +260,10 @@ class Wannierize:
         self._min_status = None  # "converged", "stalled" or "not converged"
 
     def run(self):
-        """
-        main subroutine
-        """
-        # a second run() of the same object reports itself only
+        """Disentangle, minimize the spread and write the output files."""
         self._written, self._dis_history, self._history = [], [], []
         self._dis_converged = self._min_status = None
-        # the band check closes the Input section; with disentanglement it waits
-        # for the outer window, which decides whether the bands it finds matter
+        # with disentanglement, the band check needs the outer window
         if not self.disentangle:
             self.check_unreproduced_bands()
         self._print_parameters()
@@ -305,7 +275,6 @@ class Wannierize:
             else:
                 self.dis_window()
             self.check_unreproduced_bands()
-        if self.disentangle:
             self.dis_project()
             self.dis_extract()
 
@@ -318,11 +287,9 @@ class Wannierize:
     def check_unreproduced_bands(self):
         """Report the bands the symmetry expansion does not reproduce (Mmn.check_bands).
 
-        A warning when the calculation takes them in - the outer window, index_win,
-        with projectability for dis_froz_proj, or every band without
-        disentanglement - and a line of information otherwise. Only with lsym; collective under MPI.
-        run() calls it; with disentanglement it needs the outer window, so call
-        dis_window() or dis_window_projectability() first.
+        Warns if such bands are used (inside the outer window, or any band without
+        disentanglement). With disentanglement, call dis_window() or
+        dis_window_projectability() first.
         """
         mmn = self._mmn_for_band_check
         self._band_ceiling = None   # every band below it reproduced (Mmn.check_bands)
@@ -356,7 +323,6 @@ class Wannierize:
         self._print_iteration(0, omega, None, None)
         self._reset_minimizer()
         self.time.start_clock("wannierization")
-        # "not run" when num_iter = 0, as in inputs that only disentangle
         self._min_status = "not converged" if self.win.num_iter > 0 else "not run"
         n_done = 0
         changes = []    # of Omega, for conv_window
@@ -478,14 +444,11 @@ class Wannierize:
             self.log.info("symmetrization of the final U")
             Umat_irk = self.amn.symmetrize_Gk(Umat_irk)
             self.Umat = self.kd.local(self.amn.symmetrize_expand(Umat_irk))
-            # Group averaging leaves U off the unitary manifold; H(k) is built
-            # as U^dagger diag(eps) U, so the deviation propagates straight
-            # into hr.dat / tb.dat and shows up as broken point-group symmetry.
-            # The projection acts on each k-point alone, so the local block will do
+            # the average over G_k leaves U slightly non-unitary
             self.Umat = self.amn.nearest_unitary(self.Umat)
 
         self.mmn = self.update_Mmn_by_Umat(self.mmn0, self.Umat)
-        # the centres and spreads of the U(k) written out, after -S symmetrization
+        # centers and spreads of the final U
         self.calc_omega(self.mmn)
         self.show_spreads()
         self.omega_parts = self.calc_omega_detail(self.mmn)
@@ -505,8 +468,7 @@ class Wannierize:
         if self.win.write_xyz:
             self.write_xyz()
         if self.write_hr_irr:
-            # last, so that the other files are written when H(R) is not symmetric
-            self.write_hr_irr_file()
+            self.write_hr_irr_file()   # last: raises if H(R) is not symmetric
         self.write_json()
         self.log.info("Output written to %s", os.path.join(self.output_dir, ""))
         for file_name in self._written:
@@ -529,10 +491,7 @@ class Wannierize:
         """
         if not self.kd.is_root:
             return
-        try:
-            version = importlib.metadata.version("symwannier")
-        except importlib.metadata.PackageNotFoundError:
-            version = "unknown"
+        version = _version()
         win = self.win
         parameters = {
             "mode": self._mode(),
@@ -595,7 +554,6 @@ class Wannierize:
             },
             "spread": {"omega_i": omega_i, "omega_d": omega_d, "omega_od": omega_od,
                        "omega": omega_i + omega_d + omega_od},
-            # once each, also when write_json is called again
             "files": list(dict.fromkeys(os.path.basename(f) for f in self._written + [self.file_json])),
         }
         with self._open_output(self.file_json) as fp:
@@ -603,22 +561,20 @@ class Wannierize:
             fp.write("\n")
 
     def _validate_inputs(self):
-        """Validate basic consistency of loaded inputs to fail fast with clear errors."""
-        self.log.debug(f"Validating inputs: num_wann={self.num_wann}, num_bands={self.num_bands}, nk={self.nnkp.nk}, nb={self.nnkp.nb}")
         if self.num_wann > self.num_bands:
             raise ValueError("num_wann ({}) must not exceed num_bands ({})".format(self.num_wann, self.num_bands))
 
         if self.mmn0.shape[0] != self.kd.nk_loc or self.mmn0.shape[1] != self.nnkp.nb:
             raise ValueError("mmn shape {} inconsistent with nk={} or nb={}".format(self.mmn0.shape, self.kd.nk_loc, self.nnkp.nb))
 
-        if getattr(self.amn, "nk", None) and self.amn.nk != self.nnkp.nk:
+        if self.amn.nk != self.nnkp.nk:
             raise ValueError("amn nk={} inconsistent with nnkp nk={}".format(self.amn.nk, self.nnkp.nk))
 
-        if getattr(self.eig, "nk", None) and self.eig.nk != self.nnkp.nk:
+        if self.eig.nk != self.nnkp.nk:
             raise ValueError("eig nk={} inconsistent with nnkp nk={}".format(self.eig.nk, self.nnkp.nk))
 
     def show_spreads(self):
-        """Print the Wannier centres (Cartesian, Ang) and spreads (Ang^2)."""
+        """Print the Wannier centers (Cartesian, Ang) and spreads (Ang^2)."""
         print("  {:>4s}  {:>10s}  {:>10s}  {:>10s}  {:>15s}".format("WF", "x [Ang]", "y [Ang]", "z [Ang]", "spread [Ang^2]"))
         for nw in range(self.num_wann):
             r = np.round(self.r[nw].real, 6) + 0.0   # no "-0.000000"
@@ -643,9 +599,7 @@ class Wannierize:
         ndarray, shape (nk, nb, num_wann, num_wann)
             Rotated overlap matrices.
         """
-        # U^k(dagger)[k,1,m,l] Mmn[k,b,l,p] U^(k+b)[k,b,p,n]; batched matmul uses BLAS.
-        # Both are this rank's block of k-points, and U^(k+b) is fetched from
-        # whichever rank holds k+b
+        # U^(k)dagger Mmn U^(k+b); U^(k+b) is fetched from the rank that holds k+b
         Umat_dag = np.conj(Umat).swapaxes(1, 2)[:, None, :, :]
         return np.matmul(np.matmul(Umat_dag, mmn), self._kb_plan.fetch(Umat))
 
@@ -679,28 +633,18 @@ class Wannierize:
                 self.mmn = self.mmn1
 
     def _setup_guide_centres(self):
-        """Pick the centres the branch of Im ln M_nn is taken closest to.
+        """Set the centers that choose the branch of Im ln M_nn.
 
-        The Wannier center is -1/N sum_kb w_b b Im ln M_nn, and Im ln is multivalued.
-        Taking the principal branch is only safe while |b.r| stays below pi, i.e. while
-        the center is within about half the supercell of the origin; past that the
-        branch wraps, the centers land in the wrong cell and the minimization fails.
-        wannier90 avoids it with guiding_centres, which fits guide centers to the data
-        every num_guide_cycles iterations. Here the projection centers are already
-        known - the symmetry expansion needs them - so they serve as the guide
-        directly, and the safe window moves from the origin to them.
-
-        This is on unless the win file says guiding_centres = .false., which restores
-        the principal branch. That default is deliberately not wannier90's, whose own
-        default is .false.: with the guide the results of the bundled systems move by
-        at most 2e-14, while without it a projection written at a periodic image far
-        from the origin silently fails to localize.
+        The principal branch is correct only while |b.r| < pi, i.e. for centers
+        near the origin. As wannier90's guiding_centres, the branch is taken
+        closest to the projection centers. Default .true. (wannier90: .false.);
+        guiding_centres = .false. gives the principal branch.
         """
         self.guide_centres = None
-        if getattr(self.win, "guiding_centres", None) is False:
+        if self.win.guiding_centres is False:
             self.log.info("guiding centers: off (guiding_centres = .false.)")
             return
-        centers = getattr(self.amn, "projection_centers", None)
+        centers = self.amn.projection_centers
         if centers is None:
             self.log.info("guiding centers: off (no projection centers)")
             return
@@ -708,7 +652,7 @@ class Wannierize:
         self.log.info("guiding centers: on, at the projection centers")
 
     def _imln_mnn(self, mnn):
-        """Im ln M_nn, on the branch closest to the guide centres."""
+        """Im ln M_nn, on the branch closest to the guide centers."""
         if self.guide_centres is None:
             return np.log(mnn).imag
         # the phase a Wannier function sitting on the guide center would have
@@ -765,7 +709,6 @@ class Wannierize:
         mnn2 = np.einsum("kbnn,kbnn->kb", mmn, np.conj(mmn), optimize=True).real
         OmegaOD = self.kd.sum(np.einsum("b, kb->", self.wb, mmn2 - mnn2, optimize=True))/self.nk
 
-        # Reuse cached values if available (set by calc_omega)
         if hasattr(self, '_cached_mnn') and hasattr(self, '_cached_imlnmnn'):
             mnn = self._cached_mnn
             imlnmnn = self._cached_imlnmnn
@@ -793,7 +736,6 @@ class Wannierize:
             Gradient matrices dW(k), anti-Hermitian at each k-point.
         """
         self.log.debug("calc_dw: computing gradient matrices")
-        # Reuse cached values if available (set by calc_omega)
         if hasattr(self, '_cached_mnn') and hasattr(self, '_cached_imlnmnn') and hasattr(self, '_cached_r'):
             mnn = self._cached_mnn
             imlnmnn = self._cached_imlnmnn
@@ -814,24 +756,9 @@ class Wannierize:
         return dw
 
     def _assert_nonzero_mnn(self, mnn, context):
-        """Validate that diagonal overlaps are nonzero before logarithm.
-        
-        Parameters
-        ----------
-        mnn : ndarray
-            Diagonal overlap elements M^(k,b)_nn.
-        context : str
-            Caller name for error messages.
-        
-        Raises
-        ------
-        ValueError
-            If any element of mnn is exactly zero.
-        """
-        self.log.debug(f"_assert_nonzero_mnn: checking {context}, mnn.shape={mnn.shape}")
+        """Raise if some M_nn is zero (its logarithm is needed)."""
         if np.any(mnn == 0):
             count = np.count_nonzero(mnn == 0)
-            self.log.error(f"{context}: mnn contains {count} zero elements")
             raise ValueError("{}: mnn contains {} zero elements; log undefined".format(context, count))
 
     def calc_expdw(self, dw):
@@ -850,9 +777,7 @@ class Wannierize:
         ndarray, shape (nk, num_wann, num_wann)
             Unitary matrices exp(dW(k)).
         """
-        # Batched eigendecomposition for all k-points
         e, v = np.linalg.eigh(1j*dw)
-        # Vectorized matrix multiplication: V @ diag(exp(-i*lambda)) @ V^H
         exp_e = np.exp(-1j * e)  # (nk, num_wann)
         expdw = np.einsum("kab,kb,kcb->kac", v, exp_e, np.conj(v), optimize=True)
         return expdw
@@ -876,9 +801,7 @@ class Wannierize:
             self._tangent_symmetrizer = _TangentSymmetrizer(self.sym, self.amn, self.kd)
 
     def _symmetrize_tangent(self, d):
-        """The direction kept to symmetric rotations for symmetry-adapted Wannier
-        functions (-S); unchanged otherwise, -s included, where symmetry serves
-        only to build the inputs."""
+        """With -S, project the direction onto symmetric rotations."""
         if not self.lsite_sym:
             return d
         return self._tangent_symmetrizer(d)
@@ -1008,29 +931,20 @@ class Wannierize:
                  The default.
         "sd"     steepest descent along dw with the same line search; slow where
                  the spread is badly conditioned.
-        "lbfgs"  L-BFGS, with the tangent vectors kept in the local frame of each
-                 Umat(k) as wannier90 keeps its conjugate-gradient directions. It
-                 needs far fewer iterations, and goes on to lower minima.
+        "lbfgs"  L-BFGS, with the tangent vectors in the local frame of each
+                 Umat(k).
 
-        For symmetry-adapted Wannier functions (-S), the gradient and the
-        direction are projected onto the directions that keep the rotations
-        symmetric. The spread can have a symmetric stationary point that is not a
-        minimum - the atom-centred s, p, d orbitals of Fe are one - and a
-        minimizer that follows round-off out of it ends in symmetry-broken
-        orbitals, differently for every summation order. The projection keeps the
-        minimization on the symmetric solutions. With -s the minimization is
-        unconstrained, as in wannier90, and may leave such a point.
+        With -S, the gradient and the direction are projected onto symmetric
+        rotations, so that the minimization does not leave a symmetric saddle
+        point (e.g. the s, p, d orbitals of bcc Fe).
 
-        Convergence is decided here, before the step: when the gradient, root mean
-        square over the k-points of dOmega/dW(k), is below grad_thr, nothing moves
-        and self._converged is set; when no step along the direction lowers Omega,
-        self._stalled is.
+        If the rms gradient over the k-points is below grad_thr, nothing moves and
+        self._converged is set; if no step lowers Omega, self._stalled is set.
 
-        Returns the new Omega; Umat, mmn and the centres and spreads are updated.
+        Returns the new Omega; Umat, mmn and the centers and spreads are updated.
         """
         g = -self._symmetrize_tangent(dw)
-        # converged before stepping: the rms gradient per k-point, which unlike the
-        # norm of the whole array does not grow with the mesh (dw carries 1/N)
+        # rms gradient per k-point (dw carries 1/N)
         self.grad_norm = np.sqrt(self.nk * self._ip(g, g))
         if self.grad_norm < self.grad_thr:
             self._converged = True
@@ -1050,19 +964,16 @@ class Wannierize:
             return omega
         omega_new, self.Umat, self.mmn, a = step
         self.log.debug(f"update_mmn ({self.minimizer}): step {a:.4g}, omega={omega_new:.8f}")
-        # the caches calc_dw and calc_omega_detail read must belong to the accepted point
+        # refresh the caches of calc_dw and calc_omega_detail at the accepted point
         omega_new = self.calc_omega(self.mmn)
         self._lbfgs_last = (a * d, g)
         return omega_new
 
     def dis_window(self):
         """Define energy windows for disentanglement."""
-        # array with self.nband size. Without dis_froz_max there is no frozen
-        # window, as in wannier90 (its +100000 placeholder would freeze every band)
-        # the bounds belong to the windows, as in wannier90 (and dis_window_projectability)
+        # bounds included; no frozen window without dis_froz_max
         self.index_win = (self.eig.eig >= self.win.dis_win_min) & (self.eig.eig <= self.win.dis_win_max)
         if self.win.has_dis_froz_window:
-            # frozen bands are taken from the outer window only, as in wannier90
             self.index_froz = (self.index_win & (self.eig.eig >= self.win.dis_froz_min)
                                & (self.eig.eig <= self.win.dis_froz_max))
         else:
@@ -1076,16 +987,13 @@ class Wannierize:
     def dis_window_projectability(self, dis_proj_max = None, dis_proj_min = None):
         """Define disentanglement windows using projectability from Amn overlaps.
 
-        The projectability of each Bloch state is p_mk = sum_n |<psi_mk|g_n>|^2.
-        Inside the outer energy window, the states with p at or above dis_proj_max are
-        frozen, with those of the frozen energy window, and the others with p below
-        dis_proj_min are left out, as wannier90's dis_windows_proj does.
+        As wannier90's dis_windows_proj: within the outer energy window, states in
+        the frozen energy window or with p_mk >= dis_proj_max are frozen, and
+        states with p_mk < dis_proj_min are excluded.
 
-        The thresholds are the arguments, or dis_proj_min and dis_proj_max of the win
-        file (both or neither, as in wannier90), or else, with dis_proj_auto (on by
-        default), the lowest and highest of the multi-Otsu thresholds of the
-        projectabilities of all bands and k-points, as wannier90's develop (after
-        4.0.1) determines them (_otsu_thresholds).
+        The thresholds are the arguments, or those of the win file, or else
+        (dis_proj_auto) the lowest and highest multi-Otsu thresholds of all
+        projectabilities (_otsu_thresholds).
         """
         if not self.projectability_orthonormal:
             raise ValueError(
@@ -1099,9 +1007,7 @@ class Wannierize:
         for name, value in (("dis_proj_min", dis_proj_min), ("dis_proj_max", dis_proj_max)):
             if value is not None and not 0 <= value <= 1:
                 raise ValueError("{} = {:g} is not in [0, 1]".format(name, value))
-        given_min = getattr(win, "dis_proj_min", None)
-        given_max = getattr(win, "dis_proj_max", None)
-        # as wannier90 (readwrite.F90): the win file gives both thresholds or neither
+        given_min, given_max = win.dis_proj_min, win.dis_proj_max
         if (given_min is None) != (given_max is None):
             raise ValueError("found {} but not {}: give both, or neither for dis_proj_auto".format(
                 *(("dis_proj_min", "dis_proj_max") if given_max is None
@@ -1115,9 +1021,9 @@ class Wannierize:
             elif given is not None:
                 thresholds[name] = (given, "win file")
         if len(thresholds) < 2:
-            if not getattr(win, "dis_proj_auto", True):
+            if not win.dis_proj_auto:
                 raise ValueError("dis_froz_proj with dis_proj_auto = .false. needs dis_proj_min and dis_proj_max")
-            classes = getattr(win, "dis_proj_auto_num_classes", 5)
+            classes = win.dis_proj_auto_num_classes
             thr, classes_eff = _otsu_thresholds(self.projectability, classes)
             if thr is None:
                 raise ValueError("dis_proj_auto: fewer than 3 distinct projectability clusters; "
@@ -1142,10 +1048,6 @@ class Wannierize:
             energy_frozen = ((self.eig.eig >= self.win.dis_froz_min) &
                              (self.eig.eig <= self.win.dis_froz_max))
 
-        # Match Wannier90 dis_windows_proj: the outer energy window is always
-        # applied, while the frozen subspace is the union of the energy-frozen
-        # states and states above dis_proj_max. Energy-frozen states are kept
-        # even if their projectability is below dis_proj_min.
         self.dis_proj_min_used, self.dis_proj_max_used = dis_proj_min, dis_proj_max
         self.index_froz = energy_outer & (energy_frozen | (self.projectability >= dis_proj_max))
         self.index_win = energy_outer & (energy_frozen | (self.projectability >= dis_proj_min))
@@ -1160,9 +1062,7 @@ class Wannierize:
     def dis_project(self):
         """Calculate self.Umat_opt and update mmn0 from amn file."""
         self.log.debug("dis_project: starting projection")
-        assert hasattr(self, "amn"), "file_amn is not specified"
-        # the checks of wannier90's dis_windows, at this rank's k-points; without
-        # them the projection below stops on an opaque shape or LAPACK error
+        # window sizes, as checked in wannier90's dis_windows
         if self.projectability_disentangle:
             widen, narrow = "lower dis_proj_min, or widen dis_win_min / dis_win_max", \
                             "raise dis_proj_max, or narrow dis_froz_min / dis_froz_max"
@@ -1188,16 +1088,11 @@ class Wannierize:
             Umatk = self.Umat_opt[kl,self.index_win[k,:],:]
             lnfroz = (~self.index_froz[ k, self.index_win[k,:] ]).astype(int)
             cqpq = np.einsum("m,ml,nl,n->mn", lnfroz, Umatk, np.conj(Umatk), lnfroz, optimize=True)
-            # check hermiticity
-            #assert np.sum(np.abs(cqpq - np.transpose(np.conj(cqpq)))) < 1e-5  # check hermiticity
 
             e, v = scipy.linalg.eigh(-cqpq)  # "-" sign for descending order
             self.Umat_opt[kl,:,:] = 0
             self.Umat_opt[kl, self.index_froz[k,:], :self.ndimfroz[k]] = np.identity(self.ndimfroz[k])
             self.Umat_opt[kl, self.index_win[k,:], self.ndimfroz[k]:self.num_wann] = v[:, :self.num_wann - self.ndimfroz[k]]
-
-            # check unitary
-            #assert np.allclose( np.matmul(np.transpose(np.conj(self.Umat_opt[:,:,k])), self.Umat_opt[:,:,k]), np.eye(self.num_wann) )
 
         self.update_mmn0U()
 
@@ -1236,10 +1131,7 @@ class Wannierize:
 
     def dis_extract(self):
         print()
-        # delta = Omega_I estimated with the previous Z matrix over Omega_I, minus 1:
-        # the quantity the iteration stops on, not the change from the row above. As
-        # in wannier90, it has converged when |delta| < dis_conv_tol for the last
-        # dis_conv_window iterations (at once for dis_conv_window = 0)
+        # delta = Omega_I(previous Z) / Omega_I - 1, as in wannier90
         print("  {:>4s}  {:>17s}  {:>11s}  {:>9s}".format("iter", "Omega_I [Ang^2]", "delta", "time [s]"))
         converged = False
         for i in range(self.win.dis_num_iter):
@@ -1260,9 +1152,6 @@ class Wannierize:
 
                 self.Umat_opt[kl, self.index_win[k,:], self.ndimfroz[k]:self.num_wann] = 0
                 self.Umat_opt[kl, self.index_nfroz[k,:], self.ndimfroz[k]:self.num_wann] = v[:,:self.num_wann-self.ndimfroz[k]]
-
-                # check unitary
-                #assert np.allclose( np.matmul(np.transpose(np.conj(self.Umat_opt[:,:,k])), self.Umat_opt[:,:,k]), np.eye(self.num_wann) )
             self.update_mmn0U()
             
             womegaI1 = self.kd.sum(np.sum(wkomegaI1))/self.nk
@@ -1279,7 +1168,6 @@ class Wannierize:
                 break
 
             zmat_nfroz_old = zmat_nfroz
-        # None (not run) when dis_num_iter = 0
         self._dis_converged = converged if self.win.dis_num_iter > 0 else None
         if self.win.dis_num_iter > 0:
             if converged:
@@ -1292,15 +1180,9 @@ class Wannierize:
                                  self.win.dis_num_iter, womegaI1/womegaI - 1)
 
     def calc_irvec(self):
-        """The lattice vectors R in the Wigner-Seitz supercell and their degeneracies,
-        as wannier90's hamiltonian_wigner_seitz finds them. With d(n) the squared
-        length of n in the lattice metric, R = n is kept when d(n) is within
-        ws_distance_tol**2 of the smallest d(n - i*mp_grid), |i_a| <= ws_search_size_a + 1,
-        and ndegen counts the shifts that are. Found once for hr.dat, tb.dat and
-        the bands, again only when the lattice or these keywords change."""
-        # the lattice of the win file, as wannier90 has it; prefix.nnkp has 7
-        # decimals only
-        a = self.win.unit_cell_cart if self.win.unit_cell_cart is not None else np.asarray(self.nnkp.a, dtype=float)
+        """R-vectors of the Wigner-Seitz supercell and their degeneracies, as
+        wannier90's hamiltonian_wigner_seitz finds them."""
+        a = _lattice(self.win, self.nnkp)
         mp_grid = self.win.mp_grid
         size = self.win.ws_search_size
         key = (np.asarray(a, dtype=float).tobytes(), tuple(mp_grid), tuple(size), self.win.ws_distance_tol)
@@ -1329,13 +1211,7 @@ class Wannierize:
         return open(file_name, "w")
 
     def _header(self):
-        """First line of the output files, exactly as wannier90 writes it.
-
-        Nothing is added to it: TRIQS reads hr.dat and tb.dat by skipping the five
-        words of this line, and TRIQS DFTTools takes any line of u.mat with two
-        dots for a matrix element. Which program wrote the files is told by the
-        directory they are in.
-        """
+        """First line of the output files, as wannier90 writes it (TRIQS parses it)."""
         return " written {}\n".format(datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S'))
 
     def write_hr(self):
@@ -1348,10 +1224,8 @@ class Wannierize:
             write_hr_file(fp, self._header(), ham_r, self.irvec, self.ndegen, self.prec)
 
     def write_hr_irr_file(self):
-        """prefix_hr_irr.h5 (docs/hr_irr_format.md): H(R) by one block of
-        each orbit of the site symmetry, from which symwannier expand-hr writes
-        prefix_hr.dat. Not written, with an error, when the blocks do not give back
-        H(R) to hr_irr.TOL eV."""
+        """Write prefix_hr_irr.h5 (docs/hr_irr_format.md); raises if H(R) is not
+        symmetric to hr_irr.TOL eV."""
         from symwannier import hr_irr
         self.calc_irvec()
         ham_r, _ = self.calc_ham_r()
@@ -1360,12 +1234,9 @@ class Wannierize:
         Rmat, Rshift, pos = self.amn.projection_sym_mat()
         symm = hr_irr.SiteSymmetry.from_projections(self.sym, Rmat, Rshift, pos)
         mp_grid = self.win.mp_grid
-        a = self.win.unit_cell_cart if self.win.unit_cell_cart is not None else np.asarray(self.nnkp.a, dtype=float)
+        a = _lattice(self.win, self.nnkp)
         ham = hr_irr.on_mesh(ham_r, self.irvec, mp_grid)
-        try:
-            version = importlib.metadata.version("symwannier")
-        except importlib.metadata.PackageNotFoundError:
-            version = "unknown"
+        version = _version()
         try:
             reps, dev = hr_irr.write(self.file_hr_irr, symm, ham, self.irvec, self.ndegen,
                                      mp_grid, "symWannier " + version, unit_cell_cart=a,
@@ -1388,12 +1259,10 @@ class Wannierize:
                   int(np.prod(mp_grid)) * self.num_wann**2, dev))
 
     def calc_ws_shifts(self):
-        """The shifts T of use_ws_distance for the R-vectors of calc_irvec and the
-        Wannier centres (see _ws_shifts): ndeg[R, i, j] and the shifts T in that order. Found
-        once, again only when the R-vectors, the centres or the keywords change."""
+        """ndeg[R, i, j] and the shifts T of use_ws_distance (see _ws_shifts)."""
         self.calc_irvec()
         win = self.win
-        a = win.unit_cell_cart if win.unit_cell_cart is not None else np.asarray(self.nnkp.a, dtype=float)
+        a = _lattice(self.win, self.nnkp)
         centres = np.asarray(self.r.real, dtype=float)
         key = (self.irvec.tobytes(), centres.tobytes(), np.asarray(a, dtype=float).tobytes(),
                tuple(win.mp_grid), tuple(win.ws_search_size), win.ws_distance_tol)
@@ -1404,10 +1273,9 @@ class Wannierize:
         return self._ws
 
     def write_wsvec(self):
-        """prefix_wsvec.dat, as wannier90's ws_write_vec writes it with hr.dat: for each
-        R of hr.dat and each pair i, j, the number of shifts T and the shifts (in
-        lattice vectors), so that hr.dat can be interpolated as with use_ws_distance.
-        With use_ws_distance = .false., one shift 0 everywhere."""
+        """Write prefix_wsvec.dat as wannier90's ws_write_vec: for each R and pair
+        i, j, the number of shifts T and the shifts (one shift 0 without
+        use_ws_distance)."""
         if not self.kd.is_root:
             return
         self.calc_irvec()
@@ -1417,7 +1285,6 @@ class Wannierize:
         date = datetime.datetime.now().strftime("%d%b%Y at %H:%M:%S")
         pos = 0
         with self._open_output(self.file_wsvec) as fp:
-            # wannier90's time is 9 characters, the last a blank
             fp.write("## written on {}  with use_ws_distance=.{}.\n".format(date, "true" if use_ws else "false"))
             for ir, r in enumerate(self.irvec):
                 for i, j in itertools.product(range(self.num_wann), repeat=2):
@@ -1431,13 +1298,8 @@ class Wannierize:
                     pos += ndeg[ir, i, j]
 
     def write_bands(self):
-        """Bands interpolated along kpoint_path, written as wannier90's bands_plot does
-        (plot_interpolate_bands, gnuplot format): prefix_band.dat, prefix_band.kpt,
-        prefix_band.labelinfo.dat and prefix_band.gnu.
-
-        H(k) is the Fourier sum of hr.dat, over its R-vectors with their degeneracies;
-        with use_ws_distance (the default, as in wannier90), H_ij(R) is put at the
-        R + T nearest to tau_j - tau_i (see _ws_shifts). Collective under MPI.
+        """Write the bands along kpoint_path as wannier90's bands_plot (gnuplot
+        format): prefix_band.dat, .kpt, .labelinfo.dat and .gnu. Collective under MPI.
         """
         win = self.win
         if "cut" in win.bands_plot_mode:
@@ -1452,9 +1314,7 @@ class Wannierize:
         if not self.kd.is_root:
             return
 
-        # the distances along the path from the lattice of the win file, as wannier90
-        # has it (prefix.nnkp's has 7 decimals)
-        a = win.unit_cell_cart if win.unit_cell_cart is not None else np.asarray(self.nnkp.a, dtype=float)
+        a = _lattice(self.win, self.nnkp)
         recip = 2 * np.pi * np.linalg.inv(a).T
         path = _band_path(win.kpoint_path, recip, win.bands_num_points)
         if win.use_ws_distance:
@@ -1550,15 +1410,11 @@ class Wannierize:
                     fp.write(line + "\n")
 
     def write_xyz(self):
-        """Write prefix_centres.xyz as wannier90's write_xyz = .true. does.
+        """Write prefix_centres.xyz as wannier90's write_xyz = .true.
 
-        The Wannier centres, labelled X and moved into the home cell with
-        translate_home_cell = .true., then the atoms of the win file, all in
-        Cartesian Angstrom. As in wannier90 3.1 (param_get_atoms), the atoms are
-        grouped by their label, case ignored, in the order the labels first
-        appear, and written with the element symbol: the first two characters of
-        the label, the first capitalized and the second dropped unless it is a
-        letter (fe1 -> Fe, C_a -> C, si -> Si).
+        The Wannier centers (label X), then the atoms of the win file grouped by
+        label and written with the element symbol (fe1 -> Fe, C_a -> C), in
+        Cartesian Angstrom, as in wannier90 3.1.
         """
         if not self.kd.is_root:
             return
@@ -1570,7 +1426,6 @@ class Wannierize:
             centres = np.array([self._translate_home(r) for r in centres])
         with self._open_output(self.file_centres_xyz) as fp:
             fp.write("{:6d}\n".format(self.num_wann + len(labels)))
-            # wannier90 writes " Wannier centres, written by Wannier90 on<date> at <time>"
             fp.write(" Wannier centres, written by symWannier {}\n".format(
                 datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S')))
             for r in centres:
@@ -1582,9 +1437,8 @@ class Wannierize:
                         fp.write("{:2s}     ".format(symbol) + "   ".join("{:14.8f}".format(x) for x in pos) + "\n")
 
     def _translate_home(self, r):
-        """A Cartesian vector moved into the home cell, as wannier90's
-        utility_translate_home does: a negative fractional coordinate is raised
-        by ceiling(|f|), one above 1 lowered by int(f), and 0 and 1 are kept."""
+        """Move a Cartesian vector into the home cell, as wannier90's
+        utility_translate_home."""
         f = np.linalg.solve(self.nnkp.a.T, r)
         for i in range(3):
             if f[i] < 0:
@@ -1596,23 +1450,14 @@ class Wannierize:
     def write_u_matrices(self):
         """Write prefix_u.mat and, with disentanglement, prefix_u_dis.mat.
 
-        The format is that of wannier90's write_u_matrices = .true. (plot_u_matrices):
-        U(k) is num_wann x num_wann, and U_dis(k) has num_bands rows of which the
-        first ndimwin(k) are the bands inside the outer window, lowest first, and the
-        rest are zero, as wannier90 stores u_matrix_opt. Their product, with the rows
-        of U_dis put back on their bands, is the final self.Umat that hr.dat and
-        tb.dat are built from.
-
-        post_process has merged the two factors, so they are taken apart again, in
-        the gauge wannier90 leaves U_dis in at the end of dis_extract (its general
-        branch; wannier90's gamma_only branch, which symWannier does not have,
-        differs with site symmetry):
+        Format of wannier90's write_u_matrices: U_dis(k) has num_bands rows, the
+        first ndimwin(k) for the bands in the outer window, lowest first, and the
+        rest zero. U_dis U, with the rows put back on their bands, is the final
+        self.Umat. The gauge is that of wannier90 after dis_extract:
         - without -S, U_dis(k) are the eigenvectors of the Hamiltonian in the
-          disentangled subspace, lowest first, and U = U_dis^dagger Umat;
-        - with -S, as in wannier90's symmetry-adapted mode, U_dis is not rotated to
-          the eigenvectors, since U_dis(gk) has to stay related to U_dis(k). It is
-          kept as the disentangled subspace: U = nearest unitary to U_opt^dagger Umat
-          (Umat has been symmetrized after the minimization) and U_dis = Umat U^dagger.
+          disentangled subspace and U = U_dis^dagger Umat;
+        - with -S, U_dis is not rotated (U_dis(gk) must stay related to U_dis(k)):
+          U = nearest unitary to U_opt^dagger Umat and U_dis = Umat U^dagger.
         """
         u, u_dis = self._u_matrices()
         if not self.kd.is_root:
@@ -1659,9 +1504,7 @@ class Wannierize:
         if not self.kd.is_root:
             return None, None
         if u_dis is not None:
-            # the compact rows hold only the bands in the window; weight on any other
-            # band would be lost. The disentanglement puts none there, and the -S
-            # symmetrization none as long as the window does not cut a multiplet
+            # weight outside the window is lost in the compact form
             outside = max((np.max(np.abs(u_dis[ik, ~self.index_win[ik], :])) for ik in range(self.nk)
                            if not np.all(self.index_win[ik])), default=0.0)
             if outside > 1e-8:
@@ -1675,12 +1518,8 @@ class Wannierize:
         return u, u_dis
 
     def _chk_b_order(self):
-        """For each k-point, the index in nnkp.bvec of wannier90's nn-th neighbour.
-
-        symWannier keeps the b-vectors in one order at every k-point (nnkp.bvec, taken
-        from the first k-point); wannier90 keeps them in the order of the nnkp file,
-        which changes from one k-point to the next.
-        """
+        """For each k-point, the index in nnkp.bvec of the nn-th neighbor of the
+        nnkp file (wannier90's order, which differs between k-points)."""
         nnkp = self.nnkp
         order = np.zeros((nnkp.nk, nnkp.nb), dtype=int)
         for ik, d in enumerate(nnkp.nnkpts):
@@ -1693,22 +1532,12 @@ class Wannierize:
         return order
 
     def write_chk(self):
-        """Write prefix.chk, the checkpoint file of wannier90 (3.x), for postw90.x,
-        wannier90.x restart = plot or wannierise, WannierBerri and the like.
+        """Write prefix.chk, wannier90's (3.x) checkpoint file at "postwann".
 
-        Fortran unformatted sequential, as gfortran writes it (a 4-byte length before
-        and after each record, native byte order), with the records of wannier90's
-        param_write_chkpt at checkpoint "postwann": lattices in Angstrom, the k-points
-        in crystal coordinates, u_matrix_opt (compact, see _u_matrices) and
-        u_matrix, whose product is the final U of hr.dat, M_mn(k,b) in that gauge
-        with the b-vectors in the order of prefix.nnkp, and the centres and spreads.
-        U_dis is in the gauge of its eigenvectors also with -S (unlike
-        prefix_u_dis.mat): wannier90.x builds H(k) on that assumption unless it runs
-        with site_symmetry, and the product U_dis U, which postw90.x uses, is the
-        same in either gauge.
-        Arrays go out in Fortran order. A record over 2 GiB, which gfortran would
-        split into subrecords, is not written: the file is left out with a warning.
-        Collective under MPI; rank 0 writes, M is passed to it one rank at a time.
+        Fortran unformatted sequential as gfortran writes it. U_dis is in the gauge
+        of the eigenvectors also with -S (wannier90.x assumes it without
+        site_symmetry; U_dis U is the same in either gauge). Not written if a
+        record exceeds 2 GiB. Collective under MPI; rank 0 writes.
         """
         nw, nb, nk = self.num_wann, self.num_bands, self.nk
         size_m = nk * self.nnkp.nb * nw * nw * 16
@@ -1719,7 +1548,7 @@ class Wannierize:
                                  "the 2 GiB limit of a Fortran record",
                                  os.path.basename(self.file_chk), max(size_m, size_opt) / 2**30)
             return
-        # on every rank and before the file is opened, so that an error stops them all
+        # on every rank, before the file is opened
         order = self._chk_b_order()
         u, u_dis = self._u_matrices(eigen_gauge=True)
 
@@ -1742,10 +1571,8 @@ class Wannierize:
             record(fp, i4(nb))
             record(fp, i4(len(self.nnkp.exclude_bands)))
             record(fp, i4(*self.nnkp.exclude_bands))
-            # real_lattice(i,j) is component j of vector i, as the rows of nnkp.a. The
-            # reciprocal lattice is made from it, as wannier90 does, rather than read
-            # from prefix.nnkp, whose 7 decimals leave the two reciprocal to only 1e-8;
-            # WannierBerri asks for 1e-14
+            # the reciprocal lattice from real_lattice, as in wannier90: from the 7
+            # decimals of prefix.nnkp, WannierBerri's consistency check (1e-14) fails
             real_lattice = np.asarray(self.nnkp.a, dtype=float)
             recip_lattice = 2 * np.pi * np.linalg.inv(real_lattice).T
             record(fp, real_lattice.ravel(order="F"))
@@ -1761,9 +1588,6 @@ class Wannierize:
                 gaps = sum(1 for w in self.index_win if np.any(w)
                            and not np.all(w[np.flatnonzero(w)[0]:np.flatnonzero(w)[-1] + 1]))
                 if gaps:
-                    # dis_froz_proj can leave bands out of the middle of the window;
-                    # wannier90 and postw90 follow lwindow, WannierBerri's reader asks
-                    # for one block
                     self.log.info("%s: the outer window has a gap at %d k-points "
                                   "(dis_froz_proj), which WannierBerri cannot read",
                                   os.path.basename(self.file_chk), gaps)
@@ -1985,20 +1809,16 @@ def _fortran_e(x, w=16, d=8):
 
 def _otsu_thresholds(values, num_classes, nbins=64):
     """The num_classes - 1 multi-Otsu thresholds of values in [0, 1], as wannier90's
-    dis_otsu_thresholds (disentangle.F90, develop after 4.0.1) computes them.
+    dis_otsu_thresholds (disentangle.F90).
 
-    The values are clipped to [0, 1] and put in nbins equal bins over [0, 1]; the cuts
-    between the classes maximize the between-class variance sum_c S_c^2 / N_c (S_c the
-    sum of the bin indices, N_c the count of class c), the first maximum in ascending
-    order of the cuts winning, as wannier90's exhaustive search has it, and each
-    threshold is the centre of the last bin below its cut. At most as many classes as
-    populated bins are made. Returns (thresholds, classes used), or (None, 0) when
-    fewer than 3 bins are populated.
+    The values are put in nbins bins over [0, 1]; the cuts maximize
+    sum_c S_c^2 / N_c (S_c the sum of the bin indices, N_c the count of class c),
+    the first maximum in ascending order winning as in wannier90, and each
+    threshold is the center of the last bin below its cut. Returns (thresholds,
+    classes used), or (None, 0) when fewer than 3 bins are populated.
 
-    The search is not exhaustive here: the best value is found by dynamic programming,
-    summing the classes from the lowest up as wannier90 does (float addition is
-    monotonic, so the maximum is the same number), and the cuts by a search in
-    ascending order that skips the branches that cannot reach it.
+    wannier90 searches all cuts; here the maximum is found by dynamic programming
+    (same order of summation, so the same number) and the cuts by a pruned search.
     """
     d = 1.0 / nbins
     k = np.clip(np.trunc(np.clip(np.ravel(values), 0.0, 1.0) / d).astype(int), 0, nbins - 1)
@@ -2067,8 +1887,23 @@ def _otsu_thresholds(values, num_classes, nbins=64):
 
 
 def _log_row(log, name, value, note):
-    """One value under the heading its caller logs, as amn.log_value lines them up."""
+    """Log '  name = value (note)', aligned as amn.log_value."""
     log.info("  %-31s = %s (%s)", name, value, note)
+
+
+def _lattice(win, nnkp):
+    """Lattice vectors (rows, Angstrom): unit_cell_cart of the win file, or the
+    7 decimals of prefix.nnkp."""
+    if win.unit_cell_cart is not None:
+        return win.unit_cell_cart
+    return np.asarray(nnkp.a, dtype=float)
+
+
+def _version():
+    try:
+        return importlib.metadata.version("symwannier")
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown"
 
 
 def _section(title):
@@ -2079,12 +1914,12 @@ def _section(title):
 # the longest Fortran record gfortran writes without splitting it into subrecords
 _MAX_RECORD = 2**31 - 1
 
-# Win's defaults for the lower and upper bound of a window the win file does not set
+# Win's values for an unset window bound
 _NO_LOWER, _NO_UPPER = -100000, 100000
 
 
 def _bounds(lo, hi):
-    """A window for prefix.json: None for a bound left at Win's default, which means no bound."""
+    """A window for prefix.json, None for an unset bound."""
     return [None if lo == _NO_LOWER else float(lo), None if hi == _NO_UPPER else float(hi)]
 
 
@@ -2105,12 +1940,9 @@ class _LevelFormatter(logging.Formatter):
 
 
 class _ConsoleHandler(logging.StreamHandler):
-    """The messages of a run on the console. INFO goes to stdout, where the report
-    is printed, so that the two keep their order also when stdout is a file (and so
-    is buffered); WARNING and ERROR go to stderr, after what stdout holds. The
-    stream is looked up at each message: main() puts a tee to the log file in
-    sys.stdout, and the console takes the stream behind it, as the log file has
-    a handler of its own."""
+    """INFO to stdout, in order with print(); WARNING and ERROR to stderr after
+    flushing stdout. With main()'s tee in sys.stdout, the stream behind it is used
+    (the log file has its own handler)."""
     def __init__(self):
         super().__init__(sys.stdout)
         self.setFormatter(_LevelFormatter("%(message)s"))
@@ -2124,10 +1956,6 @@ class _ConsoleHandler(logging.StreamHandler):
             out = sys.stderr
         self.stream = out
         super().emit(record)
-
-
-def _console_handler():
-    return _ConsoleHandler()
 
 
 def default_output_dir(prefix, lsite_sym):
@@ -2226,8 +2054,7 @@ def main(argv=None, for_cli=False):
 
     args = parser.parse_args(argv)
 
-    # under mpirun / srun the k-points are distributed over the ranks; only rank 0
-    # reports, and the others keep their errors
+    # under MPI only rank 0 prints
     comm = world_comm()
     log_level = args.log_level
     is_root = comm is None or comm.Get_rank() == 0
@@ -2235,17 +2062,13 @@ def main(argv=None, for_cli=False):
     if not is_root:
         sys.stdout = open(os.devnull, "w")
         log_level = "ERROR"
-    # basicConfig sets up the console when nothing else has; that too is undone
-    # at the end, for a caller that runs main() and goes on
+    # restored at the end, for callers that go on after main()
     root = logging.getLogger()
     root_level, root_handlers = root.level, list(root.handlers)
-    logging.basicConfig(level=getattr(logging, log_level), handlers=[_console_handler()])
+    logging.basicConfig(level=getattr(logging, log_level), handlers=[_ConsoleHandler()])
 
-    # rank 0 keeps what it prints and logs in output_dir/prefix.log, as wannier90.x
-    # keeps prefix.wout (whose format this is not, hence the other name). The
-    # level is set on symWannier's own loggers rather than on the root logger, so
-    # that the log gets the run's messages whatever logging is set up already,
-    # and is put back afterwards, as is sys.stdout
+    # rank 0 also writes output_dir/prefix.log; the level is set on symWannier's
+    # own loggers, so that the log is complete whatever logging is set up already
     loggers = [logging.getLogger(name) for name in dict.fromkeys(["symwannier", __name__])
                if name == "symwannier" or not name.startswith("symwannier.")]
     levels = [logger.level for logger in loggers]
@@ -2255,15 +2078,11 @@ def main(argv=None, for_cli=False):
         for logger in loggers:
             logger.setLevel(getattr(logging, log_level))
         if is_root:
-            # inside the try: under MPI, a file that cannot be written must end
-            # every rank through comm.Abort rather than leave them waiting
+            # inside the try, so that an error aborts every MPI rank
             out_dir = args.output_dir if args.output_dir is not None else default_output_dir(args.prefix, args.site_symmetry)
             os.makedirs(out_dir, exist_ok=True)
             log_fp = open(os.path.join(out_dir, os.path.basename(args.prefix) + ".log"), "w")
-            try:
-                version = importlib.metadata.version("symwannier")
-            except importlib.metadata.PackageNotFoundError:
-                version = "unknown"
+            version = _version()
             log_fp.write("symWannier {}\n".format(version))
             log_fp.write("{:<10s} {}\n".format("started", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
             log_fp.write("{:<10s} {}\n".format("command", shlex.join(progname.split() + list(argv))))
@@ -2286,8 +2105,7 @@ def main(argv=None, for_cli=False):
             log_fp.flush()
         if comm is None:
             raise
-        # an error found at one k-point is raised only on the rank that holds it, and
-        # the others would wait for it in their next sum for as long as the job runs
+        # abort, or the other ranks would wait for this one
         traceback.print_exc()
         sys.stderr.flush()
         comm.Abort(1)

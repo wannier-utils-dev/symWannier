@@ -12,40 +12,17 @@ class Dmn():
 
     where k runs over the irreducible k-points, R over the symmetry operations,
     Rk = kptsym(R,k), d = d_matrix_band (num_bands) and D = d_matrix_wann
-    (num_wann).  Both matrices follow from the IBZ data: d from the
-    representation matrices repmat of prefix.isym, D from the rotation matrices
-    rotmat and the lattice shifts of the projection centers, i.e. from the same
-    objects that Amn.symmetrize_expand uses to generate Amn in the full BZ.  The
-    file is therefore consistent with the Amn/Mmn/Eig written by
-    expand_wannier_inputs.
+    (num_wann). d comes from repmat of prefix.isym, D from rotmat and the
+    lattice shifts of the projection centers, as in Amn.symmetrize_expand, so
+    the file is consistent with the files written by expand_wannier_inputs.
 
-    The dmn file has no place for an antiunitary operation, so only the spatial
-    operations of prefix.isym are listed in it. Time reversal is not excluded by
-    that: what the file has to express is the connection between an irreducible
-    k-point and each member of its orbit, and for a spatial R that connection is
-    g2 g1^-1 with g1, g2 the operations symmetrize_expand used to define the two.
-    Its kind is t_rev(g1) + t_rev(g2), so it is linear when both are spatial and
-    also when both are time-reversed - the two conjugations then cancel and the
-    matrices are simply conjugated, which is how 16 of the 64 k-points of GaAs are
-    built. Only a mismatch cannot be expressed, and _build raises there.
+    Only spatial operations are listed (the file has no antiunitary ones). The
+    operation between an irreducible k-point and a member of its orbit,
+    g2 g1^-1, is linear when g1 and g2 are both spatial or both time-reversed
+    (then d and D are conjugated); a mismatch raises in _build.
 
-    Note on the phase convention. The file this writes is not identical to the
-    one pw2wannier90 writes for the same system, although it is equivalent. Both
-    have the form diag(phase) rotmat^dagger with the same rotation matrices
-    (wws = rotmat^T to machine precision) and the same dependence of the phase on
-    the Wannier index, which is the lattice shift Rshift of the projection
-    centers; they differ by one scalar of modulus one per (operation, k-point).
-    That scalar cancels in every use wannier90 makes of the file, because the
-    relation above and everything built on it are invariant under
-    (d, D) -> (lambda d, lambda D) - d and D appear in a lambda/lambda* pair in
-    every one of them - and the final spreads agree to 6e-09. Of the
-    48 operations of diamond, 36 of the scalars are a constant lattice offset,
-    42 are that plus the phase an umklapp picks up from the fractional
-    translation, and the remaining 6 - all with ft = (0,0,-1/2), the fractional
-    translation along the offset of one of the projection centers - are not
-    explained by either. pw2wannier90 routes the lattice vector through the
-    inverse operation (vps2t(:, ips2p(ip, invs(isym)), isym)), which is the most
-    likely home of the residual sign; that bookkeeping is not reproduced here.
+    The matrices may differ from pw2wannier90's by one phase per (operation,
+    k-point), which cancels in wannier90 since d and D always appear together.
     """
 
     def __init__(self, nnkp, sym, amn, log=None):
@@ -130,8 +107,7 @@ class Dmn():
         self.d_matrix_band = np.zeros([self.nsym, self.nkirr, self.num_bands, self.num_bands], dtype=complex)
 
         for ir in range(self.nkirr):
-            # the k-point of the dmn, the irreducible k-point of prefix.isym it comes
-            # from, and the operation symmetrize_expand used to get there
+            # k-point of the dmn, its irreducible k-point and operation in prefix.isym
             ik1 = self.ir2ik[ir]
             iks = sym.equiv[ik1]
             ks = sym.irr_kpoints[iks]
@@ -143,10 +119,7 @@ class Dmn():
                 self.kptsym[i, ir] = ik2
                 rep2 = sym.equiv_sym[ik2]
 
-                # R rep1 = rep2 h, with h an operation of the little group of the
-                # irreducible k-point. The sign search_symop returns for the spinor
-                # double group is not used: both matrices below are expressed through
-                # the same h, so it appears on either side of the relation and cancels.
+                # R rep1 = rep2 h, h in the little group (the spinor sign cancels)
                 isym_h, _, _ = sym.search_symop([[rep2, -1], [isym, 1], [rep1, 1]])
                 if sym.t_rev[isym_h] != 0:
                     raise ValueError(
@@ -158,17 +131,11 @@ class Dmn():
                 # band side: d(R,k) = repmat[k, h]
                 d = sym.repmat[iks, isym_h, :, :]
 
-                # Wannier side: the rotations and phases that symmetrize_expand applies,
-                # built from the same decomposition. Taking the rotation of R directly
-                # would be wrong whenever R k leaves the first Brillouin zone: the
-                # rotation matrices pick up a phase from the fractional translation when
-                # the umklapp vector is not zero, and that phase only comes out right if
-                # the factors are kept apart.
+                # Wannier side, through the same decomposition (the rotation of R
+                # alone gets the phase wrong when R k leaves the first BZ)
                 mat = np.conj(m1).T @ self._rot(Rmat, Rshift, isym_h, ks) \
                                    @ self._rot(Rmat, Rshift, rep2, ks)
 
-                # where symmetrize_expand conjugated Amn, it did so at both k-points,
-                # so the relation stays linear and only the matrices are conjugated
                 if sym.t_rev[rep1] == 1:
                     d = np.conj(d)
                     mat = np.conj(mat)
@@ -194,14 +161,8 @@ class Dmn():
             A(Rk) = d(R,k) A(k) D^dagger(R,k),
 
         for every irreducible k and every symmetry operation. Returns the largest
-        deviation found.
-
-        The relation can only hold as well as the Amn written by pw2wannier90 is
-        itself symmetric under the little group, which sets the deviation of a sound
-        calculation: 5e-14 (H), 1e-08 (diamond), 2e-07 (Sn), 1e-06 (GaAs, whose Amn
-        is only symmetric to 6e-07 itself). The default threshold sits above those
-        and well below the 1e-02 of a case where a degenerate multiplet is cut by
-        num_bands, which makes repmat non-unitary and genuinely breaks the relation.
+        deviation (about 1e-6 or less normally; 1e-2 when num_bands cuts a
+        multiplet).
         """
         diff = 0.0
         for iks in range(self.nkirr):
@@ -232,9 +193,8 @@ class Dmn():
                 fp.write("\n")
                 self._write_int(fp, self.kptsym[:, iks] + 1)
 
-            # wannier90 reads d_matrix_wann(num_wann, num_wann, nsym, nkptirr) and
-            # d_matrix_band(num_bands, num_bands, nsym, nkptirr) with a list-directed
-            # read, i.e. in Fortran order with the first index running fastest
+            # Fortran order: d_matrix_wann(num_wann, num_wann, nsym, nkptirr), then
+            # d_matrix_band
             for mat in (self.d_matrix_wann, self.d_matrix_band):
                 for iks in range(self.nkirr):
                     for i in range(self.nsym):

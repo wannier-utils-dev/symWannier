@@ -3,10 +3,8 @@
 import os
 import numpy as np
 
-# Set for every process an MPI launcher starts - mpirun, or a scheduler's launcher
-# with an MPI plugin, such as srun --mpi=pmix. They belong to MPI's process
-# management, not to the scheduler: the scheduler's own variables differ from one
-# system to the next and describe the job rather than the processes MPI started.
+# set by MPI launchers (mpirun, srun --mpi=pmix, ...); not the scheduler's job
+# variables, which describe the job rather than the processes MPI started
 _MPI_RANK_VARS = ("OMPI_COMM_WORLD_RANK", "PMI_RANK", "PMIX_RANK", "MV2_COMM_WORLD_RANK")
 _MPI_SIZE_VARS = ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "MV2_COMM_WORLD_SIZE")
 
@@ -22,16 +20,9 @@ def _int_env(names):
 def world_comm():
     """MPI.COMM_WORLD when the process was started by an MPI launcher as one of several.
 
-    Returns None otherwise, without importing mpi4py outside an MPI launcher:
-    importing it initializes MPI, which a serial run has no reason to do. Started
-    as one of several processes, every process would run the whole calculation and
-    write the same files unless they share a communicator, so it raises when they
-    cannot - when mpi4py is missing, and when MPI sees the process as a run of its
-    own. Several processes are recognized from the size the launcher reports, or,
-    where it reports only the rank (PMIx), from a rank above 0.
-
-    A launcher that starts the processes without telling MPI - a scheduler's launcher
-    with no MPI plugin - leaves nothing to recognize them by, and each runs serially.
+    Returns None otherwise; mpi4py is imported only under an MPI launcher. Raises
+    when several processes were started but cannot share a communicator (mpi4py
+    missing, or built with another MPI).
     """
     if not any(v in os.environ for v in _MPI_RANK_VARS):
         return None
@@ -58,20 +49,12 @@ def world_comm():
 class KDist:
     """Distribution of the k-points of the full mesh over MPI ranks.
 
-    Every rank owns one contiguous block [k0, k1) of the full k list. In the order
-    wannier90 lists the mesh, with the last index fastest, a contiguous block is a
-    slab of the mesh, so most of the neighbours k+b of a k-point are in the same
-    block and the rest are in the two adjacent ones.
+    Every rank owns one contiguous block [k0, k1) of the full k list (a slab of
+    the mesh, so most neighbors k+b are local). Without a communicator every
+    operation is the identity.
 
-    Without a communicator - mpi4py missing, or a single rank - the rank owns every
-    k-point and every operation below is the identity, so the serial path does the
-    same arithmetic as before the distribution was introduced, bit for bit.
-
-    Sums over ranks are reduced on rank 0 and broadcast rather than all-reduced. That
-    makes the result the same on every rank to the last bit, which the iterations
-    rely on: they decide when to stop, and in the line search where to evaluate
-    next, from these sums, and ranks that disagreed by one ulp could take different
-    branches and deadlock.
+    Sums are reduced on rank 0 and broadcast, so that every rank gets the same
+    bits and takes the same branches in the iterations.
     """
 
     def __init__(self, nk, comm=None):
@@ -150,8 +133,8 @@ class KDist:
 class _Fetch:
     """Rows of a k-distributed array at a fixed set of global k indices.
 
-    The indices asked for repeat - kb2k names every neighbour once per k-point
-    it neighbours - and many are local. Only the distinct remote ones travel, once
+    The indices asked for repeat - kb2k names every neighbor once per k-point
+    it neighbors - and many are local. Only the distinct remote ones travel, once
     each; the requested layout is assembled from those and the local block here.
     """
 

@@ -88,6 +88,15 @@ def check_bands(test_data_dir, material, caplog, **kw):
     return n_bands, e_max, eig
 
 
+def test_check_bands_of_a_full_bz_mmn_without_symmetry(test_data_dir, tmp_path, caplog):
+    nnkp, sym = read(test_data_dir, "H")
+    Mmn(file_mmn=str(test_data_dir / "H.immn"), nnkp=nnkp, sym=sym).write_mmn(str(tmp_path / "H.mmn"))
+    mmn = Mmn(file_mmn=str(tmp_path / "H.mmn"), nnkp=nnkp)
+    with caplog.at_level("INFO"):
+        n_bands, e_max = mmn.check_bands()
+    assert np.all(n_bands == mmn.num_bands) and e_max is None
+
+
 def test_cut_bands_outside_the_window_are_one_line_of_info(test_data_dir, caplog):
     """graphene.win stops the outer window at 12 eV, below every band not reproduced."""
     n_bands, e_max, eig = check_bands(test_data_dir, "graphene", caplog, window=(-30.0, 12.0))
