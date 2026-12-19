@@ -73,9 +73,8 @@ def test_repmat_not_unitary_is_reported(test_data_dir, material, kpoint, bands, 
 def test_amn_is_checked_not_symmetrized_on_read(test_data_dir, caplog):
     """Reading Amn expands the IBZ data but leaves the values as computed.
 
-    At the K point of graphene the multiplet of band 16 is cut by num_bands, so the
-    G_k average is not a projector there: it used to shrink that band by 39%. The
-    band must now keep the norm it has in the file.
+    At the K point of graphene the multiplet of band 16 is cut by num_bands, where
+    the G_k average would shrink it by 39%; it keeps the norm it has in the file.
     """
     from symwannier.amn import Amn
 
