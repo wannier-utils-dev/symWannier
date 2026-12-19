@@ -9,30 +9,22 @@ class Spn():
     """Reader and processor for spn files
     Spn(k) = <psi_mk| sigma_a |psi_nk>,  a = x, y, z
 
-    The file holds, for every k-point, the upper triangle of the three Pauli
-    matrices in the band basis, packed as pw2wannier90 writes it: the pair index
-    runs over n <= m with m outermost, and the three Cartesian components run
-    fastest. Only the formatted flavour is read, i.e. pw2wannier90 has to be run
-    with spn_formatted = .true.
+    The file holds the upper triangle (n <= m, m outermost) of the three Pauli
+    matrices in the band basis for every k-point, components fastest. Only the
+    formatted file is read (spn_formatted = .true. in pw2wannier90).
 
-    With a Sym instance the irreducible file prefix.ispn is read instead and
-    expanded to the full BZ. The expansion needs no representation matrix: the
-    states of the full BZ are defined as the images of the irreducible ones with
-    the band index untouched, so only the spin operator is rotated,
+    With a Sym instance prefix.ispn is read and expanded to the full BZ. The
+    states of the full BZ are the images of the irreducible ones, so only the
+    spin operator is rotated:
 
         S_a(g k) = sum_b A(g)_ab S_b(k)
 
     with A(g) the rotation the spinor matrix of g induces on the Pauli matrices.
-    An operation with time reversal is antiunitary and conjugates the matrix
-    elements,
+    With time reversal the matrix elements are conjugated,
 
         S_a(g k) = sum_b A(g)_ab conj(S_b(k)),
 
-    where A(g) then carries an extra diag(1,-1,1): the conjugation of the operator
-    itself turns u^dagger sigma_a u into its complex conjugate, and sigma_y is the
-    only Pauli matrix that changes sign under that. For pure time reversal, where
-    the spinor matrix is -i sigma_y, the two factors combine to -1 on every
-    component, which is the familiar statement that time reversal flips the spin.
+    and A(g) carries an extra diag(1,-1,1) (conj(sigma_y) = -sigma_y).
     """
 
     def __init__(self, file_spn, nnkp, sym=None, log=None):
@@ -76,9 +68,7 @@ class Spn():
         dat = dat.reshape(nk, npair, 3, 2)
         packed = dat[:,:,:,0] + 1j * dat[:,:,:,1]
 
-        # unpack the upper triangle into full hermitian matrices. The pairs are
-        # packed column by column, (n,m) with n <= m and m outermost, which is the
-        # order tril_indices gives when its two outputs are read as (m,n)
+        # unpack the upper triangle (n <= m, m outermost: tril_indices read as (m, n))
         im, iin = np.tril_indices(num_bands)
         spn = np.zeros([nk, 3, num_bands, num_bands], dtype=complex)
         spn[:, :, iin, im] = np.transpose(packed, axes=(0,2,1))

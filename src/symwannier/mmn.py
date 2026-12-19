@@ -59,52 +59,33 @@ class Mmn:
     def check_bands(self, eig=None, thr=1e-4, window=None, used=None):
         """Find the bands the symmetry expansion cannot reproduce.
 
-        <u_mk|u_n,k+b> is by definition the adjoint of <u_n,k+b|u_mk>, so the
-        expanded Mmn has to satisfy M(k,b) = M(k+b,-b)^dagger. A band whose
-        degenerate multiplet is cut by num_bands breaks it: the symmetry mixes that
-        band with one that is not in the file. The identity holds for the bands
-        below the first such band and fails from there on, so the number of leading
-        bands that satisfy it is the number of bands the expansion reproduces.
-
-        Which bands those are changes from k-point to k-point, because a multiplet
-        that is cut at one k-point need not be degenerate at another, so num_bands
-        cannot be chosen to avoid the problem. An energy can: every band below the
-        returned ceiling is reproduced at every k-point, which is what the outer
-        disentanglement window (dis_win_max) has to stay below.
-
-        The bands for which repmat is not unitary (Sym.cut_bands) are reported here
-        too. Bands that lie outside the outer window do not enter the calculation, so
-        when every affected band does, the report is a single line of information;
-        only bands inside the window are warned about.
+        The expanded Mmn must satisfy M(k,b) = M(k+b,-b)^dagger. A degenerate
+        multiplet cut by num_bands breaks this from its first band up, and where
+        that happens differs between k-points, so the useful bound is an energy:
+        every band below e_max is reproduced at every k-point. Bands for which
+        repmat is not unitary (Sym.cut_bands) are included. Only bands inside the
+        outer window are warned about; otherwise one line of info is logged.
 
         Parameters
         ----------
         eig : ndarray, optional
-            Eigenvalues of the full BZ, [nk, num_bands], used for the energy ceiling.
+            Eigenvalues of the full BZ, [nk, num_bands].
         thr : float, optional
             Tolerance on the identity.
         window : tuple, optional
-            The outer window (dis_win_min, dis_win_max) the bands are used in, bounds
-            included as in wannier90.x; a dis_win_max of None means that it is not
-            set, and the window reaches the highest eigenvalue, as in wannier90.
-            Without it (and without used), or without eig, every band counts as used.
-            used, when given, decides whether or not eig is.
+            (dis_win_min, dis_win_max), bounds included; dis_win_max None if not
+            set. Without window and used, or without eig, every band counts as used.
         used : ndarray[bool], optional
-            [nk, num_bands], the bands the calculation actually takes in (the outer
-            window of Wannierize, projectability included). It decides what is
-            inside instead of window, which then only names the window in the message.
+            [nk, num_bands], the bands in the outer window of Wannierize
+            (projectability included); takes precedence over window.
 
         Returns
         -------
         n_bands : ndarray[int]
-            Number of leading bands whose Mmn the expansion reproduces at each
-            k-point (the test of Mmn alone). The bands of a cut multiplet that this
-            test passes (Sym.cut_bands) are not counted off here; they are reported,
-            and they lower e_max.
+            Number of leading bands that pass the test at each k-point.
         e_max : float or None
-            Highest energy up to which every band is reproduced at every k-point,
-            cut multiplets included; None when no band is affected, when some
-            k-point has no good band, or when eig is not given.
+            Energy below which every band is reproduced at every k-point; None
+            when no band is affected, some k-point has no good band, or eig is None.
         """
         bvec = self.nnkp.bvec_crys
         opp = - np.ones([len(bvec)], dtype=int)
@@ -117,8 +98,7 @@ class Mmn:
             self.log.info("the b-vector shell has no -b for every b; skipping the band check")
             return np.full([self.nk], self.num_bands), None
 
-        # M(k+b,-b) lives on whichever rank owns k+b. It is fetched one b at a time,
-        # since all of them at once would be as large again as the block of Mmn
+        # M(k+b,-b) is fetched from the rank of k+b, one b at a time to save memory
         kd = self.kd
         kb2k_loc = kd.local(self.kb2k)
         dev_loc = np.zeros([kd.nk_loc, self.num_bands, self.num_bands])
@@ -137,10 +117,9 @@ class Mmn:
                     break
         n_bands = kd.allgather(n_loc)
 
-        # the bands not reproduced, and those for which repmat is not unitary, at
-        # every k-point of the full mesh
+        # bands not reproduced, at every k-point of the full mesh
         bad = np.arange(self.num_bands)[None, :] >= n_bands[:, None]
-        cut = getattr(self.sym, "cut_bands", None)
+        cut = self.sym.cut_bands if self.sym is not None else None
         if cut is not None and cut.shape[1] == self.num_bands:
             bad |= cut[self.sym.equiv]
         else:
@@ -151,16 +130,12 @@ class Mmn:
                           "(M(k+b,-b) = M(k,b)^dagger within %.0e)", self.num_bands, thr)
             return n_bands, None
 
-        # the leading bands that are fine at each affected k-point, cut multiplets
-        # included, and the energy below which every band is fine everywhere
         affected = np.flatnonzero(np.any(bad, axis=1))
         n_good = np.argmax(bad[affected], axis=1)
         e_max = None
         if eig is not None and np.all(n_good > 0):
-            # no energy is safe when some k-point has no good band at all
             e_max = float(np.min(eig[affected, n_good - 1]))
 
-        # which of them the calculation takes in
         if used is not None:
             inside = bad & used
         elif eig is None or window is None:
@@ -174,7 +149,6 @@ class Mmn:
         nk_bad = int(np.sum(np.any(bad, axis=1)))
 
         if not np.any(inside):
-            # reached only with used, or with eig and window, given
             lowest = ", the lowest at %.4f eV" % np.min(eig[bad]) if eig is not None else ""
             self.log.info(
                 "num_bands = %d cuts degenerate multiplets at %d of %d k-points "
@@ -182,7 +156,6 @@ class Mmn:
                 self.num_bands, nk_bad, self.nk, int(np.sum(bad)), lowest)
             return n_bands, e_max
 
-        # one warning: its first line, and the details below it indented
         lines = [
             "num_bands = %d cuts degenerate multiplets at %d of %d k-points; there "
             "the symmetry expansion does not reproduce the highest bands (as few as %d "
@@ -266,7 +239,6 @@ class Mmn:
         if not first_line:
             raise ValueError("Empty mmn file")
 
-        # immn requires symmetry information; a regular mmn can be used with or without
         if ibz and self.sym is None:
             raise Exception("IBZ Mmn requires symmetry information.")
 
@@ -275,9 +247,7 @@ class Mmn:
             raise ValueError("mmn file missing header line")
         self.num_bands, self.nks, self.nb = [ int(x) for x in header.split() ]
 
-        # A plain mmn file covers the full mesh, and only this rank's block of it is
-        # kept. The irreducible file is kept whole: any k-point of the full mesh may
-        # be expanded from any irreducible one.
+        # keep this rank's block of a full-BZ file; an IBZ file is kept whole
         keep0, keep1 = (0, self.nks) if ibz else (self.kd.k0, self.kd.k1)
         self.mmn = np.zeros([keep1 - keep0, self.nb, self.num_bands, self.num_bands], dtype=complex)
         self.kpb_info = np.zeros([self.nks, self.nb, 5], dtype=int)
@@ -311,10 +281,8 @@ class Mmn:
         self.kb2k = - np.ones([self.nk, self.nb], dtype=int)  # -1 becomes non-negative when defined
         ####### simple case (without symmetry) #######
         if self.sym is None:
-            # Reorder one k-point at a time to avoid duplicating the full
-            # MMN array, which can be large for many bands and k-points.
+            # one k-point at a time; kb2k for every k-point, blocks for the local ones
             for ik in range(self.nk):
-                # kb2k is needed for every k-point, the blocks only for the local ones
                 local = self.kd.is_local(ik)
                 if local:
                     il = ik - self.kd.k0
@@ -366,7 +334,6 @@ class Mmn:
             bvec_equiv = self.sym.kpoint_equiv_info(self.nnkp.bvec_crys)
             for ikf, kf in enumerate(self.sym.full_kpoints):
                 if not self.kd.is_local(ikf):
-                    # kb2k is needed for every k-point, the expansion only for the local ones
                     for ibf, bf in enumerate(self.nnkp.bvec_crys):
                         self.kb2k[ikf,ibf] = self.sym.search_ik_full(kf + bf)
                     continue

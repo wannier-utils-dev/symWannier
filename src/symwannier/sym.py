@@ -159,14 +159,8 @@ class Sym:
                 raise Exception("k corresponds to two different irr. kpoints")
             if len(iks_list) == 1:
                 equiv[ik] = iks_list[0]
-                # The operation with the lowest index, which is not a free choice:
-                # pw2wannier90 picks the neighbour k+b of the irreducible mesh the same
-                # way (kpb_search loops isym from 1 and returns at the first match) and
-                # writes prefix.immn with the states it produces. Mmn expands those
-                # blocks assuming the same operation, so any other rule here - preferring
-                # the spatial operations, say - desynchronises the expansion from the
-                # file and the result is wrong from the first band onwards. Amn does not
-                # involve neighbour points and is insensitive to it.
+                # the operation with the lowest index, as pw2wannier90's kpb_search
+                # picks it for prefix.immn; Mmn relies on the same choice
                 equiv_sym[ik] = np.argmax(match[iks_list[0]])
         if np.any(equiv < 0):
             raise Exception("some k points do not correspond to irr. kpoints")
@@ -242,16 +236,9 @@ class Sym:
         """
         check that repmat is unitary on the little group of each irreducible k-point
 
-        repmat[iks,isym] represents isym in the space of the nbnd bands stored in the
-        file. When a degenerate multiplet is cut by nbnd, the stored block is only a
-        part of the true representation and is not unitary any more. The average over
-        G_k in Amn.symmetrize_Gk is then no longer a projector, so Amn (and Umat) of
-        the affected bands are not symmetrized but shrunk.
-
-        The affected bands are kept in self.cut_bands[iks, n] (and the norm they keep
-        in self.cut_norm[iks, n]) rather than warned about here: whether they matter
-        depends on the outer window, which is not known yet. Mmn.check_bands reports
-        them, as a warning only when they are inside the window.
+        repmat is not unitary for a degenerate multiplet cut by nbnd. Such bands are
+        stored in self.cut_bands[iks, n], with the norm they keep in
+        self.cut_norm[iks, n]; Mmn.check_bands reports them.
         """
         self.cut_bands = np.zeros([self.nks, self.nbnd], dtype=bool)
         self.cut_norm = np.ones([self.nks, self.nbnd])
