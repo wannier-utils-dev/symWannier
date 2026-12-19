@@ -1343,19 +1343,45 @@ class Wannierize:
             for label, i, x in path["special"]:
                 fp.write("{:<20s}   {:10d}   {:18.10f}{:18.10f}{:18.10f}{:18.10f}\n".format(
                     label, i + 1, x, *path["kpts"][i]))
-        # the plot script, as plot_interpolate_gnuplot writes it
+        # the plot script: the special points and ranges of plot_interpolate_gnuplot,
+        # as variables
         emin, emax = eig.min() - 1, eig.max() + 1
-        ends = np.cumsum(path["length"])
-        glabel = path["glabel"]
+        xs = np.concatenate([[0.0], np.cumsum(path["length"])])
+        name = os.path.basename(self.file_band)
         with self._open_output(self.file_band + ".gnu") as fp:
-            fp.write("set style data dots\nset nokey\n")
-            fp.write("set xrange [0:{:8.5f}]\n".format(xval[-1]))
-            fp.write("set yrange [{:9.5f} :{:9.5f}]\n".format(emin, emax))
-            for x in ends[:-1]:
-                fp.write("set arrow from {:8.5f},{:10.5f} to {:8.5f},{:10.5f} nohead\n".format(x, emin, x, emax))
-            tics = ['"{}" {:8.5f}'.format(g, x) for g, x in zip(glabel, np.concatenate([[0.0], ends]))]
-            fp.write("set xtics (" + ",".join(tics) + ")\n")
-            fp.write(' plot "{}.dat"\n'.format(os.path.basename(self.file_band)))
+            fp.write("# {}: Wannier-interpolated bands along kpoint_path (symWannier {})\n".format(
+                os.path.basename(self.prefix), _version()))
+            fp.write("# usage: gnuplot -persist {}.gnu\n\n".format(name))
+            fp.write("# special points along the path\n")
+            for i, (g, x) in enumerate(zip(path["glabel"], xs)):
+                fp.write("x{} = {:.5f}    # {}\n".format(i, x, g))
+            fp.write("xmin = x0\nxmax = x{}\n".format(len(xs) - 1))
+            fp.write("ymin = {:.5f}\nymax = {:.5f}\n\n".format(emin, emax))
+            fp.write("# to write a file, uncomment one pair\n")
+            fp.write('# set terminal pngcairo size 800,600 enhanced font "Helvetica,14"\n')
+            fp.write('# set output "{}.png"\n'.format(name))
+            fp.write('# set terminal postscript eps color enhanced "Helvetica" 20\n')
+            fp.write('# set output "{}.eps"\n'.format(name))
+            fp.write('# set terminal pdfcairo size 5in,4in enhanced font "Helvetica,12"\n')
+            fp.write('# set output "{}.pdf"\n\n'.format(name))
+            fp.write("set nokey\n")
+            fp.write("set xrange [xmin:xmax]\n")
+            fp.write("set yrange [ymin:ymax]\n")
+            fp.write('set ylabel "Energy (eV)"\n')
+            label = lambda g: '"' + g.replace("\\", "\\\\").replace('"', '\\"') + '"'
+            tics = ["{} x{}".format(label(g), i) for i, g in enumerate(path["glabel"])]
+            fp.write("set xtics (" + ", ".join(tics) + ")\n")
+            for i in range(1, len(xs) - 1):
+                fp.write("set arrow from x{0}, ymin to x{0}, ymax nohead\n".format(i))
+            # a jump in the path (A|B) repeats its x: each continuous part is drawn
+            # on its own, so that the lines do not join across the jump
+            starts = [0] + [j for j in range(1, len(xval)) if xval[j] == xval[j - 1]] + [len(xval)]
+            if len(starts) == 2:
+                fp.write('\nplot "{}.dat" with lines lc rgb "black"\n'.format(name))
+            else:
+                parts = ['every ::{}::{} with lines lc rgb "black"'.format(a, b - 1)
+                         for a, b in zip(starts[:-1], starts[1:])]
+                fp.write('\nplot "{}.dat" '.format(name) + ', \\\n     "" '.join(parts) + "\n")
         if win.use_ws_distance:
             how = ".true."
         else:

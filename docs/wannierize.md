@@ -76,12 +76,16 @@ lowest and highest thresholds are used.
 
 ```bands_plot = .true.``` with a ```kpoint_path``` block writes the bands along
 the path, as wannier90 does: prefix_band.dat, prefix_band.kpt,
-prefix_band.labelinfo.dat and prefix_band.gnu (plot with
-```gnuplot prefix_band.gnu```), with ```bands_num_points``` divisions on the
-first segment. Only the gnuplot format and ```bands_plot_mode = s-k``` are supported;
-```bands_plot_project``` is not. Labels are converted to upper case and cut to
-20 characters as in wannier90, but all tick labels of prefix_band.gnu are on one
-line (wannier90 splits the line after 20 labels, which gnuplot cannot read).
+prefix_band.labelinfo.dat and prefix_band.gnu, with ```bands_num_points```
+divisions on the first segment. Only the gnuplot format and
+```bands_plot_mode = s-k``` are supported; ```bands_plot_project``` is not.
+Labels are converted to upper case and cut to 20 characters as in wannier90.
+
+prefix_band.gnu (```gnuplot -persist prefix_band.gnu```) has the positions of
+the special points (```x0```, ```x1```, ...) and the ranges (```xmin```,
+```xmax```, ```ymin```, ```ymax```) as variables at the top, which the tick
+labels and the vertical lines use, and commented-out commands to write png, eps
+or pdf. Its ranges and special points are those of wannier90's file.
 
 H(k) is interpolated from prefix_hr.dat with wannier90's ```use_ws_distance```
 (on by default, as in wannier90 3.x and 4.x): each H_ij(R) is placed at the

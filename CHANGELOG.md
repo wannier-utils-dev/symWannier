@@ -93,7 +93,9 @@ updating scripts or comparing with results of 1.1.0.
   (`restart = plot` or `wannierise`) and WannierBerri (#37).
 - `bands_plot = .true.` with `kpoint_path` writes the interpolated bands in
   wannier90's gnuplot format (#38), with `use_ws_distance` (on by default, as
-  in wannier90) and `prefix_wsvec.dat` (#40).
+  in wannier90) and `prefix_wsvec.dat` (#40). `prefix_band.gnu` has the special
+  points and the ranges as variables and commented-out commands for png, eps
+  and pdf (#58).
 - `write_xyz = .true.` writes `prefix_centres.xyz` (#30).
 - `prefix.log` with the version, the command line and the console output (#30),
   and `prefix.json` with the parameters, the convergence history and the
