@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 (unreleased)
+## 2.0.0 (2026-12-20)
 
 2.0.0 changes where `symwannier wannierize` writes its output, and several
 defaults that can change the results. Check the first two sections before
