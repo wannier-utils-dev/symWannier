@@ -73,9 +73,9 @@ updating scripts or comparing with results of 1.1.0.
   wannier90.x gives (#49).
 - Bohr is converted to Angstrom with CODATA 2022 (0.529177210544), the default
   of wannier90 v4, instead of CODATA 2006 (0.52917720859, wannier90 3.1). This
-  is used only for `unit_cell_cart` and `atoms_cart` given in bohr; lengths
-  change by 3.7e-9 relatively (the band path of GaAs by 1e-8 in its last
-  decimals) (#62).
+  changes `unit_cell_cart` and `atoms_cart` given in bohr (`symwannier nnkp`
+  used CODATA 2022 already); lengths change by 3.7e-9 relatively (the band
+  path of GaAs by 1e-8 in its last decimals) (#62).
 
 ### Added
 
