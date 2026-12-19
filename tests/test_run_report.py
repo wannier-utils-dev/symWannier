@@ -87,7 +87,7 @@ def test_log_sections_and_tables(tmp_path, copy_inputs):
 
 def test_num_print_cycles_prints_the_centres(tmp_path, copy_inputs):
     log, _ = _run_main(tmp_path, copy_inputs, ["-s"], win_extra="num_print_cycles = 1")
-    cycles = [int(c) for c in re.findall(r"^  centres and spreads at iteration (\d+)$", log, flags=re.M)]
+    cycles = [int(c) for c in re.findall(r"^  centers and spreads at iteration (\d+)$", log, flags=re.M)]
     assert cycles and cycles == list(range(1, len(cycles) + 1))
     assert log.count("    WF     x [Ang]") == len(cycles) + 2
 
@@ -114,8 +114,8 @@ def test_disentanglement_table(tmp_path, copy_inputs):
     assert re.search(r"^  dis_proj_max +=", log, flags=re.M)
     # the bands the expansion does not reproduce are inside dis_win_max = 100 eV,
     # but the projectability window leaves them out: a line, not a warning
-    assert re.search(r"^the symmetry expansion does not reproduce \d+ Bloch states, .* all of them are "
-                     r"outside the outer window and are not used$", log, flags=re.M)
+    assert re.search(r"^num_bands = \d+ cuts degenerate multiplets at .*; they are "
+                     r"outside the outer window$", log, flags=re.M)
     assert "WARNING: the symmetry expansion" not in log
 
     # this input disentangles only (num_iter = 0): not run, which is not a failure
@@ -250,7 +250,7 @@ def test_frozen_bands_come_from_the_outer_window(tmp_path, copy_inputs, dis_froz
 def test_dis_froz_min_alone_is_an_error(tmp_path, copy_inputs):
     """wannier90 stops on dis_froz_min without dis_froz_max; so does symWannier now,
     instead of freezing everything above dis_froz_min."""
-    with pytest.raises(ValueError, match="dis_froz_min is given but not dis_froz_max"):
+    with pytest.raises(ValueError, match="dis_froz_min is given without dis_froz_max"):
         _fe_energy_window(tmp_path / "a", copy_inputs, run=False, dis_froz_max=None)
 
 
@@ -342,9 +342,9 @@ def test_win_settings_and_keywords_not_read(tmp_path, copy_inputs):
     assert re.search(r"^    guiding_centres +\.true\. \(wannier90: \.false\.\)  \(default\)$", log, flags=re.M)
     assert re.search(r"^    kpoint_path +not given  \(default\)$", log, flags=re.M)
     # diamond.win has write_hr and write_tb, whose files symWannier always writes
-    assert re.search(r"^  not read from diamond\.win \(for wannier90\.x or postw90\.x, or misspelt\): "
+    assert re.search(r"^  ignored keywords of diamond\.win: "
                      r"write_hr, write_tb, num_iterr, restart, wannier_plot, berry_task, slwf_centres "
-                     r"\(hr\.dat and tb\.dat are written always\)$", log, flags=re.M)
+                     r"\(hr\.dat and tb\.dat are always written\)$", log, flags=re.M)
 
     win = data["parameters"]["win"]
     assert win["num_wann"] == {"value": "4", "given": True}
@@ -406,9 +406,9 @@ def test_dis_conv_window(tmp_path, copy_inputs, window):
     assert (data["parameters"]["dis_conv_tol"], data["parameters"]["dis_conv_window"]) == (1e-8, window)
 
 
-@pytest.mark.parametrize("keyword, message", [("dis_conv_tol = -1", "dis_conv_tol must be positive"),
-                                              ("dis_conv_window = -1", "dis_conv_window must be positive"),
-                                              ("conv_tol = -1", "conv_tol must be positive")])
+@pytest.mark.parametrize("keyword, message", [("dis_conv_tol = -1", "dis_conv_tol must not be negative"),
+                                              ("dis_conv_window = -1", "dis_conv_window must not be negative"),
+                                              ("conv_tol = -1", "conv_tol must not be negative")])
 def test_negative_convergence_keywords_are_errors(tmp_path, copy_inputs, keyword, message):
     with pytest.raises(ValueError, match=message):
         _run_main(tmp_path, copy_inputs, ["-s"], win_extra=keyword)

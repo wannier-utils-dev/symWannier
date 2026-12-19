@@ -44,13 +44,13 @@ def main(argv=None, for_cli=False):
     parser.add_argument(
         "--dmn",
         action="store_true",
-        help="Also write prefix.dmn, the symmetry file wannier90 needs for site_symmetry"
+        help="Also write prefix.dmn for wannier90's site_symmetry"
     )
 
     parser.add_argument(
         "--spn",
         action="store_true",
-        help="Also expand prefix.ispn to prefix.spn, the spin matrix elements postw90 uses"
+        help="Also expand prefix.ispn to prefix.spn"
     )
 
     parser.add_argument(

@@ -178,7 +178,7 @@ def test_chk_window_with_gaps(tmp_path, copy_inputs, caplog):
         os.chdir(cwd)
     chk = parse(read_chk(os.path.join(tmp_path, wann.output_dir, "Fe_atom_proj.chk")))
     assert np.array_equal(chk["lwindow"], wann.index_win)
-    assert "WannierBerri does not read such a file" in caplog.text
+    assert "which WannierBerri cannot read" in caplog.text
 
 
 def test_chk_b_order_mismatch_stops_before_writing(tmp_path, copy_inputs):

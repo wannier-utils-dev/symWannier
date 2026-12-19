@@ -44,16 +44,14 @@ def world_comm():
     except ImportError:
         if several:
             raise RuntimeError(
-                "started by an MPI launcher as {}, but mpi4py is not installed; install "
-                "it with pip install mpi4py, built against the MPI of the launcher, or "
-                "run as a single process".format(what))
+                "started by an MPI launcher as {}, but mpi4py is not installed "
+                "(pip install mpi4py)".format(what))
         return None
     comm = MPI.COMM_WORLD
     if several and comm.Get_size() == 1:
         raise RuntimeError(
-            "started by an MPI launcher as {}, but MPI sees this process as a run of "
-            "its own, so every process would compute everything and write the same "
-            "files; mpi4py and the launcher have to belong to the same MPI".format(what))
+            "started by an MPI launcher as {}, but mpi4py sees a single process; "
+            "mpi4py must be built with the MPI of the launcher".format(what))
     return comm if comm.Get_size() > 1 else None
 
 

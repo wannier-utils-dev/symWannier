@@ -88,8 +88,8 @@ class Amn():
         else:
             if self.projection_centers is None:
                 raise ValueError(
-                    "sym is provided but no Wannier centers found in prefix.isym or prefix.nnkp. "
-                    "Either provide centers in .isym/.nnkp or disable symmetry (sym=None)."
+                    "no projection centers in prefix.isym or prefix.nnkp; they are needed "
+                    "for the symmetry operations"
                 )
             self.nk = self.sym.nkf
             self.check_symmetry_Gk(amn)
@@ -132,10 +132,8 @@ class Amn():
             # says whether they matter
             n_band, n_k = int(np.sum(cut)), int(np.sum(np.any(cut, axis=1)))
             self.log.info(
-                "  excluded from the G_k check: %d band%s at %d irreducible k-point%s, whose degenerate "
-                "multiplet%s num_bands cuts (relative deviation %.5e with them)",
-                n_band, "s" if n_band > 1 else "", n_k, "s" if n_k > 1 else "",
-                "s" if n_band > 1 else "",
+                "  excluding %d Bloch states at %d irreducible k-points whose degenerate "
+                "multiplets are cut by num_bands (deviation %.5e with them)", n_band, n_k,
                 np.linalg.norm(dev) / np.linalg.norm(amn))
         return diff
 
@@ -228,7 +226,7 @@ class Amn():
             Umat[k, :, :] = np.matmul(u, v)
             dev = max(dev, np.max(np.abs(s - 1)))
         log_value(self.log, "deviation from unitarity", dev,
-                  "max |singular value - 1|, removed by the projection")
+                  "max |singular value - 1|")
         return Umat
 
     def Umat_symmetrize(self, Umat, Umat_opt = None, what="initial U"):
@@ -249,7 +247,7 @@ class Amn():
         diff = np.linalg.norm(Umat_new - Umat) / norm if norm > 0 else 0.0
         # against the input U: includes the average over G_k logged above
         log_value(self.log, "total change of U", diff,
-                  "relative; average over G_k and full-BZ expansion")
+                  "relative")
         Umat_new = self.nearest_unitary(Umat_new)
         return Umat_new
 
@@ -321,7 +319,7 @@ class Amn():
             self.sym.centers is not None and
             self.sym.centers.shape[0] == self.num_wann):
             self.projection_centers = self.sym.centers
-            self.log.info("projection centers: read from the isym file")
+            self.log.debug("projection centers: read from the isym file")
             return
         
         # Priority 2: Fall back to nnkp.nw2r from .nnkp file
@@ -330,7 +328,7 @@ class Amn():
             self.nnkp.nw2r is not None and
             self.nnkp.nw2r.shape[0] == self.num_wann):
             self.projection_centers = self.nnkp.nw2r
-            self.log.info("projection centers: read from the nnkp file")
+            self.log.debug("projection centers: read from the nnkp file")
             return
         
         # No centers available

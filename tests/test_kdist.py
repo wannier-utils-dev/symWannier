@@ -127,7 +127,7 @@ def test_world_comm_process_0_of_an_unknown_count_runs_serially_without_mpi4py()
 def test_world_comm_refuses_a_communicator_of_one_for_several_processes():
     """MPI that does not belong to the launcher starts each process as a run of its own."""
     out = _world_comm(_FAKE_MPI4PY.format(size=1), OMPI_COMM_WORLD_RANK="0", OMPI_COMM_WORLD_SIZE="4")
-    assert "raised started by an MPI launcher as 4 processes, but MPI sees this process as a run of its own" in out
+    assert "raised started by an MPI launcher as 4 processes, but mpi4py sees a single process" in out
 
 
 def test_world_comm_returns_the_communicator():
