@@ -4,21 +4,23 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "symWannier"
-version = "1.1.0"
+version = "2.0.0"
 description = "A python package for computing symmetry adapted Wannier functions with irreducible BZ"
 readme = { file = "README.md", content-type = "text/markdown" }
 authors = [
 {name = "Takashi Koretsune", email = "koretsune@cmpt.phys.tohoku.ac.jp"}
 ]
 license = {text = "GPLv2"}
+requires-python = ">=3.10"
 dependencies = [
-	"requests",
 	"numpy",
 	"scipy",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "h5py"]
+mpi = ["mpi4py"]
+hdf5 = ["h5py"]
 
 [tool.setuptools]
 package-dir = { "" = "src" }

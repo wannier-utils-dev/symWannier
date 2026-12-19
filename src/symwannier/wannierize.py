@@ -11,10 +11,18 @@
 import numpy as np
 import scipy.linalg
 import itertools
+import functools
+import subprocess
 import textwrap
 import datetime
+import importlib.metadata
 import argparse
+import json
+import shlex
+import os
 import sys
+import traceback
+import logging
 
 from symwannier.win import Win
 from symwannier.mmn import Mmn
@@ -23,199 +31,746 @@ from symwannier.sym import Sym
 from symwannier.eig import Eig
 from symwannier.nnkp import Nnkp
 from symwannier.timedata import TimeData
+from symwannier.kdist import KDist, world_comm
+
+class _TangentSymmetrizer:
+    """Projection of a tangent direction onto those that keep the rotations symmetric.
+
+    A direction d holds an anti-Hermitian num_wann x num_wann matrix per k-point,
+    in the local frame of Umat(k): the rotations move to Umat(k) exp(a d(k)). The
+    full-BZ states are defined as the images of the irreducible ones with the band
+    index untouched, and Umat as the irreducible rotations times the projector
+    rotation W(g,k) = Rmat[g] diag(exp(-2 pi i k.Rshift[g])) (Amn.symmetrize_expand).
+    Keeping that relation through the step needs
+
+        d(gk) = W(g,k)^dagger d(k) W(g,k)        (conjugated when g is antiunitary)
+
+    across a star and the same with d(k) on both sides within the little group
+    G_k. The projection takes every direction of a star back to its irreducible
+    point, averages the star and then G_k, and maps the result out again. It is
+    orthogonal in <A,B> = sum_k Re Tr(A_k^dagger B_k), so a projected descent
+    direction stays a descent direction.
+    """
+
+    def __init__(self, sym, amn, kd):
+        Rmat, Rshift, _ = amn.projection_sym_mat()
+
+        def rot(isym, k):
+            return Rmat[isym] * np.exp(-2j*np.pi * np.einsum("a,na->n", k, Rshift[isym]))[None, :]
+
+        self.kd = kd
+        self.nks = sym.nks
+        ks = range(kd.k0, kd.k1)
+        self.iks = sym.equiv[kd.k0:kd.k1]
+        self.trev = np.array([sym.t_rev[sym.equiv_sym[k]] == 1 for k in ks], dtype=bool)
+        self.W = np.array([rot(sym.equiv_sym[k], sym.irr_kpoints[sym.equiv[k]]) for k in ks])
+        self.count = np.bincount(sym.equiv, minlength=sym.nks).astype(float)
+        # every (irreducible k-point, little-group operation) pair, flat, since the
+        # little groups differ in size and most k-points have a small one
+        pairs = [ (i, h) for i in range(sym.nks) for h in sym.little_group(i) ]
+        self.pair_k = np.array([ i for i, _ in pairs ], dtype=int)
+        self.pair_W = np.array([ rot(h, sym.irr_kpoints[i]) for i, h in pairs ])
+        self.pair_trev = np.array([ sym.t_rev[h] == 1 for _, h in pairs ], dtype=bool)
+        self.order = np.bincount(self.pair_k, minlength=sym.nks).astype(float)
+
+    @staticmethod
+    def _forward(W, X, trev):
+        """W^dagger X W, conjugated where trev"""
+        Y = np.einsum("kml,kmn,knj->klj", np.conj(W), X, W, optimize=True)
+        return np.where(trev[:, None, None], np.conj(Y), Y)
+
+    def __call__(self, d):
+        # back to the irreducible point, and the average over the star
+        dc = np.where(self.trev[:, None, None], np.conj(d), d)
+        back = np.einsum("kml,kln,kjn->kmj", self.W, dc, np.conj(self.W), optimize=True)
+        irr = np.zeros((self.nks,) + d.shape[1:], dtype=complex)
+        np.add.at(irr, self.iks, back)
+        irr = self.kd.sum(irr) / self.count[:, None, None]
+        # the average over the little group
+        avg = np.zeros_like(irr)
+        np.add.at(avg, self.pair_k, self._forward(self.pair_W, irr[self.pair_k], self.pair_trev))
+        avg /= self.order[:, None, None]
+        # out to the star
+        return self._forward(self.W, avg[self.iks], self.trev)
+
 
 class Wannierize:
-    def __init__(self, prefix, lsym=False, lsite_sym=False, prec=False):
-        self.time = TimeData()
-        self.win = Win(prefix)
-        self.nnkp = Nnkp(prefix + ".nnkp")
+    """Compute maximally localized (and symmetry-adapted) Wannier functions.
+
+    Parameters
+    ----------
+    prefix : str
+        Prefix for input/output files (e.g., ``prefix.win``, ``prefix.mmn``).
+    lsym : bool, optional
+        Use symmetry-aware inputs (``*.isym``, ``*.immn``, ``*.iamn``, ``*.ieig``).
+    lsite_sym : bool, optional
+        Apply site symmetry after Wannierization (implies ``lsym=True``).
+    prec : bool, optional
+        If True, write high-precision outputs for hr.dat / tb.dat.
+    log_level : int or str, optional
+        Logging level (e.g., logging.DEBUG, logging.INFO, or 'DEBUG', 'INFO').
+    log : logging.Logger, optional
+        Logger to use; if not provided a module logger is created.
+    minimizer : {"cg", "sd", "lbfgs"}, optional
+        Conjugate gradients with wannier90's line search (default), steepest
+        descent, or L-BFGS. See update_mmn.
+    comm : mpi4py communicator, optional
+        Distribute the k-points over the ranks of comm. Mmn, Umat and Umat_opt
+        hold only the local k-points; Amn, the eigenvalues and the windows are
+        kept on every rank. Only rank 0 writes files. The caller silences the
+        other ranks and calls comm.Abort() on an exception (see main()).
+    snap_kp : bool, optional
+        Snap the k-points of prefix.nnkp to the exact i/mp_grid rationals of the
+        Monkhorst-Pack grid (default: True).
+    output_dir : str, optional
+        Directory for prefix_hr.dat, prefix_tb.dat, prefix_u.mat and
+        prefix_u_dis.mat, made when they are written. Default: symwan, or
+        symwan_sa with lsite_sym, in the directory of prefix.
+    """
+
+    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False):
+        self.log = log or logging.getLogger(__name__)
+        if not self.log.handlers:
+            # Determine log level
+            if log_level is None:
+                level = logging.INFO
+            elif isinstance(log_level, str):
+                level = getattr(logging, log_level.upper(), logging.INFO)
+            else:
+                level = log_level
+            logging.basicConfig(level=level, handlers=[_ConsoleHandler()])
+        _section("Input")
+        self.log.debug(f"Initializing Wannierize with prefix={prefix}, lsym={lsym}, lsite_sym={lsite_sym}")
+        self.prefix = prefix
+        self.time = TimeData(log=self.log)
+        self.time.start_clock("input")
+        self.win = Win(prefix, log=self.log)
+        self.log.debug(f"Loaded win: num_wann={self.win.num_wann}")
+        self.snap_kp = snap_kp
+        self.nnkp = Nnkp(prefix + ".nnkp", log=self.log, snap_kp=snap_kp)
+        self.log.debug(f"Loaded nnkp: nk={self.nnkp.nk}, nb={self.nnkp.nb}, num_wann={self.nnkp.num_wann}")
+        self.kd = KDist(self.nnkp.nk, comm)
+        if not self.kd.serial:
+            self.log.info("k-points distributed over %d MPI ranks, %d to %d per rank",
+                          self.kd.size, min(self.kd.counts), max(self.kd.counts))
         self.lsym = lsym
         self.lsite_sym = lsite_sym
+        # H(R) also by its irreducible blocks (hr_irr.py), for -S only
+        if write_hr_irr and not lsite_sym:
+            raise ValueError("--write-hr-irr needs -S: only symmetry-adapted Wannier "
+                             "functions transform into each other")
+        if write_hr_irr:
+            from symwannier import hr_irr
+            hr_irr._h5py()      # fail early if h5py is missing
+        self.write_hr_irr = write_hr_irr
         self.prec = prec
+        self.projectability_disentangle = self.win.dis_froz_proj
         if self.lsite_sym:
             self.lsym = True
 
         if self.lsym:
-            self.time.start_clock("sym read")
-            self.sym = Sym(file_sym=prefix + ".isym", nnkp=self.nnkp)
-            self.time.stop_clock("sym read")
+            with self.time.clock("read sym"):
+                self.sym = Sym(file_sym=prefix + ".isym", nnkp=self.nnkp, log=self.log)
+            self.log.debug(f"Loaded symmetry: nsym={len(self.sym.s)}")
             ext = 'i'
         else:
             self.sym = None
             ext = ''
 
-        self.time.start_clock("mmn read")
-        mmn = Mmn(file_mmn = prefix+"." + ext + "mmn", nnkp=self.nnkp, sym=self.sym)
-        self.time.stop_clock("mmn read")
+        with self.time.clock("read mmn"):
+            mmn = Mmn(file_mmn = prefix+"." + ext + "mmn", nnkp=self.nnkp, sym=self.sym, log=self.log, kd=self.kd)
+        self.log.debug(f"Loaded Mmn: shape={mmn.mmn.shape}")
 
         self.mmn0 = mmn.mmn
         self.num_bands = mmn.num_bands
-        self.num_wann = self.nnkp.num_wann
+        if self.num_bands != self.win.num_bands:
+            raise ValueError("{} has {} bands, but num_bands = {} in {}.win (num_bands defaults "
+                             "to num_wann and does not count exclude_bands)".format(prefix + "." + ext + "mmn", self.num_bands, self.win.num_bands, prefix))
+        self.num_wann = self.win.num_wann
         self.nk = self.nnkp.nk
         self.kpts = self.nnkp.kpoints
         self.nb = self.nnkp.nb
         self.bvec = self.nnkp.bvec
         self.wb = self.nnkp.wb
-        self.kb2k = mmn.kb2k   # index of k+b
+        self.kb2k = mmn.kb2k   # index of k+b, for every k-point of the mesh
+        # U(k+b) for the local k-points, wherever k+b is held
+        self._kb_plan = self.kd.plan(self.kd.local(self.kb2k))
 
-        self.time.start_clock("amn read")
-        self.amn = Amn(prefix+"." + ext + "amn", nnkp=self.nnkp, sym=self.sym)
-        self.time.stop_clock("amn read")
-        self.eig = Eig(prefix+"." + ext + "eig", sym=self.sym)
+        with self.time.clock("read amn"):
+            self.amn = Amn(prefix+"." + ext + "amn", nnkp=self.nnkp, sym=self.sym, log=self.log)
+        with self.time.clock("read eig"):
+            self.eig = Eig(prefix+"." + ext + "eig", sym=self.sym, log=self.log)
+        self.log.debug(f"Loaded Amn: shape={self.amn.amn.shape}, Eig: shape={self.eig.eig.shape}")
+
+        # the expansion cannot reproduce a band whose degenerate multiplet is cut by
+        # num_bands; run() checks for them once the outer window is known
+        self._mmn_for_band_check = mmn if self.sym is not None else None
+        self._setup_guide_centres()
+
+        # projectability p_mk = sum_n |<psi_mk|g_n>|^2
+        self.projectability = np.einsum(
+            "knm,knm->kn", self.amn.amn, np.conj(self.amn.amn), optimize=True
+        ).real
+        if not np.all(np.isfinite(self.projectability)):
+            raise ValueError("Amn contains NaN or inf")
+        proj_log = self.log.info if self.projectability_disentangle else self.log.debug
+        # p_mk > 1 shows that the projections are not orthonormal, and then the
+        # thresholds dis_proj_min and dis_proj_max have no meaning
+        self.projectability_orthonormal = np.max(self.projectability) <= 1 + 1e-6
+        if not self.projectability_orthonormal:
+            proj_log(
+                "projectability reaches %.3f, so the projections are not orthonormal; "
+                "only the energy windows are meaningful for this calculation",
+                np.max(self.projectability))
+        self._validate_inputs()
         self.Umat_opt = None
 
-        self.file_hr_dat = prefix + "_py_hr.dat"
-        self.file_tb_dat = prefix + "_py_tb.dat"
+        # default: symwan/ (symwan_sa/ with -S) next to the inputs
+        if output_dir is None:
+            output_dir = default_output_dir(prefix, self.lsite_sym)
+        self.output_dir = output_dir
+        seedname = os.path.join(output_dir, os.path.basename(prefix))
+        self.file_hr_dat = seedname + "_hr.dat"
+        self.file_hr_irr = seedname + "_hr_irr.h5"
+        self.file_tb_dat = seedname + "_tb.dat"
+        self.file_u_mat = seedname + "_u.mat"
+        self.file_u_dis_mat = seedname + "_u_dis.mat"
+        self.file_chk = seedname + ".chk"
+        self.file_band = seedname + "_band"
+        self.file_wsvec = seedname + "_wsvec.dat"
+        self.file_centres_xyz = seedname + "_centres.xyz"
+        self.file_json = seedname + ".json"
 
         self.disentangle = (self.num_bands > self.num_wann)
 
-        self.omega_thr = 1e-8    # threshold for wannierization
-        self.womega_thr = 1e-10  # threshold for disentanglement
+        if minimizer not in ("sd", "cg", "lbfgs"):
+            raise ValueError("minimizer must be 'sd', 'cg' or 'lbfgs', not {!r}".format(minimizer))
+        self.minimizer = minimizer
+        # the minimization stops when the gradient, root mean square over the
+        # k-points of dOmega/dW(k) (A^2 per radian), falls below this
+        self.grad_thr = 1e-4
+        self.lbfgs_memory = 10   # steps the L-BFGS minimization remembers
+        self.num_cg_steps = 5    # conjugate steps between restarts, wannier90's default
+        # the centers and spreads are printed at the start and the end, and every
+        # num_print_cycles iterations when the win file asks for it
+        self.num_print_cycles = self.win.num_print_cycles
+        self._written = []       # output files, for the summary at the end
+        self._dis_history = []   # (iteration, Omega_I, delta) of dis_extract
+        self._dis_converged = None
+        self._history = []       # (iteration, Omega, Omega_I, Omega_D, Omega_OD, gradient)
+        self._min_status = None  # "converged", "stalled" or "not converged"
+        self.time.stop_clock("input")
 
     def run(self):
-        """
-        main subroutine
-        """
+        """Disentangle, minimize the spread and write the output files."""
+        self._written, self._dis_history, self._history = [], [], []
+        self._dis_converged = self._min_status = None
+        # with disentanglement, the band check needs the outer window
+        if not self.disentangle:
+            self.check_unreproduced_bands()
+        self._print_parameters()
         # disentanglement. minimize omega_I
         if self.disentangle:
-            self.dis_window()
-            self.dis_project()
-            self.dis_extract()
+            _section("Disentanglement")
+            with self.time.clock("disentanglement"):
+                with self.time.clock("window"):
+                    if self.projectability_disentangle:
+                        self.dis_window_projectability()
+                    else:
+                        self.dis_window()
+                    self.check_unreproduced_bands()
+                with self.time.clock("projection"):
+                    self.dis_project()
+                with self.time.clock("iterations"):
+                    self.dis_extract()
 
-        # minimize omega_tot
-        self.wannierization()
+        # minimize omega_tot, show the final spreads and write hr.dat; the final
+        # U and its spreads are timed as the last part of the minimization
+        # (post_process stops the clock)
+        with self.time.clock("spread minimization"):
+            self.wannierization()
+            self.post_process()
 
-        # show final spreads and write hr.dat
-        self.post_process()
+    def check_unreproduced_bands(self):
+        """Report the bands the symmetry expansion does not reproduce (Mmn.check_bands).
+
+        Warns if such bands are used (inside the outer window, or any band without
+        disentanglement). With disentanglement, call dis_window() or
+        dis_window_projectability() first.
+        """
+        mmn = self._mmn_for_band_check
+        self._band_ceiling = None   # every band below it reproduced (Mmn.check_bands)
+        if mmn is None:
+            return
+        window, used = None, None
+        if self.disentangle:
+            if not hasattr(self, "index_win"):
+                raise RuntimeError("check_unreproduced_bands needs the outer window: "
+                                   "call dis_window() or dis_window_projectability() first")
+            window = (self.win.dis_win_min,
+                      self.win.dis_win_max if self.win.has_dis_win_max else None)
+            used = self.index_win
+        _, self._band_ceiling = mmn.check_bands(eig=self.eig.eig, window=window, used=used)
 
     def wannierization(self):
         """
         wannierization procedure
         """
-        self.init_Umat_and_Mmn()
+        self.log.debug("Starting wannierization loop")
+        _section("Spread minimization")
+        with self.time.clock("initial U"):
+            self.init_Umat_and_Mmn()
 
         omega = self.calc_omega(self.mmn)
-        print("! Initial:  omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
+        self.log.debug(f"Initial omega_tot = {omega:.8f}")
+        _print("  initial centers and spreads")
         self.show_spreads()
-        converged = False
-        for i in range(self.win.num_iter):
-            self.time.start_clock("wannierization")
-            omega_prev = omega
-            dw = self.calc_dw()
-            omega = self.update_mmn(dw, omega)
-            print("! {:5d}-th  omega_tot = {:15.8f}    time: {:12.6f}".format(i+1, omega, self.time.get_time()))
-            self.show_spreads()
-            self.calc_omega_detail(self.mmn)
+        _print("! Initial:  omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
+        _print()
+        _print("  {:>4s}  {:>17s}  {:>10s}  {:>10s}  {:>9s}".format("iter", "Omega [Ang^2]", "change", "gradient", "time [s]"))
+        self._print_iteration(0, omega, None, None)
+        self._reset_minimizer()
+        with self.time.clock("minimization"):
+            self._min_status = "not converged" if self.win.num_iter > 0 else "not run"
+            n_done = 0
+            changes = []    # of Omega, for conv_window
+            for i in range(self.win.num_iter):
+                self.log.debug(f"Wannierization iteration {i+1}/{self.win.num_iter}")
+                omega_prev = omega
+                with self.time.clock("gradient"):
+                    dw = self.calc_dw()
+                with self.time.clock("step"):
+                    omega = self.update_mmn(dw, omega)
+                if self._converged:
+                    self.log.debug("Wannierization converged")
+                    self._min_status = "converged"
+                    _print("  converged after {} iterations (gradient {:.2e} < {:.1e} Ang^2)".format(
+                        n_done, self.grad_norm, self.grad_thr))
+                    break
+                if self._stalled:
+                    self._min_status = "stalled"
+                    _print("  stopped after {} iterations: no step lowers the spread (gradient {:.2e} Ang^2)".format(
+                        n_done, self.grad_norm))
+                    break
+                n_done = i + 1
+                self.log.debug(f"Iteration {i+1}: omega_tot = {omega:.8f}, delta_omega = {abs(omega - omega_prev):.2e}, gradient = {self.grad_norm:.2e}")
+                self._print_iteration(i + 1, omega, omega_prev, self.grad_norm)
+                if self.num_print_cycles and (i + 1) % self.num_print_cycles == 0:
+                    _print("  centers and spreads at iteration {}".format(i + 1))
+                    self.show_spreads()
+                # wannier90's test (wann_main, internal_test_convergence), for conv_window > 1
+                changes.append(omega - omega_prev)
+                window = self.win.conv_window
+                if window > 1 and len(changes) >= window and all(abs(d) <= self.win.conv_tol for d in changes[-window:]):
+                    self._min_status = "converged"
+                    _print("  converged after {} iterations: the change of Omega < {:.1e} Ang^2 over {} iterations".format(
+                        n_done, self.win.conv_tol, window))
+                    break
+        if self._min_status == "not converged" and self.win.num_iter > 0:
+            self.log.warning("the spread did not converge in num_iter = %d iterations "
+                             "(gradient %.2e, threshold %.1e Ang^2)",
+                             self.win.num_iter, self.grad_norm, self.grad_thr)
+        _print("! Final:    omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
 
-            converged = np.abs(omega - omega_prev) < self.omega_thr
-            if converged:
-                print("  convergence has been achieved")
-                break
-            self.time.stop_clock("wannierization")
-        print("! Final:    omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
+    def _print_iteration(self, i, omega, omega_prev, grad_norm):
+        """One row of the minimization table; the spread decomposed goes to prefix.json."""
+        omega_i, omega_d, omega_od = self.calc_omega_detail(self.mmn)
+        self._history.append((i, omega, omega_i, omega_d, omega_od, grad_norm))
+        _print("  {:4d}  {:17.10f}  {:>10s}  {:>10s}  {:9.2f}".format(
+            i, omega,
+            "-" if omega_prev is None else "{:.2e}".format(omega - omega_prev),
+            "-" if grad_norm is None else "{:.2e}".format(grad_norm),
+            self.time.get_time()))
+
+    def _mode(self):
+        if self.lsite_sym:
+            return "symmetry-adapted (-S)"
+        if self.lsym:
+            return "irreducible BZ (-s)"
+        return "full BZ"
+
+    def _print_parameters(self):
+        """The parameters of the run, before it starts."""
+        _section("Parameters")
+        mesh = "{} x {} x {} ({} k-points".format(*self.win.mp_grid, self.nk)
+        if self.sym is not None:
+            mesh += ", {} irreducible".format(len(self.sym.irr_kpoints))
+        rows = [("mode", self._mode()),
+                ("num_wann", self.num_wann),
+                ("num_bands", self.num_bands),
+                ("k-mesh", mesh + ")")]
+        if self.sym is not None:
+            rows.append(("symmetry", "{} operations".format(len(self.sym.s))))
+        if self.disentangle:
+            outer = _window(self.win.dis_win_min, self.win.dis_win_max)
+            frozen = (_window(self.win.dis_froz_min, self.win.dis_froz_max)
+                      if self.win.has_dis_froz_window else None)
+            if self.projectability_disentangle:
+                # dis_froz_proj: the energies only bound the windows, which the
+                # projectability decides
+                outer += ", projectability >= dis_proj_min" + (
+                    ", or " + frozen if frozen is not None else "")
+                frozen = ("inside the outer window, projectability >= dis_proj_max"
+                          + (" or " + frozen if frozen is not None else ""))
+            rows += [("disentanglement", "projectability (dis_froz_proj)" if self.projectability_disentangle else "energy windows"),
+                     ("outer window", outer)]
+            # without dis_froz_max there is no frozen window
+            if frozen is not None:
+                rows.append(("frozen window", frozen))
+            rows += [("dis_num_iter", self.win.dis_num_iter),
+                     ("dis convergence", "|delta| < {:.1e} over {} iterations".format(
+                         self.win.dis_conv_tol, self.win.dis_conv_window))]
+        else:
+            rows.append(("disentanglement", "none"))
+        rows += [("minimizer", self.minimizer),
+                 ("num_iter", self.win.num_iter),
+                 ("convergence", "gradient < {:.1e} Ang^2".format(self.grad_thr)
+                  + (", or the change of Omega < {:.1e} Ang^2 over {} iterations".format(
+                      self.win.conv_tol, self.win.conv_window) if self.win.conv_window > 1 else "")),
+                 ("output", os.path.join(self.output_dir, ""))]
+        if self.kd.size > 1:
+            rows.append(("MPI ranks", self.kd.size))
+        for key, value in rows:
+            _print("  {:<17s} {}".format(key, value))
+        # every keyword read from the win file, with the value used, and those not read
+        _print("  {}:".format(os.path.basename(self.win.file_win)))
+        for key, value, given in self.win.settings():
+            _print("    {:<26s} {}{}".format(key, value, "" if given else "  (default)"))
+        not_read = self.win.not_read()
+        note = ""
+        if "write_hr" in not_read or "write_tb" in not_read:
+            note = " (hr.dat and tb.dat are always written)"
+        _print("  ignored keywords of {}: {}{}".format(
+            os.path.basename(self.win.file_win), ", ".join(not_read) if not_read else "none", note))
 
     def post_process(self):
-        if self.disentangle:
-            self.Umat = np.einsum("kmn,knp->kmp", self.Umat_opt, self.Umat, optimize=True)
+        """Show the final spreads and write the output files."""
+        self._final_spreads()
+        # started by run(), for the minimization and the final U
+        self.time.stop_clock("spread minimization")
+        self._write_output()
 
-        if self.lsite_sym:
-            Umat_irk = self.Umat[self.sym.iks2ik[:]]
-            Umat_irk = self.amn.symmetrize_Gk(Umat_irk)
-            self.Umat = self.amn.symmetrize_expand(Umat_irk)
+    def _final_spreads(self):
+        """The final U (with -S, symmetrized) and its centers and spreads."""
+        _section("Wannier functions")
+        with self.time.clock("final U"):
+            if self.disentangle:
+                self.Umat = np.einsum("kmn,knp->kmp", self.Umat_opt, self.Umat, optimize=True)
 
-        self.mmn = self.update_Mmn_by_Umat(self.mmn0, self.Umat)
-        self.calc_omega_detail(self.mmn)
-        self.show_spreads()
-        self.write_hr()
-        self.write_tb()
+            if self.lsite_sym:
+                Umat_irk = self.kd.allgather(self.Umat)[self.sym.iks2ik[:]]
+                self.log.info("symmetrization of the final U")
+                with self.time.clock("symmetrize U"):
+                    Umat_irk = self.amn.symmetrize_Gk(Umat_irk)
+                    self.Umat = self.kd.local(self.amn.symmetrize_expand(Umat_irk))
+                    # the average over G_k leaves U slightly non-unitary
+                    self.Umat = self.amn.nearest_unitary(self.Umat)
+
+            self.mmn = self.update_Mmn_by_Umat(self.mmn0, self.Umat)
+            # centers and spreads of the final U
+            self.calc_omega(self.mmn)
+            self.show_spreads()
+            self.omega_parts = self.calc_omega_detail(self.mmn)
+            _print()
+            for name, value in zip(("Omega_I", "Omega_D", "Omega_OD", "Omega"),
+                                   self.omega_parts + (sum(self.omega_parts),)):
+                _print("  {:<9s} {:15.10f} Ang^2".format(name, value))
+
+    def _write_output(self):
+        """Write the output files and the timing."""
+        _section("Output")
+        with self.time.clock("output"):
+            for name, write, wanted in (
+                    ("hr.dat", self.write_hr, True),
+                    ("tb.dat", self.write_tb, True),
+                    ("wsvec.dat", self.write_wsvec, True),
+                    ("band", self.write_bands, self.win.bands_plot),
+                    ("u.mat", self.write_u_matrices, self.win.write_u_matrices),
+                    ("chk", self.write_chk, True),
+                    ("centres.xyz", self.write_xyz, self.win.write_xyz),
+                    # last: raises if H(R) is not symmetric
+                    ("hr_irr.h5", self.write_hr_irr_file, self.write_hr_irr),
+                    ("json", self.write_json, True)):
+                if wanted:
+                    with self.time.clock(name):
+                        write()
+        self.log.info("Output written to %s", os.path.join(self.output_dir, ""))
+        for file_name in self._written:
+            self.log.info("  %s", os.path.basename(file_name))
+        _section("Timing [s]")
         self.time.show_all()
 
+    def write_json(self):
+        """Write prefix.json: the parameters, the convergence and the result of the run.
+
+        For scripts, which then need not parse the log. Lengths in Angstrom,
+        spreads in Angstrom^2, energies in eV; a window bound that is not set is null.
+        In the minimization history, "gradient" is the RMS gradient at the start of
+        the step that led to the iteration (null for iteration 0); "status" is
+        "converged", "stalled", "not converged" or "not run" (num_iter = 0). In the
+        disentanglement history, "delta" is the quantity the iteration stops on, not
+        the change from the previous iteration; "converged" is null for
+        dis_num_iter = 0. "files" lists the files written by the calculation; the
+        log of the command line, prefix.log, is not among them.
+        """
+        if not self.kd.is_root:
+            return
+        version = _version()
+        win = self.win
+        parameters = {
+            "mode": self._mode(),
+            "num_wann": int(self.num_wann),
+            "num_bands": int(self.num_bands),
+            "mp_grid": [int(x) for x in win.mp_grid],
+            "num_kpoints": int(self.nk),
+            "num_irreducible_kpoints": None if self.sym is None else len(self.sym.irr_kpoints),
+            "num_symmetry_operations": None if self.sym is None else len(self.sym.s),
+            "disentanglement": (None if not self.disentangle else
+                                "projectability" if self.projectability_disentangle else "energy windows"),
+            "minimizer": self.minimizer,
+            "num_iter": int(win.num_iter),
+            "gradient_threshold": self.grad_thr,
+            "conv_tol": float(win.conv_tol),
+            "conv_window": int(win.conv_window),
+            "snap_kp": bool(self.snap_kp),
+            "guiding_centres": self.guide_centres is not None,
+            # the win file as read: each keyword's value as given or the default used
+            "win": {key: {"value": value, "given": given} for key, value, given in win.settings()},
+            "win_not_read": win.not_read(),
+        }
+        if self.disentangle:
+            parameters.update({
+                "dis_win": _bounds(win.dis_win_min, win.dis_win_max),
+                "dis_froz": (_bounds(win.dis_froz_min, win.dis_froz_max)
+                             if win.has_dis_froz_window else None),
+                "dis_num_iter": int(win.dis_num_iter),
+                "dis_mix_ratio": float(win.dis_mix_ratio),
+                "dis_conv_tol": float(win.dis_conv_tol),
+                "dis_conv_window": int(win.dis_conv_window),
+            })
+            if self.projectability_disentangle:
+                # the thresholds used, from the win file or determined from the data
+                parameters["dis_proj_min"] = float(self.dis_proj_min_used)
+                parameters["dis_proj_max"] = float(self.dis_proj_max_used)
+        omega_i, omega_d, omega_od = (float(x) for x in self.omega_parts)
+        data = {
+            "program": "symWannier",
+            "version": version,
+            "git": _git_commit(),
+            "prefix": os.path.basename(self.prefix),
+            "written": datetime.datetime.now().isoformat(timespec="seconds"),
+            "units": {"length": "Ang", "spread": "Ang^2", "energy": "eV"},
+            "parameters": parameters,
+            "disentanglement": None if not self.disentangle else {
+                "converged": self._dis_converged,
+                "history": [{"iteration": i, "omega_i": float(w), "delta": float(c)}
+                            for i, w, c in self._dis_history],
+            },
+            "minimization": {
+                "status": self._min_status,
+                "history": [{"iteration": i, "omega": float(om), "omega_i": float(oi),
+                             "omega_d": float(od), "omega_od": float(ood),
+                             "gradient": None if g is None else float(g)}
+                            for i, om, oi, od, ood, g in self._history],
+            },
+            "wannier_functions": {
+                "centres": self.r.real.tolist(),
+                "spreads": self.spreads.real.tolist(),
+            },
+            "spread": {"omega_i": omega_i, "omega_d": omega_d, "omega_od": omega_od,
+                       "omega": omega_i + omega_d + omega_od},
+            "files": list(dict.fromkeys(os.path.basename(f) for f in self._written + [self.file_json])),
+        }
+        with self._open_output(self.file_json) as fp:
+            json.dump(data, fp, indent=1)
+            fp.write("\n")
+
+    def _validate_inputs(self):
+        if self.num_wann > self.num_bands:
+            raise ValueError("num_wann ({}) must not exceed num_bands ({})".format(self.num_wann, self.num_bands))
+
+        if self.mmn0.shape[0] != self.kd.nk_loc or self.mmn0.shape[1] != self.nnkp.nb:
+            raise ValueError("mmn shape {} inconsistent with nk={} or nb={}".format(self.mmn0.shape, self.kd.nk_loc, self.nnkp.nb))
+
+        if self.amn.nk != self.nnkp.nk:
+            raise ValueError("amn nk={} inconsistent with nnkp nk={}".format(self.amn.nk, self.nnkp.nk))
+
+        if self.eig.nk != self.nnkp.nk:
+            raise ValueError("eig nk={} inconsistent with nnkp nk={}".format(self.eig.nk, self.nnkp.nk))
+
     def show_spreads(self):
-        print("{:>8s},{:>46s},{:>16s}".format("WF num", "center in cartesian coords", "spread (A^2)"))
+        """Print the Wannier centers (Cartesian, Ang) and spreads (Ang^2)."""
+        _print("  {:>4s}  {:>10s}  {:>10s}  {:>10s}  {:>15s}".format("WF", "x [Ang]", "y [Ang]", "z [Ang]", "spread [Ang^2]"))
         for nw in range(self.num_wann):
-            print("  {0:6d}   ( {1[0]:12.6f}, {1[1]:12.6f}, {1[2]:12.6f} )  {2:15.8f}".format(nw+1, self.r[nw].real, self.spreads[nw].real))
+            r = np.round(self.r[nw].real, 6) + 0.0   # no "-0.000000"
+            _print("  {:4d}  {:10.6f}  {:10.6f}  {:10.6f}  {:15.8f}".format(nw + 1, r[0], r[1], r[2], self.spreads[nw].real))
+        r = np.round(np.sum(self.r.real, axis=0), 6) + 0.0
+        _print("  {:>4s}  {:10.6f}  {:10.6f}  {:10.6f}  {:15.8f}".format("sum", r[0], r[1], r[2], np.sum(self.spreads.real)))
 
     def update_Mmn_by_Umat(self, mmn, Umat):
+        """Transform overlap matrix Mmn by unitary rotation.
+        
+        Computes Mmn = U^k Mmn^(0) U^(k+b) following R1_Eq.(61).
+        
+        Parameters
+        ----------
+        mmn : ndarray, shape (nk, nb, num_bands, num_bands)
+            Overlap matrices between neighboring k-points.
+        Umat : ndarray, shape (nk, num_bands, num_wann)
+            Unitary rotation matrices at each k-point.
+        
+        Returns
+        -------
+        ndarray, shape (nk, nb, num_wann, num_wann)
+            Rotated overlap matrices.
         """
-        return Mmn = U^k Mmn^(0) U^(k+b)
-        """
-        #for k in range(self.nk):
-        #    assert np.allclose( np.matmul(Umat[:,:,k], np.transpose(np.conj(Umat[:,:,k]))), np.eye(self.num_bands) ), "Umat is not unitary for k = {}".format(k)
-        return np.einsum("klm, kblp, kbpn->kbmn", np.conj(Umat), mmn, Umat[self.kb2k[:,:],:,:], optimize=True) # Eq. (61)
+        # U^(k)dagger Mmn U^(k+b); U^(k+b) is fetched from the rank that holds k+b
+        Umat_dag = np.conj(Umat).swapaxes(1, 2)[:, None, :, :]
+        return np.matmul(np.matmul(Umat_dag, mmn), self._kb_plan.fetch(Umat))
 
     def init_Umat_and_Mmn(self):
         """
         initialize self.Umat (U^k) and calculate self.mmn (Mmn = U^k Mmn^(0) U^k+b)
         Mmn0 (input) -> Mmn1 (disentangle) -> Mmn
         """
+        self.log.debug(f"init_Umat_and_Mmn: disentangle={self.disentangle}")
         if self.disentangle:
-            print("  init Umatrix and Mmn using Umatrix_opt")
-            self.Umat = self.amn.Umat(index_win=self.index_win, Umat_opt=self.Umat_opt)
+            self.log.debug("init Umatrix and Mmn using Umatrix_opt")
+            # Amn.Umat symmetrizes through the irreducible k-points, so it needs
+            # Umat_opt on the whole mesh
+            Umat_opt = self.kd.allgather(self.Umat_opt)
+            self.Umat = self.kd.local(self.amn.Umat(index_win=self.index_win, Umat_opt=Umat_opt))
             self.mmn1 = self.update_Mmn_by_Umat(self.mmn0, self.Umat_opt)
             self.mmn = self.update_Mmn_by_Umat(self.mmn1, self.Umat)
-            self.calc_omega_detail(self.mmn)
 
         else:  # without disentangle
-            print("  init Umatrix and Mmn")
+            self.log.debug("init Umatrix and Mmn")
             if hasattr(self, "amn"):
-                self.Umat = self.amn.Umat()
+                self.Umat = self.kd.local(self.amn.Umat())
                 self.mmn1 = self.mmn0
                 self.mmn = self.update_Mmn_by_Umat(self.mmn1, self.Umat)
 
             else:
-                self.Umat = np.zeros([self.nk, self.num_bands, self.num_bands], dtype=complex)
+                self.Umat = np.zeros([self.kd.nk_loc, self.num_bands, self.num_bands], dtype=complex)
                 for n in range(self.num_bands):
                     self.Umat[:,n,n] = 1
                 self.mmn1 = self.mmn0
                 self.mmn = self.mmn1
 
-    def calc_omega(self, mmn):
-        """
-        calculate Omega = sum <r^2> - <r>^2
-        update self.r (<r>)
-        """
-        #r = 1j/self.nk * np.einsum("b,ba,nnkb->na", self.wb, self.bvec, self.mmn, optimize=True)
-        #r -= 1j * np.einsum("b,ba->a", self.wb, self.bvec)
-        #print("r = ", r)
-        mnn = np.einsum("kbnn->kbn", mmn, optimize=True)
-        imlnmnn = np.log(mnn).imag
-        r = -1/self.nk * np.einsum("b,ba,kbn->na", self.wb, self.bvec, imlnmnn, optimize=True)
+    def _setup_guide_centres(self):
+        """Set the centers that choose the branch of Im ln M_nn.
 
-        r2a = np.sum(self.wb)*self.nk - np.einsum("b,kbn,kbn->n", self.wb, mnn, np.conj(mnn), optimize=True)
-        r2b = np.einsum("b,kbn->n", self.wb, imlnmnn**2)
-        r2 = 1/self.nk * (r2a + r2b).real
-        self.r = r
+        The principal branch is correct only while |b.r| < pi, i.e. for centers
+        near the origin. As wannier90's guiding_centres, the branch is taken
+        closest to the projection centers. Default .true. (wannier90: .false.);
+        guiding_centres = .false. gives the principal branch.
+        """
+        self.guide_centres = None
+        if self.win.guiding_centres is False:
+            self.log.info("guiding centers: off (guiding_centres = .false.)")
+            return
+        centers = self.amn.projection_centers
+        if centers is None:
+            self.log.info("guiding centers: off (no projection centers)")
+            return
+        self.guide_centres = np.array(centers) @ self.nnkp.a      # crystal -> cartesian
+        self.log.info("guiding centers: on, at the projection centers")
+
+    def _imln_mnn(self, mnn):
+        """Im ln M_nn, on the branch closest to the guide centers."""
+        if self.guide_centres is None:
+            return np.log(mnn).imag
+        # the phase a Wannier function sitting on the guide center would have
+        pred = - np.einsum("ba,na->bn", self.bvec, self.guide_centres, optimize=True)
+        return pred[np.newaxis,:,:] + np.log(mnn * np.exp(-1j*pred)[np.newaxis,:,:]).imag
+
+    def calc_omega(self, mmn):
+        """Calculate total spread functional Omega.
         
-        self.spreads = r2 - np.sum(r[:,:].real**2, axis=1)
+        Computes Omega = sum_n [<r^2>_n - <r>_n^2] following R1_Eqs.(11,31,32).
+        Updates self.r (Wannier function centers) and self.spreads as side effects.
+        Caches mnn and imlnmnn for reuse in calc_omega_detail.
+        
+        Parameters
+        ----------
+        mmn : ndarray, shape (nk, nb, num_wann, num_wann)
+            Overlap matrices M^(k,b)_mn.
+        
+        Returns
+        -------
+        float
+            Total spread Omega (sum of individual spreads).
+        """
+        self.log.debug(f"calc_omega: mmn.shape={mmn.shape}")
+        # Cache for reuse in calc_omega_detail and calc_dw
+        self._cached_mnn = np.einsum("kbnn->kbn", mmn, optimize=True)
+        self._assert_nonzero_mnn(self._cached_mnn, "calc_omega")
+        self._cached_imlnmnn = self._imln_mnn(self._cached_mnn)
+        self._cached_r = -1/self.nk * self.kd.sum(np.einsum("b,ba,kbn->na", self.wb, self.bvec, self._cached_imlnmnn, optimize=True))
+        
+        r2a = np.sum(self.wb)*self.nk - self.kd.sum(np.einsum("b,kbn,kbn->n", self.wb, self._cached_mnn, np.conj(self._cached_mnn), optimize=True))
+        r2b = self.kd.sum(np.einsum("b,kbn->n", self.wb, self._cached_imlnmnn**2))
+        r2 = 1/self.nk * (r2a + r2b).real
+        self.r = self._cached_r
+        
+        self.spreads = r2 - np.sum(self.r[:,:].real**2, axis=1)
         return np.sum(self.spreads)
 
     def calc_omega_detail(self, mmn):
-        """
-        calculate OmegaI, Omega_D, Omega_OD
+        """Decompose spread into gauge-invariant (I), diagonal (D), and off-diagonal (OD) parts.
+        
+        Following R1_Eq.(13,18), Omega = OmegaI + OmegaD + OmegaOD.
+        Returns the three components.
+        Reuses cached mnn and imlnmnn from calc_omega if available.
+        
+        Parameters
+        ----------
+        mmn : ndarray, shape (nk, nb, num_wann, num_wann)
+            Overlap matrices M^(k,b)_mn.
         """
         mmn2 = np.einsum("kbmn,kbmn->kb", mmn, np.conj(mmn), optimize=True).real
-        OmegaI = np.einsum("b, kb->", self.wb, self.num_wann - mmn2, optimize=True)/self.nk
+        OmegaI = self.kd.sum(np.einsum("b, kb->", self.wb, self.num_wann - mmn2, optimize=True))/self.nk
 
         mnn2 = np.einsum("kbnn,kbnn->kb", mmn, np.conj(mmn), optimize=True).real
-        OmegaOD = np.einsum("b, kb->", self.wb, mmn2 - mnn2, optimize=True)/self.nk
+        OmegaOD = self.kd.sum(np.einsum("b, kb->", self.wb, mmn2 - mnn2, optimize=True))/self.nk
 
-        mnn = np.einsum("kbnn->kbn", mmn, optimize=True)
-        imlnmnn = np.log(mnn).imag
-        r = -1/self.nk * np.einsum("b,ba,kbn->na", self.wb, self.bvec, imlnmnn, optimize=True)
+        if hasattr(self, '_cached_mnn') and hasattr(self, '_cached_imlnmnn'):
+            mnn = self._cached_mnn
+            imlnmnn = self._cached_imlnmnn
+        else:
+            mnn = np.einsum("kbnn->kbn", mmn, optimize=True)
+            self._assert_nonzero_mnn(mnn, "calc_omega_detail")
+            imlnmnn = self._imln_mnn(mnn)
+        
+        r = -1/self.nk * self.kd.sum(np.einsum("b,ba,kbn->na", self.wb, self.bvec, imlnmnn, optimize=True))
         qn = imlnmnn + np.einsum("ba, na->bn", self.bvec, r, optimize=True)[np.newaxis,:,:]
-        OmegaD = np.einsum("b, kbn->", self.wb, qn**2, optimize=True)/self.nk
+        OmegaD = self.kd.sum(np.einsum("b, kbn->", self.wb, qn**2, optimize=True))/self.nk
 
-        print("  OmegaI  = {:15.10f}".format(OmegaI))
-        print("  OmegaD  = {:15.10f}".format(OmegaD))
-        print("  OmegaOD = {:15.10f}".format(OmegaOD))
+        return OmegaI, OmegaD, OmegaOD
 
     def calc_dw(self):
+        """Compute the gradient matrix G for steepest-descent update.
+        
+        Calculates the anti-Hermitian matrix dW(k) = G(k) following R1_Eq.(52),
+        used to update the unitary rotations in the direction of decreasing spread.
+        Reuses cached mnn, imlnmnn, r from calc_omega if available.
+        
+        Returns
+        -------
+        ndarray, shape (nk, num_wann, num_wann)
+            Gradient matrices dW(k), anti-Hermitian at each k-point.
         """
-        calculate G in R1_Eq.(52)
-        """
-        mnn = np.einsum("kbnn->kbn", self.mmn, optimize=True)
-        imlnmnn = np.log(mnn).imag
-        r = -1/self.nk * np.einsum("b,ba,kbn->na", self.wb, self.bvec, imlnmnn, optimize=True)
+        self.log.debug("calc_dw: computing gradient matrices")
+        if hasattr(self, '_cached_mnn') and hasattr(self, '_cached_imlnmnn') and hasattr(self, '_cached_r'):
+            mnn = self._cached_mnn
+            imlnmnn = self._cached_imlnmnn
+            r = self._cached_r
+        else:
+            mnn = np.einsum("kbnn->kbn", self.mmn, optimize=True)
+            self._assert_nonzero_mnn(mnn, "calc_dw")
+            imlnmnn = self._imln_mnn(mnn)
+            r = -1/self.nk * self.kd.sum(np.einsum("b,ba,kbn->na", self.wb, self.bvec, imlnmnn, optimize=True))
+        
         Rmn = np.einsum("kbmn,kbn->kbmn", self.mmn, np.conj(mnn), optimize=True)  # R1_Eq.(45)
         qn = imlnmnn + np.einsum("ba, na->bn", self.bvec, r, optimize=True)[np.newaxis,:,:] # R1_Eq.(47)
         T = np.einsum("kbmn, kbn->kbmn", self.mmn, qn/mnn, optimize=True)  # R1_Eq.(48,51)
@@ -225,80 +780,344 @@ class Wannierize:
         dw = 4/self.nk * np.einsum("b,kbmn->kmn", self.wb, AR - ST, optimize=True)  # R1_Eq.(52)
         return dw
 
+    def _assert_nonzero_mnn(self, mnn, context):
+        """Raise if some M_nn is zero (its logarithm is needed)."""
+        if np.any(mnn == 0):
+            count = np.count_nonzero(mnn == 0)
+            raise ValueError("{}: mnn contains {} zero elements; log undefined".format(context, count))
+
     def calc_expdw(self, dw):
+        """Compute matrix exponential exp(dW) via eigendecomposition.
+        
+        Since dW is anti-Hermitian, i*dW is Hermitian and can be diagonalized with real eigenvalues.
+        Then exp(dW) = V exp(-i*lambda) V^dagger.
+        
+        Parameters
+        ----------
+        dw : ndarray, shape (nk, num_wann, num_wann)
+            Anti-Hermitian gradient matrices.
+        
+        Returns
+        -------
+        ndarray, shape (nk, num_wann, num_wann)
+            Unitary matrices exp(dW(k)).
         """
-        calculate exp(dW) by diagonalizing i*dW  (i*dW is hermite)
-        """
-        expdw = np.zeros_like(dw)
-        for k in range(self.nk):
-            e, v = scipy.linalg.eigh(1j*dw[k,:,:])
-            #idw = np.einsum("ab,b,cb->ac", v, e, np.conj(v), optimize=True)
-            #assert np.allclose(idw, 1j*dw[:,:,k], atol=1e-5), np.sum(np.abs(idw - 1j*dw[:,:,k]))/np.sum(np.abs(idw))
-            expdw[k,:,:] = np.einsum("ab,b,cb->ac", v, np.exp(-1j*e), np.conj(v), optimize=True)
+        e, v = np.linalg.eigh(1j*dw)
+        exp_e = np.exp(-1j * e)  # (nk, num_wann)
+        expdw = np.einsum("kab,kb,kcb->kac", v, exp_e, np.conj(v), optimize=True)
         return expdw
 
+    def _ip(self, a, b):
+        """<A,B> = sum_k Re Tr(A_k^dagger B_k), over the whole mesh."""
+        return self.kd.sum(np.sum(np.real(np.conj(a) * b)))
+
+    def _reset_minimizer(self):
+        """Forget the L-BFGS history, at the start of the minimization."""
+        self._lbfgs_s, self._lbfgs_y = [], []
+        self._lbfgs_last = None          # (step, gradient) of the previous iteration
+        self._trial_step = 1.0          # trial step of the parabolic line search
+        self._converged = False          # the gradient fell below grad_thr
+        self._stalled = False            # no step along the direction lowered Omega
+        self.grad_norm = None            # rms over the k-points of dOmega/dW(k)
+        self._cg_dir = None              # conjugate gradients: previous direction,
+        self._cg_gg = None               # |gradient|^2 there,
+        self._cg_count = 0               # and conjugate steps since the last restart
+        if self.lsite_sym and not hasattr(self, "_tangent_symmetrizer"):
+            self._tangent_symmetrizer = _TangentSymmetrizer(self.sym, self.amn, self.kd)
+
+    def _symmetrize_tangent(self, d):
+        """With -S, project the direction onto symmetric rotations."""
+        if not self.lsite_sym:
+            return d
+        return self._tangent_symmetrizer(d)
+
+    def _omega_along(self, d, a):
+        """Omega at Umat exp(a d), with the rotations and overlaps it is evaluated at."""
+        umat = np.einsum("kmn, knl->kml", self.Umat, self.calc_expdw(a * d), optimize=True)
+        mmn = self.update_Mmn_by_Umat(self.mmn1, umat)
+        return self.calc_omega(mmn), umat, mmn
+
+    def _parabolic_step(self, d, omega, slope):
+        """wannier90's line search: Omega at a trial step, then the minimum of the
+        parabola through Omega(0), its slope and that value. Returns
+        (omega, umat, mmn, step) of the best point found, or None."""
+        a_t = self._trial_step
+        om_t, u_t, m_t = self._omega_along(d, a_t)
+        curv = 2 * (om_t - omega - slope * a_t) / a_t**2
+        if curv > 0:
+            a = -slope / curv
+            om, u, m = self._omega_along(d, a)
+            if om < min(omega, om_t):
+                self._trial_step = a
+                return om, u, m, a
+        if om_t < omega:
+            return om_t, u_t, m_t, a_t
+        a = a_t
+        for _ in range(30):
+            a *= 0.5
+            om, u, m = self._omega_along(d, a)
+            if om < omega:
+                self._trial_step = a
+                return om, u, m, a
+        return None
+
+    def _armijo_step(self, d, omega, slope):
+        """Quasi-Newton step 1, backtracking along a parabola until Omega falls
+        enough. Returns (omega, umat, mmn, step), or None."""
+        a = 1.0
+        while a > 1e-6:
+            om, u, m = self._omega_along(d, a)
+            if om <= omega + 1e-4 * a * slope:
+                return om, u, m, a
+            a = max(0.1 * a, min(0.5 * a, -slope * a * a / (2 * (om - omega - slope * a))))
+        return None
+
+    def _lbfgs_step(self, g, omega):
+        """L-BFGS: the direction from the last lbfgs_memory steps and gradients by
+        the two-loop recursion, the quasi-Newton step 1 with Armijo backtracking,
+        and wannier90's parabola on the first step and after a restart.
+        Returns (direction, step found or None)."""
+        if self._lbfgs_last is not None:
+            s_prev, g_prev = self._lbfgs_last
+            y = g - g_prev
+            sy = self._ip(s_prev, y)
+            if sy > 1e-12 * np.sqrt(self._ip(s_prev, s_prev) * self._ip(y, y)):
+                self._lbfgs_s.append(s_prev)
+                self._lbfgs_y.append(y)
+                if len(self._lbfgs_s) > self.lbfgs_memory:
+                    self._lbfgs_s.pop(0)
+                    self._lbfgs_y.pop(0)
+
+        # two-loop recursion
+        q = g.copy()
+        history = []
+        for s_i, y_i in zip(reversed(self._lbfgs_s), reversed(self._lbfgs_y)):
+            rho = 1 / self._ip(y_i, s_i)
+            a_i = rho * self._ip(s_i, q)
+            q -= a_i * y_i
+            history.append((rho, a_i, s_i, y_i))
+        if self._lbfgs_s:
+            q *= self._ip(self._lbfgs_s[-1], self._lbfgs_y[-1]) / self._ip(self._lbfgs_y[-1], self._lbfgs_y[-1])
+        for rho, a_i, s_i, y_i in reversed(history):
+            q += (a_i - rho * self._ip(y_i, q)) * s_i
+        d = self._symmetrize_tangent(-q)
+        slope = self._ip(g, d)
+        if slope >= 0:
+            # the history no longer gives a descent direction
+            self._lbfgs_s, self._lbfgs_y = [], []
+            d = -g
+            slope = self._ip(g, d)
+        if slope == 0:
+            return d, None
+
+        step = self._armijo_step(d, omega, slope) if self._lbfgs_s else None
+        if step is None:
+            if self._lbfgs_s:
+                self.log.debug("update_mmn: quasi-Newton step failed, dropping the history")
+                self._lbfgs_s, self._lbfgs_y = [], []
+                d = -g
+                slope = self._ip(g, d)
+            step = self._parabolic_step(d, omega, slope)
+        return d, step
+
+    def _cg_step(self, g, omega):
+        """Conjugate gradients as wannier90 does them: Fletcher-Reeves, restarted
+        to steepest descent after num_cg_steps conjugate steps, when the
+        coefficient exceeds 3 and when the direction stops descending; the parabolic
+        line search. Returns (direction, step found or None)."""
+        gg = self._ip(g, g)
+        beta = 0.0
+        if self._cg_dir is not None and self._cg_count < self.num_cg_steps and self._cg_gg > 0:
+            beta = gg / self._cg_gg
+            if beta > 3:
+                beta = 0.0
+        d = -g if beta == 0 else self._symmetrize_tangent(-g + beta * self._cg_dir)
+        slope = self._ip(g, d)
+        if slope >= 0:
+            beta, d = 0.0, -g
+            slope = self._ip(g, d)
+        self._cg_count = 0 if beta == 0 else self._cg_count + 1
+        self._cg_dir, self._cg_gg = d, gg
+        if slope == 0:
+            return d, None
+        return d, self._parabolic_step(d, omega, slope)
+
     def update_mmn(self, dw, omega):
-        """
-        calculate optimal alpha and update self.Umat (U^(k)) and self.mmn (Mmn)
-        return omega
-        """
-        Umat1 = np.einsum("kmn, knl->kml", self.Umat, self.calc_expdw(dw), optimize=True)  # R1_Eq.(60)
-        mmn1 = self.update_Mmn_by_Umat(self.mmn1, Umat1)
-        omega1 = self.calc_omega(mmn1)
+        """One step of the spread minimization.
 
-        Umat2 = np.einsum("kmn, knl->kml", self.Umat, self.calc_expdw(dw/2), optimize=True)  # R1_Eq.(60)
-        mmn2 = self.update_Mmn_by_Umat(self.mmn1, Umat2)
-        omega2 = self.calc_omega(mmn2)
+        dw is the descent direction at the current point, minus the gradient of
+        Omega in <A,B> = sum_k Re Tr(A_k^dagger B_k): along Umat exp(a d) the
+        slope at a = 0 is -<dw, d>. Three minimizers, chosen by self.minimizer:
 
-        # get optimum alpha from omega(alpha=0), omega(alpha=1/2)=omega2, omega(alpha=1)=omega1
-        if 2*omega + 2*omega1 - 4*omega2 < 0:
-            alpha = 0.01 if omega < omega1 else 1.0
+        "cg"     conjugate gradients, as wannier90 does them (Fletcher-Reeves,
+                 restarted every num_cg_steps), with wannier90's line search: Omega
+                 at a trial step, then the minimum of the parabola through Omega(0),
+                 its slope and that value; the trial step is the last step taken.
+                 The default.
+        "sd"     steepest descent along dw with the same line search; slow where
+                 the spread is badly conditioned.
+        "lbfgs"  L-BFGS, with the tangent vectors in the local frame of each
+                 Umat(k).
+
+        With -S, the gradient and the direction are projected onto symmetric
+        rotations, so that the minimization does not leave a symmetric saddle
+        point (e.g. the s, p, d orbitals of bcc Fe).
+
+        If the rms gradient over the k-points is below grad_thr, nothing moves and
+        self._converged is set; if no step lowers Omega, self._stalled is set.
+
+        Returns the new Omega; Umat, mmn and the centers and spreads are updated.
+        """
+        g = -self._symmetrize_tangent(dw)
+        # rms gradient per k-point (dw carries 1/N)
+        self.grad_norm = np.sqrt(self.nk * self._ip(g, g))
+        if self.grad_norm < self.grad_thr:
+            self._converged = True
+            return omega
+        if self.minimizer == "lbfgs":
+            d, step = self._lbfgs_step(g, omega)
+        elif self.minimizer == "cg":
+            d, step = self._cg_step(g, omega)
         else:
-            alpha = -(4*omega2-omega1-3*omega) /2/ (2*omega+2*omega1-4*omega2)
-            alpha = min(1, alpha)
-            alpha = max(0.01, alpha)
-        #print("{:10.5f} {:10.5f} {:10.5f} {:10.5f}".format(omega, omega2, omega1, alpha))
-
-        self.Umat = np.einsum("kmn, knl->kml", self.Umat, self.calc_expdw(alpha*dw), optimize=True)  # R1_Eq.(60)
-        #if self.lsite_sym:
-        #    self.Umat = self.amn.Umat_symmetrize(self.Umat, self.Umat_opt)
-        self.mmn = self.update_Mmn_by_Umat(self.mmn1, self.Umat)
-        omega = self.calc_omega(self.mmn)
-        return omega
+            d = -g
+            slope = self._ip(g, d)
+            step = self._parabolic_step(d, omega, slope) if slope < 0 else None
+        if step is None:
+            self.log.debug("update_mmn: no step lowers Omega")
+            self.calc_omega(self.mmn)
+            self._stalled = True
+            return omega
+        omega_new, self.Umat, self.mmn, a = step
+        self.log.debug(f"update_mmn ({self.minimizer}): step {a:.4g}, omega={omega_new:.8f}")
+        # refresh the caches of calc_dw and calc_omega_detail at the accepted point
+        omega_new = self.calc_omega(self.mmn)
+        self._lbfgs_last = (a * d, g)
+        return omega_new
 
     def dis_window(self):
-        # array with self.nband size
-        self.index_froz = (self.eig.eig > self.win.dis_froz_min) & (self.eig.eig < self.win.dis_froz_max)
-        self.index_win = (self.eig.eig > self.win.dis_win_min) & (self.eig.eig < self.win.dis_win_max)
+        """Define energy windows for disentanglement."""
+        # bounds included; no frozen window without dis_froz_max
+        self.index_win = (self.eig.eig >= self.win.dis_win_min) & (self.eig.eig <= self.win.dis_win_max)
+        if self.win.has_dis_froz_window:
+            self.index_froz = (self.index_win & (self.eig.eig >= self.win.dis_froz_min)
+                               & (self.eig.eig <= self.win.dis_froz_max))
+        else:
+            self.index_froz = np.zeros(self.eig.eig.shape, dtype=bool)
         self.index_nfroz = self.index_win & (~self.index_froz)
-        self.len_nfroz = np.array([ np.sum(self.index_nfroz[k,:]) for k in range(self.nk) ])
-        self.ndimwin = np.array([ np.sum(self.index_win[k,:]) for k in range(self.nk) ])
-        self.ndimfroz = np.array([ np.sum(self.index_froz[k,:]) for k in range(self.nk) ])
+        self.len_nfroz = np.sum(self.index_nfroz, axis=1)
+        self.ndimwin = np.sum(self.index_win, axis=1)
+        self.ndimfroz = np.sum(self.index_froz, axis=1)
+        self.log.debug(f"dis_window: ndimwin min={np.min(self.ndimwin)}, max={np.max(self.ndimwin)}, ndimfroz min={np.min(self.ndimfroz)}, max={np.max(self.ndimfroz)}")
+
+    def dis_window_projectability(self, dis_proj_max = None, dis_proj_min = None):
+        """Define disentanglement windows using projectability from Amn overlaps.
+
+        As wannier90's dis_windows_proj: within the outer energy window, states in
+        the frozen energy window or with p_mk >= dis_proj_max are frozen, and
+        states with p_mk < dis_proj_min are excluded.
+
+        The thresholds are the arguments, or those of the win file, or else
+        (dis_proj_auto) the lowest and highest multi-Otsu thresholds of all
+        projectabilities (_otsu_thresholds).
+        """
+        if not self.projectability_orthonormal:
+            raise ValueError(
+                "projectability disentanglement needs orthonormal projections, and "
+                "p_mk = sum_n |<psi_mk|g_n>|^2 reaches {:.3f} here. Use the atom_proj "
+                "interface of pw2wannier90, which orthonormalizes the projectors, or "
+                "the energy windows instead.".format(np.max(self.projectability)))
+
+        self.log.info("projectability windows (dis_froz_proj)")
+        win = self.win
+        for name, value in (("dis_proj_min", dis_proj_min), ("dis_proj_max", dis_proj_max)):
+            if value is not None and not 0 <= value <= 1:
+                raise ValueError("{} = {:g} is not in [0, 1]".format(name, value))
+        given_min, given_max = win.dis_proj_min, win.dis_proj_max
+        if (given_min is None) != (given_max is None):
+            raise ValueError("found {} but not {}: give both, or neither for dis_proj_auto".format(
+                *(("dis_proj_min", "dis_proj_max") if given_max is None
+                  else ("dis_proj_max", "dis_proj_min"))))
+        # each threshold from the argument, else the win file, else dis_proj_auto
+        thresholds = {}
+        for name, arg, given in (("dis_proj_max", dis_proj_max, given_max),
+                                 ("dis_proj_min", dis_proj_min, given_min)):
+            if arg is not None:
+                thresholds[name] = (arg, "argument")
+            elif given is not None:
+                thresholds[name] = (given, "win file")
+        if len(thresholds) < 2:
+            if not win.dis_proj_auto:
+                raise ValueError("dis_froz_proj with dis_proj_auto = .false. needs dis_proj_min and dis_proj_max")
+            classes = win.dis_proj_auto_num_classes
+            thr, classes_eff = _otsu_thresholds(self.projectability, classes)
+            if thr is None:
+                raise ValueError("dis_proj_auto: fewer than 3 distinct projectability clusters; "
+                                 "set dis_proj_min and dis_proj_max")
+            if classes_eff < classes:
+                self.log.info("  dis_proj_auto: only %d distinct projectability clusters; "
+                              "%d classes instead of %d", classes_eff, classes_eff, classes)
+            note = "dis_proj_auto: multi-Otsu, %d classes" % classes_eff
+            thresholds.setdefault("dis_proj_max", (thr[-1], note))
+            thresholds.setdefault("dis_proj_min", (thr[0], note))
+        for name in ("dis_proj_max", "dis_proj_min"):
+            _log_row(self.log, name, "%.4f" % thresholds[name][0], thresholds[name][1])
+        dis_proj_min, dis_proj_max = thresholds["dis_proj_min"][0], thresholds["dis_proj_max"][0]
+
+        if not 0 <= dis_proj_min <= dis_proj_max <= 1:
+            raise ValueError("projectability thresholds must satisfy 0 <= dis_proj_min <= dis_proj_max <= 1")
+
+        energy_outer = ((self.eig.eig >= self.win.dis_win_min) &
+                        (self.eig.eig <= self.win.dis_win_max))
+        energy_frozen = np.zeros_like(energy_outer)
+        if self.win.has_dis_froz_window:
+            energy_frozen = ((self.eig.eig >= self.win.dis_froz_min) &
+                             (self.eig.eig <= self.win.dis_froz_max))
+
+        self.dis_proj_min_used, self.dis_proj_max_used = dis_proj_min, dis_proj_max
+        self.index_froz = energy_outer & (energy_frozen | (self.projectability >= dis_proj_max))
+        self.index_win = energy_outer & (energy_frozen | (self.projectability >= dis_proj_min))
+        self.index_nfroz = self.index_win & (~self.index_froz)
+        self.len_nfroz = np.sum(self.index_nfroz, axis=1)
+        self.ndimwin = np.sum(self.index_win, axis=1)
+        self.ndimfroz = np.sum(self.index_froz, axis=1)
+        for name, n in (("frozen bands per k-point", self.ndimfroz),
+                        ("outer-window bands per k-point", self.ndimwin)):
+            _log_row(self.log, name, "%d to %d" % (np.min(n), np.max(n)), "mean %.2f" % np.mean(n))
 
     def dis_project(self):
-        """
-        calculate self.Umat_opt and update mmn0U from amn file
-        """
-        assert hasattr(self, "amn"), "file_amn is not specified"
-        self.Umat_opt = self.amn.Umat(index_win = self.index_win)  # Umat_opt[:num_bands, :num_wann, :nk]
+        """Calculate self.Umat_opt and update mmn0 from amn file."""
+        self.log.debug("dis_project: starting projection")
+        # window sizes, as checked in wannier90's dis_windows
+        if self.projectability_disentangle:
+            widen, narrow = "lower dis_proj_min, or widen dis_win_min / dis_win_max", \
+                            "raise dis_proj_max, or narrow dis_froz_min / dis_froz_max"
+        else:
+            widen, narrow = "widen dis_win_min / dis_win_max", "narrow dis_froz_min / dis_froz_max"
+        for k in range(self.kd.k0, self.kd.k0 + self.kd.nk_loc):
+            if self.ndimwin[k] < self.num_wann:
+                raise ValueError(
+                    "the outer window holds {} states at k-point {}, fewer than num_wann "
+                    "= {}; {}".format(self.ndimwin[k], k+1, self.num_wann, widen))
+            if self.ndimfroz[k] > self.num_wann:
+                raise ValueError(
+                    "the frozen window holds {} states at k-point {}, more than num_wann "
+                    "= {}; {}".format(self.ndimfroz[k], k+1, self.num_wann, narrow))
+        # Umat_opt[:nk_loc, :num_bands, :num_wann], this rank's block of k-points
+        self.Umat_opt = self.kd.local(self.amn.Umat(index_win = self.index_win, what="initial U_dis")).copy()
 
         # dis_proj_froz in wannier90
         # wannier90 uses ortho-fix which is not implemented here
-        for k in range(self.nk):
+        for kl in range(self.kd.nk_loc):
+            k = self.kd.k0 + kl   # index_win, index_froz and ndimfroz cover the whole mesh
             # cqpq = Q_inner P_G Q_inner in R2_Eq.(27)
-            Umatk = self.Umat_opt[k,self.index_win[k,:],:]
+            Umatk = self.Umat_opt[kl,self.index_win[k,:],:]
             lnfroz = (~self.index_froz[ k, self.index_win[k,:] ]).astype(int)
             cqpq = np.einsum("m,ml,nl,n->mn", lnfroz, Umatk, np.conj(Umatk), lnfroz, optimize=True)
-            # check hermiticity
-            #assert np.sum(np.abs(cqpq - np.transpose(np.conj(cqpq)))) < 1e-5  # check hermiticity
 
             e, v = scipy.linalg.eigh(-cqpq)  # "-" sign for descending order
-            self.Umat_opt[k,:,:] = 0
-            self.Umat_opt[k, self.index_froz[k,:], :self.ndimfroz[k]] = np.identity(self.ndimfroz[k])
-            self.Umat_opt[k, self.index_win[k,:], self.ndimfroz[k]:self.num_wann] = v[:, :self.num_wann - self.ndimfroz[k]]
-
-            # check unitary
-            #assert np.allclose( np.matmul(np.transpose(np.conj(self.Umat_opt[:,:,k])), self.Umat_opt[:,:,k]), np.eye(self.num_wann) )
+            self.Umat_opt[kl,:,:] = 0
+            self.Umat_opt[kl, self.index_froz[k,:], :self.ndimfroz[k]] = np.identity(self.ndimfroz[k])
+            self.Umat_opt[kl, self.index_win[k,:], self.ndimfroz[k]:self.num_wann] = v[:, :self.num_wann - self.ndimfroz[k]]
 
         self.update_mmn0U()
 
@@ -306,7 +1125,7 @@ class Wannierize:
         """
         update mmn0U = mmn0[num_bands, num_win] x Umat_opt[num_win, num_wann]
         """
-        self.mmn0U = np.einsum("kbml, kbln->kbmn", self.mmn0, self.Umat_opt[self.kb2k[:,:],:,:], optimize=True) # Eq. (61)
+        self.mmn0U = np.matmul(self.mmn0, self._kb_plan.fetch(self.Umat_opt))  # Eq. (61)
 
     def init_zmatrix(self):
         """
@@ -317,121 +1136,299 @@ class Wannierize:
         """
         # mu = mmn0[num_bands, num_win] x Umat_opt[num_win, num_wann]
         # zmat = mu x mu^\dagger
-        zmat_froz = np.zeros([self.nk, self.num_bands, self.num_bands], dtype=complex)
-        zmat_nfroz = np.zeros([self.nk, self.num_bands, self.num_bands], dtype=complex)
-        #for k in range(self.nk):
-        #    mmn0U_froz = np.compress(self.index_froz[k,:], self.mmn0U[k,:,:,:], axis=1)
-        #    zmat_froz[k, :self.ndimfroz[k], :self.ndimfroz[k]] = np.einsum("b, bml, bnl->mn", self.wb, mmn0U_froz, np.conj(mmn0U_froz), optimize=True)
-        #    mmn0U_nfroz = np.compress(self.index_nfroz[k,:], self.mmn0U[k,:,:,:], axis=1)
-        #    zmat_nfroz[k, :self.len_nfroz[k], :self.len_nfroz[k]] = np.einsum("b, bml, bnl->mn", self.wb, mmn0U_nfroz, np.conj(mmn0U_nfroz), optimize=True)
-        zmat = np.einsum("b, kbml, kbnl->kmn", self.wb, self.mmn0U, np.conj(self.mmn0U), optimize=True)
-        for k in range(self.nk):
-            zmat_froz[k,:self.ndimfroz[k],:self.ndimfroz[k]] = zmat[k, self.index_froz[k,:], :][:, self.index_froz[k,:]]
-            zmat_nfroz[k,:self.len_nfroz[k],:self.len_nfroz[k]] = zmat[k, self.index_nfroz[k,:], :][:, self.index_nfroz[k,:]]
+        nk_loc = self.kd.nk_loc
+        zmat_froz = np.zeros([nk_loc, self.num_bands, self.num_bands], dtype=complex)
+        zmat_nfroz = np.zeros([nk_loc, self.num_bands, self.num_bands], dtype=complex)
+        # zmat[k,m,n] = sum_{b,l} wb[b] mu[k,b,m,l] conj(mu[k,b,n,l]); contract over (b,l) with batched matmul
+        mu = self.mmn0U.transpose(0, 2, 1, 3).reshape(nk_loc, self.num_bands, -1)
+        mu_wb = (self.mmn0U * self.wb[None, :, None, None]).transpose(0, 2, 1, 3).reshape(nk_loc, self.num_bands, -1)
+        zmat = np.matmul(mu_wb, np.conj(mu).swapaxes(1, 2))
+        for kl in range(nk_loc):
+            k = self.kd.k0 + kl
+            zmat_froz[kl,:self.ndimfroz[k],:self.ndimfroz[k]] = zmat[kl, self.index_froz[k,:], :][:, self.index_froz[k,:]]
+            zmat_nfroz[kl,:self.len_nfroz[k],:self.len_nfroz[k]] = zmat[kl, self.index_nfroz[k,:], :][:, self.index_nfroz[k,:]]
 
         return zmat_froz, zmat_nfroz
 
     def calc_womegaI(self):
-        mmn = np.einsum("kml,kbmn->kbln", np.conj(self.Umat_opt), self.mmn0U, optimize=True)
-        return self.num_wann * np.sum(self.wb) - np.einsum("b,kbmn,kbmn->", self.wb, mmn, np.conj(mmn), optimize=True).real/self.nk
+        mmn = np.matmul(np.conj(self.Umat_opt).swapaxes(1, 2)[:, None, :, :], self.mmn0U)
+        return self.num_wann * np.sum(self.wb) - self.kd.sum(np.einsum("b,kbmn,kbmn->", self.wb, mmn, np.conj(mmn), optimize=True)).real/self.nk
 
     def dis_extract(self):
+        _print()
+        # delta = Omega_I(previous Z) / Omega_I - 1, as in wannier90
+        _print("  {:>4s}  {:>17s}  {:>11s}  {:>9s}".format("iter", "Omega_I [Ang^2]", "delta", "time [s]"))
+        converged = False
         for i in range(self.win.dis_num_iter):
-            zmat_froz, zmat_nfroz = self.init_zmatrix()
-            if not i == 0:
-                # update zmatrix
-                zmat_nfroz = self.win.dis_mix_ratio * zmat_nfroz + (1-self.win.dis_mix_ratio) * zmat_nfroz_old
+            with self.time.clock("Z matrix"):
+                zmat_froz, zmat_nfroz = self.init_zmatrix()
+                if not i == 0:
+                    # update zmatrix
+                    zmat_nfroz = self.win.dis_mix_ratio * zmat_nfroz + (1-self.win.dis_mix_ratio) * zmat_nfroz_old
 
-            wkomegaI1 = self.num_wann * np.sum(self.wb) * np.ones([self.nk])
+            # zmat_froz is zero outside the frozen block, so the full trace equals the block trace
+            wkomegaI1 = self.num_wann * np.sum(self.wb) - np.trace(zmat_froz, axis1=1, axis2=2).real
 
-            for k in range(self.nk):
-                wkomegaI1[k] -= np.trace(zmat_froz[k, :self.ndimfroz[k], :self.ndimfroz[k]]).real
+            with self.time.clock("diagonalize Z"):
+                for kl in range(self.kd.nk_loc):
+                    k = self.kd.k0 + kl
+                    # Here, we consider -Z because we need eigvals of Z in descending order
+                    e, v = scipy.linalg.eigh(-zmat_nfroz[kl, :self.len_nfroz[k], :self.len_nfroz[k]])
+                    e = -e
+                    wkomegaI1[kl] -= np.sum( e[:(self.num_wann-self.ndimfroz[k])] )
 
-            for k in range(self.nk):
-                # Here, we consider -Z because we need eigvals of Z in descending order
-                e, v = scipy.linalg.eigh(-zmat_nfroz[k, :self.len_nfroz[k], :self.len_nfroz[k]])
-                e = -e
-                wkomegaI1[k] -= np.sum( e[:(self.num_wann-self.ndimfroz[k])] )
-
-                self.Umat_opt[k, self.index_win[k,:], self.ndimfroz[k]:self.num_wann] = 0
-                self.Umat_opt[k, self.index_nfroz[k,:], self.ndimfroz[k]:self.num_wann] = v[:,:self.num_wann-self.ndimfroz[k]]
-
-                # check unitary
-                #assert np.allclose( np.matmul(np.transpose(np.conj(self.Umat_opt[:,:,k])), self.Umat_opt[:,:,k]), np.eye(self.num_wann) )
-            self.update_mmn0U()
+                    self.Umat_opt[kl, self.index_win[k,:], self.ndimfroz[k]:self.num_wann] = 0
+                    self.Umat_opt[kl, self.index_nfroz[k,:], self.ndimfroz[k]:self.num_wann] = v[:,:self.num_wann-self.ndimfroz[k]]
+            with self.time.clock("update Mmn"):
+                self.update_mmn0U()
             
-            womegaI1 = np.sum(wkomegaI1)/self.nk
+            womegaI1 = self.kd.sum(np.sum(wkomegaI1))/self.nk
 
-            womegaI = self.calc_womegaI()
+            with self.time.clock("Omega_I"):
+                womegaI = self.calc_womegaI()
 
-            print("{:5d} {:15.8f} {:15.8f} {:15.5e}  {:12.6f}".format(i, womegaI1, womegaI, womegaI1/womegaI - 1, self.time.get_time()))
-            if np.abs(womegaI1/womegaI - 1) < self.womega_thr:
+            delta = womegaI1/womegaI - 1
+            self._dis_history.append((i + 1, womegaI, delta))
+            _print("  {:4d}  {:17.10f}  {:11.2e}  {:9.2f}".format(i + 1, womegaI, delta, self.time.get_time()))
+            recent = self._dis_history[len(self._dis_history) - self.win.dis_conv_window:]
+            if (len(self._dis_history) >= self.win.dis_conv_window
+                    and all(abs(d) < self.win.dis_conv_tol for _, _, d in recent)):
+                converged = True
                 break
 
             zmat_nfroz_old = zmat_nfroz
+        self._dis_converged = converged if self.win.dis_num_iter > 0 else None
+        if self.win.dis_num_iter > 0:
+            if converged:
+                _print("  converged after {} iterations: |delta| < {:.1e} over {} iterations, "
+                      "Omega_I = {:.10f} Ang^2".format(i + 1, self.win.dis_conv_tol,
+                                                       self.win.dis_conv_window, womegaI))
+            else:
+                self.log.warning("the disentanglement did not converge in dis_num_iter = %d "
+                                 "iterations (last delta %.2e)",
+                                 self.win.dis_num_iter, womegaI1/womegaI - 1)
 
     def calc_irvec(self):
-        real_metric = np.einsum("ij,lj->il", self.nnkp.a, self.nnkp.a)
+        """R-vectors of the Wigner-Seitz supercell and their degeneracies, as
+        wannier90's hamiltonian_wigner_seitz finds them."""
+        a = _lattice(self.win, self.nnkp)
         mp_grid = self.win.mp_grid
-        ilist = np.array(list(itertools.product( range(-2,3), repeat=3 )))
-        mp_list = np.array(list(
-                  itertools.product( range(-mp_grid[0], mp_grid[0]+1),
-                                     range(-mp_grid[1], mp_grid[1]+1),
-                                     range(-mp_grid[2], mp_grid[2]+1) )))
-        # distance from Wannier on superlattice (LxMxN). size R_list[npos,LMN,3], dist[npos,LMN]
-        R_list = mp_list[:,None,:] - np.einsum("na,a->na", ilist, mp_grid, optimize=True)[None,:,:]
-        dist = np.einsum("ija,ab,ijb->ij", R_list, real_metric, R_list, optimize=True)
-        # dist[:,62] = dist[:, i1=i2=i3=0]
-        dist0 = dist[:,62]
-        dist_min = np.min(dist, axis=1)
-        ind = np.where(dist0 - dist_min < 1e-5)
-        ndeg = np.sum( np.abs(dist - dist0[:,None]) < 1e-5, axis=1 )
-        self.irvec = mp_list[ind]
-        self.ndegen = ndeg[ind]
-        # check sum rule
-        assert np.sum(1/self.ndegen) - np.prod(mp_grid) < 1e-8, "error in finding Wigner-Seitz points"
+        size = self.win.ws_search_size
+        key = (np.asarray(a, dtype=float).tobytes(), tuple(mp_grid), tuple(size), self.win.ws_distance_tol)
+        if getattr(self, "_irvec_key", None) == key:
+            return
+        irvec, ndegen = wigner_seitz(a, mp_grid, size, self.win.ws_distance_tol)
+        self.irvec = irvec
+        self.ndegen = ndegen
+        self._irvec_key = key
+
+    def calc_ham_r(self):
+        """Return H(R) = 1/Nk sum_k e^{-2 pi i k.R} U^k+ diag(e_k) U^k and the phase factors e^{-2 pi i k.R}.
+
+        Requires ``self.irvec`` (see ``calc_irvec``).
+        """
+        ham_k = np.einsum("kni,kn,knj->kij", np.conj(self.Umat), self.kd.local(self.eig.eig), self.Umat, optimize=True)
+        kr = np.einsum("ka,ra->kr", self.kd.local(self.kpts), self.irvec, optimize=True)
+        fac = np.exp(-2 * np.pi * 1j * kr)   # for this rank's k-points
+        ham_r = self.kd.sum(np.einsum("kij,kr->ijr", ham_k, fac, optimize=True))/self.nk
+        return ham_r, fac
+
+    def _open_output(self, file_name):
+        """Open an output file (on rank 0), making its directory if needed."""
+        os.makedirs(os.path.dirname(file_name) or ".", exist_ok=True)
+        self._written.append(file_name)
+        return open(file_name, "w")
+
+    def _header(self):
+        """First line of the output files, as wannier90 writes it (TRIQS parses it)."""
+        return " written {}\n".format(datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S'))
 
     def write_hr(self):
         self.calc_irvec()
+        ham_r, _ = self.calc_ham_r()
+        if not self.kd.is_root:
+            return
 
-        ham_k = np.einsum("kni,kn,knj->kij", np.conj(self.Umat), self.eig.eig, self.Umat, optimize=True)
-        kr = np.einsum("ka,ra->kr", self.kpts, self.irvec, optimize=True)
-        ham_r = np.einsum("kij,kr->ijr", ham_k, np.exp(-2 * np.pi * 1j * kr), optimize=True)/self.nk
+        with self._open_output(self.file_hr_dat) as fp:
+            write_hr_file(fp, self._header(), ham_r, self.irvec, self.ndegen, self.prec)
 
-        t = datetime.datetime.now()
-        with open(self.file_hr_dat, "w") as fp:
-            fp.write(" written {}\n".format(t.strftime('on %d%b%Y at %H:%M:%S')))
-            fp.write("{:12d}\n{:12d}\n".format(self.num_wann, len(self.ndegen)))
-            fp.write(textwrap.fill("".join(["{:5d}".format(x) for x in self.ndegen]), 75, drop_whitespace=False))
-            fp.write("\n")
-            for irpts in range(len(self.ndegen)):
-                for i, j in itertools.product( range(self.num_wann), repeat=2 ):
-                    line = "".join( "{:5d}".format(x) for x in self.irvec[irpts,:] )
-                    line += "{:5d}{:5d}".format(j+1, i+1)
-                    if self.prec:
-                        line += "{:20.15f}{:20.15f}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
-                    else:
-                        line += "{:12.6f}{:12.6f}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
-                    #line += "{:15.10f}{:15.10f}".format(ham_r[i,j,irpts].real, ham_r[i,j,irpts].imag)
-                    fp.write(line + "\n")
+    def write_hr_irr_file(self):
+        """Write prefix_hr_irr.h5 (docs/hr_irr_format.md); raises if H(R) is not
+        symmetric to hr_irr.TOL eV."""
+        from symwannier import hr_irr
+        self.calc_irvec()
+        ham_r, _ = self.calc_ham_r()
+        if not self.kd.is_root:
+            return
+        Rmat, Rshift, pos = self.amn.projection_sym_mat()
+        symm = hr_irr.SiteSymmetry.from_projections(self.sym, Rmat, Rshift, pos)
+        mp_grid = self.win.mp_grid
+        a = _lattice(self.win, self.nnkp)
+        ham = hr_irr.on_mesh(ham_r, self.irvec, mp_grid)
+        version = _version()
+        try:
+            reps, dev = hr_irr.write(self.file_hr_irr, symm, ham, self.irvec, self.ndegen,
+                                     mp_grid, "symWannier " + version, unit_cell_cart=a,
+                                     wannier_centres=np.asarray(self.r.real, dtype=float),
+                                     use_ws_distance=bool(self.win.use_ws_distance),
+                                     ws_search_size=self.win.ws_search_size,
+                                     ws_distance_tol=self.win.ws_distance_tol)
+        except hr_irr.NotSymmetricError as err:
+            ceiling = getattr(self, "_band_ceiling", None)
+            if ceiling is None:
+                raise
+            raise hr_irr.NotSymmetricError(
+                "{} All bands below {:.4f} eV are reproduced by the symmetry expansion: set "
+                "dis_win_max below this value, or compute more bands.".format(err, ceiling)) from None
+        self._written.append(self.file_hr_irr)
+        stored = sum(len(symm.orbitals[a_]) * len(symm.orbitals[b_]) for a_, b_, _ in reps)
+        _print("  {}: {} blocks on {} sites, {} of {} matrix elements of H(R); "
+              "max deviation {:.1e} eV".format(
+                  os.path.basename(self.file_hr_irr), len(reps), symm.nsite, stored,
+                  int(np.prod(mp_grid)) * self.num_wann**2, dev))
+
+    def calc_ws_shifts(self):
+        """ndeg[R, i, j] and the shifts T of use_ws_distance (see _ws_shifts)."""
+        self.calc_irvec()
+        win = self.win
+        a = _lattice(self.win, self.nnkp)
+        centres = np.asarray(self.r.real, dtype=float)
+        key = (self.irvec.tobytes(), centres.tobytes(), np.asarray(a, dtype=float).tobytes(),
+               tuple(win.mp_grid), tuple(win.ws_search_size), win.ws_distance_tol)
+        if getattr(self, "_ws_key", None) != key:
+            self._ws = _ws_shifts(self.irvec, centres, a, win.mp_grid, win.ws_search_size,
+                                  win.ws_distance_tol)
+            self._ws_key = key
+        return self._ws
+
+    def write_wsvec(self):
+        """Write prefix_wsvec.dat as wannier90's ws_write_vec: for each R and pair
+        i, j, the number of shifts T and the shifts (one shift 0 without
+        use_ws_distance)."""
+        if not self.kd.is_root:
+            return
+        self.calc_irvec()
+        use_ws = self.win.use_ws_distance
+        if use_ws:
+            ndeg, shifts = self.calc_ws_shifts()
+        date = datetime.datetime.now().strftime("%d%b%Y at %H:%M:%S")
+        pos = 0
+        with self._open_output(self.file_wsvec) as fp:
+            fp.write("## written on {}  with use_ws_distance=.{}.\n".format(date, "true" if use_ws else "false"))
+            for ir, r in enumerate(self.irvec):
+                for i, j in itertools.product(range(self.num_wann), repeat=2):
+                    fp.write("{:5d}{:5d}{:5d}{:5d}{:5d}\n".format(*r, i + 1, j + 1))
+                    if not use_ws:
+                        fp.write("    1\n    0    0    0\n")
+                        continue
+                    fp.write("{:5d}\n".format(ndeg[ir, i, j]))
+                    for t in shifts[pos:pos + ndeg[ir, i, j]]:
+                        fp.write("{:5d}{:5d}{:5d}\n".format(*t))
+                    pos += ndeg[ir, i, j]
+
+    def write_bands(self):
+        """Write the bands along kpoint_path as wannier90's bands_plot (gnuplot
+        format): prefix_band.dat, .kpt, .labelinfo.dat and .gnu. Collective under MPI.
+        """
+        win = self.win
+        if "cut" in win.bands_plot_mode:
+            self.log.warning("bands_plot_mode = cut is not supported; the bands are those of s-k")
+        if "gnu" not in win.bands_plot_format:
+            self.log.warning("bands_plot_format = %s is not supported; the bands are written for gnuplot",
+                             win.bands_plot_format)
+        if win.bands_plot_project is not None:
+            self.log.warning("bands_plot_project is not supported; the bands are written without projections")
+        self.calc_irvec()
+        ham_r, _ = self.calc_ham_r()
+        if not self.kd.is_root:
+            return
+
+        a = _lattice(self.win, self.nnkp)
+        recip = 2 * np.pi * np.linalg.inv(a).T
+        path = _band_path(win.kpoint_path, recip, win.bands_num_points)
+        if win.use_ws_distance:
+            vecs, ham = _ws_hamiltonian(ham_r, self.irvec, self.ndegen, *self.calc_ws_shifts())
+            phase = np.exp(2j * np.pi * path["kpts"] @ vecs.T)
+            ham_k = np.einsum("kv,ijv->kij", phase, ham, optimize=True)
+        else:
+            phase = np.exp(2j * np.pi * path["kpts"] @ self.irvec.T) / self.ndegen
+            ham_k = np.einsum("kr,ijr->kij", phase, ham_r, optimize=True)
+        eig = np.linalg.eigvalsh(ham_k)            # [k, band], ascending as ZHPEVX
+        xval = path["xval"]
+
+        with self._open_output(self.file_band + ".dat") as fp:
+            for band in eig.T:
+                for x, e in zip(xval, band):
+                    fp.write(_fortran_e(x) + _fortran_e(e) + "\n")
+                fp.write("  \n")
+        with self._open_output(self.file_band + ".kpt") as fp:
+            fp.write("{:12d}\n".format(len(xval)))
+            for k in path["kpts"]:
+                fp.write("{:12.6f}{:12.6f}{:12.6f}   1.0\n".format(*k))
+        with self._open_output(self.file_band + ".labelinfo.dat") as fp:
+            for label, i, x in path["special"]:
+                fp.write("{:<20s}   {:10d}   {:18.10f}{:18.10f}{:18.10f}{:18.10f}\n".format(
+                    label, i + 1, x, *path["kpts"][i]))
+        # the plot script: the special points and ranges of plot_interpolate_gnuplot,
+        # as variables
+        emin, emax = eig.min() - 1, eig.max() + 1
+        xs = np.concatenate([[0.0], np.cumsum(path["length"])])
+        name = os.path.basename(self.file_band)
+        with self._open_output(self.file_band + ".gnu") as fp:
+            fp.write("# {}: Wannier-interpolated bands along kpoint_path (symWannier {})\n".format(
+                os.path.basename(self.prefix), _version()))
+            fp.write("# usage: gnuplot -persist {}.gnu\n\n".format(name))
+            fp.write("# special points along the path\n")
+            for i, (g, x) in enumerate(zip(path["glabel"], xs)):
+                fp.write("x{} = {:.5f}    # {}\n".format(i, x, g))
+            fp.write("xmin = x0\nxmax = x{}\n".format(len(xs) - 1))
+            fp.write("ymin = {:.5f}\nymax = {:.5f}\n\n".format(emin, emax))
+            fp.write("# to write a file, uncomment one pair\n")
+            fp.write('# set terminal pngcairo size 800,600 enhanced font "Helvetica,14"\n')
+            fp.write('# set output "{}.png"\n'.format(name))
+            fp.write('# set terminal postscript eps color enhanced "Helvetica" 20\n')
+            fp.write('# set output "{}.eps"\n'.format(name))
+            fp.write('# set terminal pdfcairo size 5in,4in enhanced font "Helvetica,12"\n')
+            fp.write('# set output "{}.pdf"\n\n'.format(name))
+            fp.write("set nokey\n")
+            fp.write("set xrange [xmin:xmax]\n")
+            fp.write("set yrange [ymin:ymax]\n")
+            fp.write('set ylabel "Energy (eV)"\n')
+            label = lambda g: '"' + g.replace("\\", "\\\\").replace('"', '\\"') + '"'
+            tics = ["{} x{}".format(label(g), i) for i, g in enumerate(path["glabel"])]
+            fp.write("set xtics (" + ", ".join(tics) + ")\n")
+            for i in range(1, len(xs) - 1):
+                fp.write("set arrow from x{0}, ymin to x{0}, ymax nohead\n".format(i))
+            # a jump in the path (A|B) repeats its x: each continuous part is drawn
+            # on its own, so that the lines do not join across the jump
+            starts = [0] + [j for j in range(1, len(xval)) if xval[j] == xval[j - 1]] + [len(xval)]
+            if len(starts) == 2:
+                fp.write('\nplot "{}.dat" with lines lc rgb "black"\n'.format(name))
+            else:
+                parts = ['every ::{}::{} with lines lc rgb "black"'.format(a, b - 1)
+                         for a, b in zip(starts[:-1], starts[1:])]
+                fp.write('\nplot "{}.dat" '.format(name) + ', \\\n     "" '.join(parts) + "\n")
+        if win.use_ws_distance:
+            how = ".true."
+        else:
+            how = ".false."
+        self.log.info("bands along kpoint_path: %d k-points (use_ws_distance = %s)",
+                      len(xval), how)
 
     def write_tb(self):
         self.calc_irvec()
-
-        ham_k = np.einsum("kni,kn,knj->kij", np.conj(self.Umat), self.eig.eig, self.Umat, optimize=True)
-        kr = np.einsum("ka,ra->kr", self.kpts, self.irvec, optimize=True)
-        fac = np.exp(-2 * np.pi * 1j * kr)
-        ham_r = np.einsum("kij,kr->ijr", ham_k, fac, optimize=True)/self.nk
+        ham_r, fac = self.calc_ham_r()
 
         mnn = np.einsum("kbnn->kbn", self.mmn, optimize=True)
-        imlnmnn = np.log(mnn).imag
+        imlnmnn = self._imln_mnn(mnn)
         rk = - np.einsum("b,ba,kbn->ank", self.wb, self.bvec, imlnmnn, optimize=True)
-        rr = np.einsum("ank,kr->anr", rk, fac, optimize=True)/self.nk
-        rr2 = 1j * np.einsum("b,ba,kbmn,kr->amnr", self.wb, self.bvec, self.mmn, fac, optimize=True)/self.nk
+        rr = self.kd.sum(np.einsum("ank,kr->anr", rk, fac, optimize=True))/self.nk
+        rr2 = 1j * self.kd.sum(np.einsum("b,ba,kbmn,kr->amnr", self.wb, self.bvec, self.mmn, fac, optimize=True))/self.nk
+        if not self.kd.is_root:
+            return
 
-        t = datetime.datetime.now()
-        with open(self.file_tb_dat, "w") as fp:
-            fp.write(" written {}\n".format(t.strftime('on %d%b%Y at %H:%M:%S')))
+        with self._open_output(self.file_tb_dat) as fp:
+            fp.write(self._header())
             fp.write(" {0[0]:15.8f} {0[1]:15.8f} {0[2]:15.8f}\n".format(self.nnkp.a[0,:]))
             fp.write(" {0[0]:15.8f} {0[1]:15.8f} {0[2]:15.8f}\n".format(self.nnkp.a[1,:]))
             fp.write(" {0[0]:15.8f} {0[1]:15.8f} {0[2]:15.8f}\n".format(self.nnkp.a[2,:]))
@@ -467,11 +1464,668 @@ class Wannierize:
                         line += "".join([" {:15.8e} {:15.8e}".format(x.real, x.imag) for x in rr2[:,j,i,irpts]])
                     fp.write(line + "\n")
 
+    def write_xyz(self):
+        """Write prefix_centres.xyz as wannier90's write_xyz = .true.
+
+        The Wannier centers (label X), then the atoms of the win file grouped by
+        label and written with the element symbol (fe1 -> Fe, C_a -> C), in
+        Cartesian Angstrom, as in wannier90 3.1.
+        """
+        if not self.kd.is_root:
+            return
+        win = self.win
+        cart = win.atoms_cart if win.atoms_cart is not None else win.atoms_frac @ self.nnkp.a
+        labels = [x.lower() for x in win.atoms_symbol]
+        centres = self.r.real.copy()
+        if win.translate_home_cell:
+            centres = np.array([self._translate_home(r) for r in centres])
+        with self._open_output(self.file_centres_xyz) as fp:
+            fp.write("{:6d}\n".format(self.num_wann + len(labels)))
+            fp.write(" Wannier centres, written by symWannier {}\n".format(
+                datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S')))
+            for r in centres:
+                fp.write("X      " + "   ".join("{:14.8f}".format(x) for x in r) + "\n")
+            for sp in dict.fromkeys(labels):
+                symbol = sp[:1].upper() + (sp[1:2] if sp[1:2].isalpha() and sp[1:2].isascii() else "")
+                for label, pos in zip(labels, cart):
+                    if label == sp:
+                        fp.write("{:2s}     ".format(symbol) + "   ".join("{:14.8f}".format(x) for x in pos) + "\n")
+
+    def _translate_home(self, r):
+        """Move a Cartesian vector into the home cell, as wannier90's
+        utility_translate_home."""
+        f = np.linalg.solve(self.nnkp.a.T, r)
+        for i in range(3):
+            if f[i] < 0:
+                f[i] += np.ceil(abs(f[i]))
+            if f[i] > 1:
+                f[i] -= int(f[i])
+        return f @ self.nnkp.a
+
+    def write_u_matrices(self):
+        """Write prefix_u.mat and, with disentanglement, prefix_u_dis.mat.
+
+        Format of wannier90's write_u_matrices: U_dis(k) has num_bands rows, the
+        first ndimwin(k) for the bands in the outer window, lowest first, and the
+        rest zero. U_dis U, with the rows put back on their bands, is the final
+        self.Umat. The gauge is that of wannier90 after dis_extract:
+        - without -S, U_dis(k) are the eigenvectors of the Hamiltonian in the
+          disentangled subspace and U = U_dis^dagger Umat;
+        - with -S, U_dis is not rotated (U_dis(gk) must stay related to U_dis(k)):
+          U = nearest unitary to U_opt^dagger Umat and U_dis = Umat U^dagger.
+        """
+        u, u_dis = self._u_matrices()
+        if not self.kd.is_root:
+            return
+
+        header = self._header()
+
+        def write(file_mat, mat):
+            nrow, ncol = mat.shape[1:]
+            with self._open_output(file_mat) as fp:
+                fp.write(header)
+                fp.write("{:12d}{:12d}{:12d}\n".format(self.nk, ncol, nrow))
+                for ik in range(self.nk):
+                    fp.write("\n")
+                    fp.write("{:15.10f}{:+15.10f}{:+15.10f}\n".format(*self.kpts[ik]))
+                    for j, i in itertools.product(range(ncol), range(nrow)):
+                        fp.write("{:15.10f}{:+15.10f}\n".format(mat[ik, i, j].real, mat[ik, i, j].imag))
+
+        write(self.file_u_mat, u)
+        if self.disentangle:
+            write(self.file_u_dis_mat, u_dis)
+
+    def _u_matrices(self, eigen_gauge=False):
+        """U and U_dis as wannier90 stores u_matrix and u_matrix_opt, on rank 0.
+
+        See write_u_matrices for the gauge; eigen_gauge takes U_dis to the
+        eigenvectors also with -S. U_dis is compact: its first ndimwin(k) rows are
+        the bands of the outer window. Returns (u, u_dis), u_dis None without
+        disentanglement; (None, None) on the other ranks. Collective.
+        """
+        if self.disentangle:
+            if self.lsite_sym and not eigen_gauge:
+                self.log.info("u_matrix (U_dis^dagger U) of prefix_u.mat")
+                u = self.amn.nearest_unitary(np.einsum("kmi,kmj->kij", np.conj(self.Umat_opt), self.Umat, optimize=True))
+            else:
+                ham = np.einsum("kmi,km,kmj->kij", np.conj(self.Umat), self.kd.local(self.eig.eig), self.Umat, optimize=True)
+                _, z = np.linalg.eigh(ham)
+                u = np.conj(z).swapaxes(1, 2)
+            u_dis = np.einsum("kmj,kij->kmi", self.Umat, np.conj(u), optimize=True)
+            u_dis = self.kd.allgather(u_dis)
+        else:
+            u, u_dis = self.Umat, None
+        u = self.kd.allgather(u)
+        if not self.kd.is_root:
+            return None, None
+        if u_dis is not None:
+            # weight outside the window is lost in the compact form
+            outside = max((np.max(np.abs(u_dis[ik, ~self.index_win[ik], :])) for ik in range(self.nk)
+                           if not np.all(self.index_win[ik])), default=0.0)
+            if outside > 1e-8:
+                self.log.warning("U has weight %.3e on bands outside the outer window, "
+                                 "which is not written to prefix_u_dis.mat and prefix.chk",
+                                 outside)
+            compact = np.zeros_like(u_dis)
+            for ik in range(self.nk):
+                compact[ik, :self.ndimwin[ik], :] = u_dis[ik, self.index_win[ik], :]
+            u_dis = compact
+        return u, u_dis
+
+    def _chk_b_order(self):
+        """For each k-point, the index in nnkp.bvec of the nn-th neighbor of the
+        nnkp file (wannier90's order, which differs between k-points)."""
+        nnkp = self.nnkp
+        order = np.zeros((nnkp.nk, nnkp.nb), dtype=int)
+        for ik, d in enumerate(nnkp.nnkpts):
+            b = nnkp.kpoints[d[:, 1] - 1] - nnkp.kpoints[d[:, 0] - 1] + d[:, 2:5]
+            match = np.all(np.isclose(b[:, None, :], nnkp.bvec_crys[None, :, :], atol=1e-6), axis=2)
+            if not np.all(match.sum(axis=1) == 1):
+                raise RuntimeError("the b-vectors of the nnkp file at k-point {} differ from "
+                                   "those of the first k-point".format(ik + 1))
+            order[ik] = match.argmax(axis=1)
+        return order
+
+    def write_chk(self):
+        """Write prefix.chk, wannier90's (3.x) checkpoint file at "postwann".
+
+        Fortran unformatted sequential as gfortran writes it. U_dis is in the gauge
+        of the eigenvectors also with -S (wannier90.x assumes it without
+        site_symmetry; U_dis U is the same in either gauge). Not written if a
+        record exceeds 2 GiB. Collective under MPI; rank 0 writes.
+        """
+        nw, nb, nk = self.num_wann, self.num_bands, self.nk
+        size_m = nk * self.nnkp.nb * nw * nw * 16
+        size_opt = nk * nb * nw * 16
+        if max(size_m, size_opt) > _MAX_RECORD:
+            if self.kd.is_root:
+                self.log.warning("%s is not written: a record would be %.1f GiB, more than "
+                                 "the 2 GiB limit of a Fortran record",
+                                 os.path.basename(self.file_chk), max(size_m, size_opt) / 2**30)
+            return
+        # on every rank, before the file is opened
+        order = self._chk_b_order()
+        u, u_dis = self._u_matrices(eigen_gauge=True)
+
+        def record(fp, *arrays):
+            data = [np.asarray(a) for a in arrays]
+            n = sum(a.nbytes for a in data)
+            np.array([n], dtype=np.int32).tofile(fp)
+            for a in data:
+                a.tofile(fp)
+            np.array([n], dtype=np.int32).tofile(fp)
+
+        fp = None
+        if self.kd.is_root:
+            os.makedirs(os.path.dirname(self.file_chk) or ".", exist_ok=True)
+            self._written.append(self.file_chk)
+            fp = open(self.file_chk, "wb")
+            header = datetime.datetime.now().strftime("written on %d%b%Y at %H:%M:%S")
+            i4 = lambda *x: np.array(x, dtype=np.int32)
+            record(fp, np.frombuffer(header.ljust(33)[:33].encode(), dtype=np.uint8))
+            record(fp, i4(nb))
+            record(fp, i4(len(self.nnkp.exclude_bands)))
+            record(fp, i4(*self.nnkp.exclude_bands))
+            # the reciprocal lattice from real_lattice, as in wannier90: from the 7
+            # decimals of prefix.nnkp, WannierBerri's consistency check (1e-14) fails
+            real_lattice = np.asarray(self.nnkp.a, dtype=float)
+            recip_lattice = 2 * np.pi * np.linalg.inv(real_lattice).T
+            record(fp, real_lattice.ravel(order="F"))
+            record(fp, recip_lattice.ravel(order="F"))
+            record(fp, i4(nk))
+            record(fp, i4(*self.win.mp_grid))
+            record(fp, np.asarray(self.kpts, dtype=float))          # kpt_latt(i, k)
+            record(fp, i4(self.nnkp.nb))
+            record(fp, i4(nw))
+            record(fp, np.frombuffer(b"postwann".ljust(20), dtype=np.uint8))
+            record(fp, i4(1 if self.disentangle else 0))            # a logical
+            if self.disentangle:
+                gaps = sum(1 for w in self.index_win if np.any(w)
+                           and not np.all(w[np.flatnonzero(w)[0]:np.flatnonzero(w)[-1] + 1]))
+                if gaps:
+                    self.log.info("%s: the outer window has a gap at %d k-points "
+                                  "(dis_froz_proj), which WannierBerri cannot read",
+                                  os.path.basename(self.file_chk), gaps)
+                record(fp, np.array([self.omega_parts[0]], dtype=float))
+                record(fp, self.index_win.astype(np.int32))         # lwindow(i, k)
+                record(fp, np.asarray(self.ndimwin, dtype=np.int32))
+                record(fp, u_dis.astype(complex).transpose(0, 2, 1))   # u_matrix_opt(i, j, k)
+            record(fp, u.astype(complex).transpose(0, 2, 1))           # u_matrix(i, j, k)
+            # m_matrix(i, j, b, k): the length first, then each rank's block
+            np.array([size_m], dtype=np.int32).tofile(fp)
+
+        # M = <u_mk|u_n,k+b> of the Wannier gauge, its b in wannier90's order at each k;
+        # rank 0 fetches the blocks in turn
+        kd = self.kd
+
+        def write_m(block, k0):
+            for i, m in enumerate(block):
+                m[order[k0 + i]].astype(complex).transpose(0, 2, 1).tofile(fp)
+
+        if kd.serial:
+            write_m(self.mmn, 0)
+        else:
+            for src in range(kd.size):
+                idx = np.arange(kd.offsets[src], kd.offsets[src] + kd.counts[src]) if kd.is_root else np.zeros(0, dtype=int)
+                block = kd.plan(idx).fetch(self.mmn)
+                if kd.is_root:
+                    write_m(block, kd.offsets[src])
+
+        if kd.is_root:
+            np.array([size_m], dtype=np.int32).tofile(fp)
+            record(fp, np.asarray(self.r.real, dtype=float))         # wannier_centres(i, j)
+            record(fp, np.asarray(self.spreads.real, dtype=float))
+            fp.close()
+
+
+# wannier90's ndegenx: it stops when more shifts than this are equally near
+_WS_NDEGENX = 8
+
+
+def wigner_seitz(a, mp_grid, size, ws_distance_tol):
+    """The lattice vectors R in the Wigner-Seitz supercell and their degeneracies, as
+    wannier90's hamiltonian_wigner_seitz finds them (Wannierize.calc_irvec)."""
+    tol2 = ws_distance_tol**2
+    real_metric = a @ a.T
+    # the candidates n, in wannier90's order (the last index runs fastest)
+    axes = [np.arange(-size[d]*mp_grid[d], size[d]*mp_grid[d]+1) for d in range(3)]
+    mp_list = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
+    # the shifts by superlattice vectors
+    ilist = np.array(list(itertools.product(*[range(-size[d]-1, size[d]+2) for d in range(3)])))
+    shifts = ilist * mp_grid
+
+    def dist(r):
+        r = r.astype(float)
+        return np.sum((r @ real_metric) * r, axis=1)
+
+    # the candidates first, with |n - s|^2 = |n|^2 - 2 n.s + |s|^2 one shift s at
+    # a time (all at once takes too much memory for a dense mesh), and a margin
+    # for its rounding; then the distances of the few left as wannier90 has them
+    n_f = mp_list.astype(float)
+    n2 = dist(mp_list)
+    dist_min = n2.copy()
+    for shift in shifts:
+        gs = real_metric @ shift
+        np.minimum(dist_min, n2 - 2 * (n_f @ gs) + shift @ gs, out=dist_min)
+    s2_max = np.max(np.sum((shifts @ real_metric) * shifts, axis=1))
+    irvec = mp_list[n2 - dist_min < tol2 + 1e-8 * (1 + n2 + s2_max)]
+    dist_min = dist(irvec)
+    for shift in shifts:
+        np.minimum(dist_min, dist(irvec - shift), out=dist_min)
+    ind = np.abs(dist(irvec) - dist_min) < tol2
+    irvec, dist_min = irvec[ind], dist_min[ind]
+    ndegen = np.zeros(len(irvec), dtype=int)
+    for shift in shifts:
+        ndegen += np.abs(dist(irvec - shift) - dist_min) < tol2
+    # check sum rule
+    if abs(np.sum(1/ndegen) - np.prod(mp_grid)) > 1e-8:
+        raise RuntimeError("error in finding Wigner-Seitz points: "
+                           "try a larger ws_search_size in the win file")
+    return irvec, ndegen
+
+
+def write_hr_file(fp, header, ham_r, irvec, ndegen, prec):
+    """prefix_hr.dat as wannier90 writes it: H_ij(R) = ham_r[i, j, iR]."""
+    num_wann = ham_r.shape[0]
+    fp.write(header)
+    fp.write("{:12d}\n{:12d}\n".format(num_wann, len(ndegen)))
+    fp.write(textwrap.fill("".join(["{:5d}".format(x) for x in ndegen]), 75, drop_whitespace=False))
+    fp.write("\n")
+    for irpts in range(len(ndegen)):
+        for i, j in itertools.product( range(num_wann), repeat=2 ):
+            line = "".join( "{:5d}".format(x) for x in irvec[irpts,:] )
+            line += "{:5d}{:5d}".format(j+1, i+1)
+            if prec:
+                line += "{:20.15f}{:20.15f}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
+            else:
+                line += "{:12.6f}{:12.6f}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
+            fp.write(line + "\n")
+
+
+def _ws_shifts(irvec, centres, a, mp_grid, size, tol, chunk=200000):
+    """The supercell shifts of use_ws_distance, as wannier90's ws_translate_dist finds
+    them (R_wz_sc, with R0 = 0).
+
+    For each R and pair i, j, with r = R + tau_j - tau_i (Angstrom), the shift T among
+    the superlattice vectors (n_a mp_grid_a, |n_a| <= size_a + 1) that makes |r + T|
+    smallest is found first, the first in the order of the loop on a tie; if that
+    length is below tol, T alone is taken. Otherwise T + T' is taken for every T'
+    that gives the same length to within tol (Angstrom, on the length).
+
+    Returns ndeg[R, i, j] and the shifts (in lattice vectors) of all R, i, j in that
+    order, ndeg[R, i, j] of them each: shifts[sum(ndeg), 3]. The pairs are taken
+    `chunk` at a time, so that memory stays near the size of the result.
+    """
+    nr, nw = len(irvec), len(centres)
+    a = np.asarray(a, dtype=float)
+    ainv = np.linalg.inv(a)
+    sup = np.array(list(itertools.product(*[range(-size[d]-1, size[d]+2) for d in range(3)]))) * mp_grid
+    step = max(1, chunk // (nw * nw))
+    ndeg_all = np.zeros((nr, nw, nw), dtype=int)
+    shifts_all = []
+    for r0 in range(0, nr, step):
+        rc = irvec[r0:r0 + step]
+        # -tau_i + (R + tau_j), as wannier90 sums it
+        r_in = ((rc @ a)[:, None, None, :] + centres[None, None, :, :]) - centres[None, :, None, :]
+        r_in = r_in.reshape(-1, 3)
+        n = len(r_in)
+
+        f_in = r_in @ ainv
+        r_bz = r_in.copy()
+        d2_bz = np.sum(r_bz**2, axis=1)
+        t_bz = np.zeros((n, 3), dtype=int)
+        for t in sup:
+            r = (f_in + t) @ a
+            d2 = np.sum(r**2, axis=1)
+            m = d2 < d2_bz
+            r_bz[m], d2_bz[m], t_bz[m] = r[m], d2[m], t
+
+        ndeg = np.zeros(n, dtype=int)
+        shifts = np.zeros((n, _WS_NDEGENX, 3), dtype=int)
+        near = d2_bz < tol**2
+        ndeg[near] = 1
+        shifts[near, 0] = t_bz[near]
+        f_bz = r_bz @ ainv
+        dist_bz = np.sqrt(d2_bz)
+        for t in sup:
+            r = (f_bz + t) @ a
+            m = (np.abs(np.sqrt(np.sum(r**2, axis=1)) - dist_bz) < tol) & ~near
+            if np.any(ndeg[m] >= _WS_NDEGENX):
+                raise RuntimeError("use_ws_distance: more than {} equivalent positions at the same "
+                                   "distance".format(_WS_NDEGENX))
+            shifts[m, ndeg[m]] = t_bz[m] + t
+            ndeg[m] += 1
+        ndeg_all[r0:r0 + len(rc)] = ndeg.reshape(len(rc), nw, nw)
+        shifts_all.append(shifts[np.arange(_WS_NDEGENX) < ndeg[:, None]])
+    return ndeg_all, np.concatenate(shifts_all).reshape(-1, 3)
+
+
+def _ws_hamiltonian(ham_r, irvec, ndegen, ndeg, shifts):
+    """H_ij(R) of hr.dat spread over R + T, ndeg and T as _ws_shifts returns them, with the weight
+    1/(ndegen(R) ndeg_ij(R)) of wannier90's plot_interpolate_bands. Returns the lattice
+    vectors v and H'[i, j, v], with H(k) = sum_v exp(2 pi i k.v) H'[:, :, v]."""
+    nw = ham_r.shape[0]
+    ir, i, j = np.nonzero(ndeg)
+    count = ndeg[ir, i, j]
+    ir, i, j = np.repeat(ir, count), np.repeat(i, count), np.repeat(j, count)
+    vec = irvec[ir] + shifts
+    vecs, idx = np.unique(vec, axis=0, return_inverse=True)
+    ham = np.zeros((nw, nw, len(vecs)), dtype=complex)
+    np.add.at(ham, (i, j, idx.ravel()), ham_r[i, j, ir] / (ndegen[ir] * ndeg[ir, i, j]))
+    return vecs, ham
+
+
+def _band_path(segments, recip, num_points):
+    """The k-points of wannier90's band plot along kpoint_path (plot_interpolate_bands).
+
+    segments are (label, k, label, k) in crystal coordinates and recip the reciprocal
+    vectors (rows, 1/Angstrom). The first segment gets num_points divisions, the others
+    in proportion to their length; a segment that does not start where the last one
+    ended (point or label) starts with a point of its own, at the same distance.
+    Returns the k-points, their distances along the path (xval), the segment lengths,
+    the special points (label, index, xval) of labelinfo.dat and the labels of the plot.
+    """
+    metric = recip @ recip.T
+    length = np.array([np.sqrt((k1 - k0) @ metric @ (k1 - k0)) for _, k0, _, k1 in segments])
+    npts = [num_points] + [int(np.floor(num_points * l / length[0] + 0.5)) for l in length[1:]]
+    first = [True] + [np.sum((segments[i - 1][3] - segments[i][1])**2) > 1e-6
+                      or segments[i - 1][2] != segments[i][0] for i in range(1, len(segments))]
+    kpts, xval, special = [], [], []
+    for (l0, k0, l1, k1), n, l, f in zip(segments, npts, length, first):
+        if f:
+            xval.append(xval[-1] if xval else 0.0)
+            kpts.append(k0)
+            special.append((l0, len(kpts) - 1, xval[-1]))
+        for j in range(1, n + 1):
+            xval.append(xval[-1] + l / n if xval else 0.0)
+            kpts.append(k0 + (k1 - k0) * (j / n))   # j / n first, as wannier90
+        special.append((l1, len(kpts) - 1, xval[-1]))
+    kpts[-1] = segments[-1][3]
+    glabel = [segments[0][0]]
+    for i in range(1, len(segments)):
+        a, b = segments[i - 1][2], segments[i][0]
+        glabel.append(a if a == b else (a + "|" + b)[:20])   # character(len=20) in wannier90
+    glabel.append(segments[-1][2])
+    return dict(kpts=np.array(kpts), xval=np.array(xval), length=length,
+                special=special, glabel=glabel)
+
+
+def _fortran_e(x, w=16, d=8):
+    """x in Fortran's Ew.d format, as in 0.12345678E+01."""
+    if x == 0:
+        s = ("-" if np.signbit(x) else "") + "0." + "0" * d + "E+00"
+    else:
+        mant, exp = "{:.{}e}".format(abs(x), d - 1).split("e")
+        s = "0." + mant.replace(".", "") + "E{:+03d}".format(int(exp) + 1)
+        if x < 0:
+            s = "-" + s
+    return s.rjust(w)
+
+
+def _otsu_thresholds(values, num_classes, nbins=64):
+    """The num_classes - 1 multi-Otsu thresholds of values in [0, 1], as wannier90's
+    dis_otsu_thresholds (disentangle.F90).
+
+    The values are put in nbins bins over [0, 1]; the cuts maximize
+    sum_c S_c^2 / N_c (S_c the sum of the bin indices, N_c the count of class c),
+    the first maximum in ascending order winning as in wannier90, and each
+    threshold is the center of the last bin below its cut. Returns (thresholds,
+    classes used), or (None, 0) when fewer than 3 bins are populated.
+
+    wannier90 searches all cuts; here the maximum is found by dynamic programming
+    (same order of summation, so the same number) and the cuts by a pruned search.
+    """
+    d = 1.0 / nbins
+    k = np.clip(np.trunc(np.clip(np.ravel(values), 0.0, 1.0) / d).astype(int), 0, nbins - 1)
+    counts = np.bincount(k, minlength=nbins)
+    populated = np.flatnonzero(counts)
+    if len(populated) < 3:
+        return None, 0
+    classes = min(num_classes, len(populated))
+    ncut = classes - 1
+    if len(populated) == classes:
+        return (populated[:ncut] + 0.5) * d, classes
+
+    pcum = np.concatenate([[0.0], np.cumsum(counts.astype(float))])     # pcum[b+1]: bins 0..b
+    scum = np.concatenate([[0.0], np.cumsum(np.arange(nbins) * counts.astype(float))])
+    h = np.zeros([nbins, nbins])                    # h[a, b]: the class of bins a..b
+    for a in range(nbins):
+        for b in range(a, nbins):
+            n = pcum[b + 1] - pcum[a]
+            if n > 0:
+                x = scum[b + 1] - scum[a]
+                h[a, b] = x * x / n
+
+    # cut l (0-based) is the last bin of class l, and lies in [l, nbins - ncut + l - 1]
+    def last(level):
+        return nbins - ncut + level - 1
+
+    # best[l][b]: the largest sum, from the lowest class up, of classes 0..l with
+    # class l ending at bin b
+    neg = -np.inf
+    best = np.full([ncut, nbins], neg)
+    for b in range(0, last(0) + 1):
+        best[0, b] = 0.0 + h[0, b]
+    for level in range(1, ncut):
+        for b in range(level, last(level) + 1):
+            best[level, b] = max(best[level - 1, a - 1] + h[a, b] for a in range(level, b + 1))
+    top = max(best[ncut - 1, c] + h[c + 1, nbins - 1] for c in range(ncut - 1, last(ncut - 1) + 1))
+
+    # rest[l][a]: an upper bound of what classes l.. add when class l starts at bin a
+    rest = np.full([ncut + 1, nbins + 1], neg)
+    rest[ncut, :nbins] = h[:, nbins - 1]
+    for level in range(ncut - 1, -1, -1):
+        for a in range(level, nbins):
+            ends = range(a, min(last(level), nbins - 1) + 1)
+            rest[level, a] = max((h[a, b] + rest[level + 1, b + 1] for b in ends), default=neg)
+    slack = 1e-12 * max(abs(top), 1.0)
+
+    cuts = []
+
+    def search(level, a, partial):
+        for b in range(max(a, level), last(level) + 1):
+            p = partial + h[a, b]
+            if level == ncut - 1:
+                if p + h[b + 1, nbins - 1] == top:
+                    cuts.append(b)
+                    return True
+            elif p + rest[level + 1, b + 1] >= top - slack:
+                cuts.append(b)
+                if search(level + 1, b + 1, p):
+                    return True
+                cuts.pop()
+        return False
+
+    found = search(0, 0, 0.0)
+    assert found
+    return (np.array(cuts) + 0.5) * d, classes
+
+
+def _log_row(log, name, value, note):
+    """Log '  name = value (note)', aligned as amn.log_value."""
+    log.info("  %-31s = %s (%s)", name, value, note)
+
+
+def _lattice(win, nnkp):
+    """Lattice vectors (rows, Angstrom): unit_cell_cart of the win file, or the
+    7 decimals of prefix.nnkp."""
+    if win.unit_cell_cart is not None:
+        return win.unit_cell_cart
+    return np.asarray(nnkp.a, dtype=float)
+
+
+def _version():
+    try:
+        return importlib.metadata.version("symwannier")
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown"
+
+
+# the report: every line starts with _INDENT, lines longer than _WIDTH are wrapped,
+# and the section titles are centered in a rule that also ends at _WIDTH
+_INDENT = "    "
+_WIDTH = 80
+
+
+def _layout(text):
+    """text as lines of the report: indented, wrapped when longer than _WIDTH (the
+    continuation lines indented four more), and a leading "!" kept in the first
+    column, as QE does."""
+    out = []
+    for line in text.split("\n"):
+        if not line.strip():
+            out.append("")
+            continue
+        lead = _INDENT
+        if line.startswith("!"):
+            lead, line = "!" + _INDENT[1:], line[1:].lstrip()
+        body = line.lstrip()
+        lead += line[:len(line) - len(body)]
+        if len(lead) + len(body) <= _WIDTH:
+            out.append(lead + body)
+        else:
+            out.extend(textwrap.wrap(body, _WIDTH, initial_indent=lead,
+                                     subsequent_indent=" " * len(lead) + "    ",
+                                     break_long_words=False, break_on_hyphens=False))
+    return "\n".join(out)
+
+
+def _print(text=""):
+    """Print text as lines of the report (see _layout)."""
+    print(_layout(text))
+
+
+@functools.lru_cache(maxsize=None)
+def _git_commit():
+    """The commit of the source when symWannier runs from its git checkout
+    (pip install -e), with "-dirty" for uncommitted changes; None otherwise."""
+    src = os.path.dirname(os.path.abspath(__file__))
+
+    def git(*args):
+        r = subprocess.run(["git", "-C", src] + list(args), capture_output=True, timeout=5)
+        return r.stdout.decode("utf-8", errors="replace").strip() if r.returncode == 0 else None
+
+    try:
+        top = git("rev-parse", "--show-toplevel")
+        if top is None or not os.path.samefile(os.path.join(top, "src", "symwannier"), src):
+            return None
+        commit = git("rev-parse", "--short=7", "HEAD")
+        status = git("status", "--porcelain", "--untracked-files=no")
+        if not commit or status is None:
+            return None
+        return commit + "-dirty" if status else commit
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _section(title, first=False):
+    """Print the title of a section of the run's report (first: without the blank
+    line above, at the top of the report)."""
+    title = " {} ".format(title)
+    n = _WIDTH - len(_INDENT) - len(title)
+    print(("" if first else "\n") + _INDENT + "=" * (n // 2) + title + "=" * (n - n // 2) + "\n")
+
+
+# the longest Fortran record gfortran writes without splitting it into subrecords
+_MAX_RECORD = 2**31 - 1
+
+# Win's values for an unset window bound
+_NO_LOWER, _NO_UPPER = -100000, 100000
+
+
+def _bounds(lo, hi):
+    """A window for prefix.json, None for an unset bound."""
+    return [None if lo == _NO_LOWER else float(lo), None if hi == _NO_UPPER else float(hi)]
+
+
+def _window(lo, hi):
+    """An energy window for the parameter table."""
+    lo, hi = _bounds(lo, hi)
+    return "{} to {} eV".format("-inf" if lo is None else "{:.4f}".format(lo),
+                                "+inf" if hi is None else "{:.4f}".format(hi))
+
+
+class _LevelFormatter(logging.Formatter):
+    """The message, with "WARNING: " or "ERROR: " in front of those, as lines of
+    the report (see _layout)."""
+    def format(self, record):
+        text = super().format(record)
+        if record.levelno >= logging.WARNING:
+            text = "{}: {}".format(record.levelname, text)
+        return _layout(text)
+
+
+class _ConsoleHandler(logging.StreamHandler):
+    """INFO to stdout, in order with print(); WARNING and ERROR to stderr after
+    flushing stdout. With main()'s tee in sys.stdout, the stream behind it is used
+    (the log file has its own handler), and records marked as detail (the parts
+    of each step in the timing) go only to the log file."""
+    def __init__(self):
+        super().__init__(sys.stdout)
+        self.setFormatter(_LevelFormatter("%(message)s"))
+
+    def emit(self, record):
+        out = sys.stdout
+        if isinstance(out, _Tee):
+            if getattr(record, "detail", False):
+                return
+            out = out.stream
+        if record.levelno >= logging.WARNING:
+            out.flush()
+            out = sys.stderr
+        self.stream = out
+        super().emit(record)
+
+
+def _move_previous_output(out_dir, prefix):
+    """Rename an output directory that holds files of a previous run to out_dir.1
+    (or .2, ...) and return the new name. Nothing is moved, and None returned, when
+    the directory is empty or missing, or holds the current directory or the input
+    files (as with -o .): their files are overwritten."""
+    path = os.path.realpath(out_dir)
+    if not os.path.isdir(path) or not os.listdir(path):
+        return None
+    for keep in (os.getcwd(), os.path.dirname(os.path.abspath(prefix))):
+        try:
+            if os.path.commonpath([path, os.path.realpath(keep)]) == path:
+                return None
+        except ValueError:      # on different drives (Windows)
+            pass
+    base = os.path.normpath(out_dir)
+    n = 1
+    while os.path.lexists("{}.{}".format(base, n)):
+        n += 1
+    os.rename(base, "{}.{}".format(base, n))
+    return "{}.{}".format(base, n)
+
+
+def default_output_dir(prefix, lsite_sym):
+    """symwan/, or symwan_sa/ for the symmetry-adapted functions, next to the inputs."""
+    return os.path.join(os.path.dirname(prefix), "symwan_sa" if lsite_sym else "symwan")
+
+
+class _Tee:
+    """Writes to a stream and to the log file."""
+    def __init__(self, stream, fp):
+        self.stream, self.fp = stream, fp
+
+    def write(self, text):
+        self.stream.write(text)
+        self.fp.write(text)
+        return len(text)
+
+    def flush(self):
+        self.stream.flush()
+        self.fp.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
 
 def main(argv=None, for_cli=False):
     if argv is None:
         argv = sys.argv[1:]
-    progname = "symmwanier wannierize" if for_cli else "python wannierize.py"
+    progname = "symwannier wannierize" if for_cli else "python wannierize.py"
 
     parser = argparse.ArgumentParser(
         prog=progname,
@@ -481,13 +2135,13 @@ def main(argv=None, for_cli=False):
     parser.add_argument(
         "-s", "--symmetry",
         action="store_true",
-        help="Generate Wannier functions in the conventional manner using prefix.isym, prefix.immn, prefix.iamn, and prefix.ieig"
+        help="Construct Wannier functions from prefix.isym, prefix.immn, prefix.iamn, and prefix.ieig"
     )
 
     parser.add_argument(
         "-S", "--site-symmetry",
         action="store_true",
-        help="Generate symmetry-adapted Wannier functions using prefix.isym, prefix.immn, prefix.iamn, and prefix.ieig"
+        help="Construct symmetry-adapted Wannier functions from the same files"
     )
 
     parser.add_argument(
@@ -497,14 +2151,127 @@ def main(argv=None, for_cli=False):
     )
 
     parser.add_argument(
+        "--log-level",
+        type=str,
+        default="INFO",
+        choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
+        help="Set logging level (default: INFO)"
+    )
+
+
+    def _str2bool(s):
+        return str(s).lower() in ("1", "true", "yes", "on", "t")
+
+    parser.add_argument(
+        "--snap-kp",
+        type=_str2bool, default=True, metavar="BOOL",
+        help="Round the k-points of prefix.nnkp to the exact Monkhorst-Pack "
+             "grid (default: true)"
+    )
+
+    parser.add_argument(
+        "--minimizer",
+        choices=["cg", "sd", "lbfgs"], default="cg",
+        help="Spread minimizer: conjugate gradients as in wannier90 (default), "
+             "steepest descent, or L-BFGS"
+    )
+
+    parser.add_argument(
+        "-o", "--output-dir",
+        default=None, metavar="DIR",
+        help="Output directory (default: symwan, or symwan_sa with -S, in the "
+             "directory of prefix). The output of a previous run there is moved "
+             "to DIR.1 (.2, ...), unless DIR holds the inputs"
+    )
+
+    parser.add_argument(
+        "--write-hr-irr", action="store_true",
+        help="With -S, also write prefix_hr_irr.h5, the symmetry-irreducible "
+             "blocks of H(R) (needs h5py)"
+    )
+    parser.add_argument(
         "prefix",
         help="Prefix name of input/output files"
     )
 
     args = parser.parse_args(argv)
 
-    wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision)
-    wann.run()
+    # under MPI only rank 0 prints
+    comm = world_comm()
+    log_level = args.log_level
+    is_root = comm is None or comm.Get_rank() == 0
+    stdout = sys.stdout
+    if not is_root:
+        sys.stdout = open(os.devnull, "w")
+        log_level = "ERROR"
+    # restored at the end, for callers that go on after main()
+    root = logging.getLogger()
+    root_level, root_handlers = root.level, list(root.handlers)
+    logging.basicConfig(level=getattr(logging, log_level), handlers=[_ConsoleHandler()])
+
+    # rank 0 also writes output_dir/prefix.log; the level is set on symWannier's
+    # own loggers, so that the log is complete whatever logging is set up already
+    loggers = [logging.getLogger(name) for name in dict.fromkeys(["symwannier", __name__])
+               if name == "symwannier" or not name.startswith("symwannier.")]
+    levels = [logger.level for logger in loggers]
+    log_fp = None
+    handler = None
+    try:
+        for logger in loggers:
+            logger.setLevel(getattr(logging, log_level))
+        if is_root:
+            # inside the try, so that an error aborts every MPI rank
+            out_dir = args.output_dir if args.output_dir is not None else default_output_dir(args.prefix, args.site_symmetry)
+            moved = _move_previous_output(out_dir, args.prefix)
+            os.makedirs(out_dir, exist_ok=True)
+            log_fp = open(os.path.join(out_dir, os.path.basename(args.prefix) + ".log"), "w")
+            sys.stdout = _Tee(stdout, log_fp)
+            commit = _git_commit()
+            _section("symWannier {}".format(_version()), first=True)
+            if commit:
+                _print("{:<10s} {}".format("git", commit))
+            _print("{:<10s} {}".format("started", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+            _print("{:<10s} {}".format("command", shlex.join(progname.split() + list(argv))))
+            _print("{:<10s} {}".format("directory", os.getcwd()))
+            if comm is not None:
+                _print("{:<10s} {}".format("MPI ranks", comm.Get_size()))
+            if moved:
+                _print("{:<10s} {} moved to {}".format("previous", os.path.join(out_dir, ""),
+                                                       os.path.join(moved, "")))
+            handler = logging.StreamHandler(log_fp)
+            handler.setFormatter(_LevelFormatter("%(message)s"))
+            for logger in loggers:
+                logger.addHandler(handler)
+
+        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr)
+        wann.run()
+        if is_root:
+            _print("\n{:<10s} {}".format("finished", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+    except Exception:
+        if log_fp is not None:
+            traceback.print_exc(file=log_fp)
+            log_fp.flush()
+        if comm is None:
+            raise
+        # abort, or the other ranks would wait for this one
+        traceback.print_exc()
+        sys.stderr.flush()
+        comm.Abort(1)
+    finally:
+        if sys.stdout is not stdout:
+            if not is_root:
+                sys.stdout.close()
+            sys.stdout = stdout
+        for logger, level in zip(loggers, levels):
+            logger.setLevel(level)
+            if handler is not None:
+                logger.removeHandler(handler)
+        if log_fp is not None:
+            log_fp.close()
+        for h in root.handlers[:]:
+            if h not in root_handlers:
+                root.removeHandler(h)
+        root.setLevel(root_level)
 
 
 if __name__ == '__main__':

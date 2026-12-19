@@ -3,17 +3,77 @@
 import numpy as np
 import itertools
 import scipy.linalg
+import logging
+import os
 
 
 class Nnkp:
-    def __init__(self, file_nnkp):
+    """Reader for nnkp files (neighbor k-point information from wannier90)."""
+    def __init__(self, file_nnkp, log=None, snap_kp=True):
+        """Parse nnkp file and compute b-vector list.
 
+        Parameters
+        ----------
+        file_nnkp : str
+            Path to nnkp file.
+        log : logging.Logger, optional
+            Logger instance.
+        snap_kp : bool, optional
+            Snap the k-points to the exact i/mp_grid rationals of the
+            Monkhorst-Pack grid (default: True). See ``_snap_kpoints``.
+        """
+        self.log = log or logging.getLogger(__name__)
+        if not self.log.handlers:
+            logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+        # the bands pw2wannier90 left out (1-based, as in the file), for prefix.chk
+        self.exclude_bands = []
         self.read_file(file_nnkp)
+
+        if snap_kp:
+            self._snap_kpoints()
 
         self.calc_bvec_list()
 
+    def _snap_kpoints(self):
+        """Snap the k-points to the exact rationals of a Gamma-centered grid.
+
+        prefix.nnkp has 8 decimals (1/12 -> 0.08333333). On a (possibly
+        half-shifted) Monkhorst-Pack grid the k-points are (2*i + s)/(2*N), so
+        k*2N is rounded to an integer. Other grids are left unchanged.
+        """
+        k = self.kpoints
+        # infer the grid size per direction from the number of distinct values
+        n = np.array([len(np.unique(np.round(k[:, d], 6))) for d in range(3)])
+        two_n = 2 * n
+        m = np.round(k * two_n)                      # = 2*i + shift (integers)
+        resid = np.max(np.abs(k * two_n - m))        # distance from the integers
+        if resid < 1e-10:
+            return                                   # already exact (e.g. dyadic grid)
+        if resid > 1e-4:
+            self.log.info("k-points of the nnkp file are not on a Monkhorst-Pack grid; "
+                          "kept as written")
+            return
+        self.log.info("k-points of the nnkp file rounded to the Monkhorst-Pack grid "
+                      "(by at most %.1e)", resid)
+        self.kpoints = m / two_n
+
 
     def read_file(self, file_nnkp):
+        """Parse nnkp file and extract lattice, kpoints, neighbors, and projections.
+
+        Parameters
+        ----------
+        file_nnkp : str
+            Path to wannier90 nnkp file.
+
+        Raises
+        ------
+        FileNotFoundError
+            If nnkp file cannot be found.
+        """
+        if not os.path.exists(file_nnkp):
+            raise FileNotFoundError(f"nnkp file not found: {file_nnkp}")
         try:
             with open(file_nnkp) as fp:
                 lines = fp.readlines()
@@ -27,6 +87,10 @@ class Nnkp:
                     if "begin kpoints" in line:
                         self.nk = int(lines[i+1])
                         self.kpoints = np.genfromtxt(lines[i+2:i+2+self.nk], dtype=float)
+
+                    if "begin exclude_bands" in line:
+                        n = int(lines[i+1])
+                        self.exclude_bands = [int(x) for x in "".join(lines[i+2:i+2+n]).split()]
 
                     if "begin nnkpts" in line:
                         self.nb = int(lines[i+1])
@@ -85,10 +149,7 @@ class Nnkp:
                         #    print("nw {:3d} : n = {:3d}, l = {:3d}, m = {:3d}".format(j, self.nw2n[j], self.nw2l[j], self.nw2m[j]))
 
         except Exception as e:
-            print("failed to read: " + file_nnkp)
-            print('type:' + str(type(e)))
-            print('args:' + str(e.args))
-            print(str(e))
+            raise ValueError(f"failed to read {file_nnkp}: {type(e).__name__}: {e}") from e
 
     def calc_bvec(self, d):
         """

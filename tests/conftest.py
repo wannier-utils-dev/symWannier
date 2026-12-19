@@ -1,0 +1,62 @@
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from symwannier.wannierize import Wannierize
+
+
+@pytest.fixture
+def test_data_dir():
+    """Path to bundled test input files."""
+    return Path(__file__).parent / "inputs"
+
+
+@pytest.fixture
+def copy_inputs(test_data_dir):
+    def _copy(material: str, dest: Path, dis_froz_proj: bool = False) -> None:
+        """Copy the inputs of material; dis_froz_proj = True adds dis_froz_proj = .true.
+        to the win file, for the projectability windows."""
+        for ext in ["nnkp", "isym", "iamn", "immn", "ieig", "win"]:
+            source = test_data_dir / f"{material}.{ext}"
+            destination = dest / f"{material}.{ext}"
+            if source.exists():
+                shutil.copy(source, destination)
+            else:
+                shutil.copy(Path(f"{source}.gz"), Path(f"{destination}.gz"))
+        if dis_froz_proj:
+            with open(dest / f"{material}.win", "a") as fp:
+                fp.write("\ndis_froz_proj = .true.\n")
+    return _copy
+
+
+@pytest.fixture
+def run_wannier(copy_inputs, tmp_path):
+    def _run(
+        material: str,
+        lsym: bool = True,
+        lsite_sym: bool = False,
+        num_iter=None,
+        dis_froz_proj: bool = False,
+        win_extra: str = "",
+    ):
+        copy_inputs(material, tmp_path, dis_froz_proj=dis_froz_proj)
+        if win_extra:
+            with open(tmp_path / f"{material}.win", "a") as fp:
+                fp.write("\n" + win_extra + "\n")
+        cwd = os.getcwd()
+        try:
+            os.chdir(tmp_path)
+            wann = Wannierize(
+                prefix=material,
+                lsym=lsym,
+                lsite_sym=lsite_sym,
+            )
+            if num_iter is not None:
+                wann.win.num_iter = num_iter
+            wann.run()
+        finally:
+            os.chdir(cwd)
+        return wann, tmp_path
+    return _run

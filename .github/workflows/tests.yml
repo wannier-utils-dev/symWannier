@@ -1,0 +1,47 @@
+name: tests
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    # a run takes about 2 minutes
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - run: pip install -e ".[dev]"
+
+      - run: pytest -q
+
+  # the MPI tests, which the job above skips
+  mpi:
+    runs-on: ubuntu-latest
+    # about 1 minute
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin
+
+      - run: pip install -e ".[dev,mpi]"
+
+      # -v shows which test hangs, if one does
+      - run: pytest -v tests/test_kdist.py tests/test_mpi.py
+        timeout-minutes: 8

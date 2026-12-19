@@ -1,75 +1,274 @@
 #!/usr/bin/env python
 
 import numpy as np
-import os
-import gzip
 import itertools
+import logging
 
-from symwannier.nnkp import Nnkp
-from symwannier.sym import Sym
+from symwannier.io_utils import open_text_or_gz
+from symwannier.kdist import KDist
+
+def _ranges(numbers):
+    """Sorted integers as runs: [71, 72, 73, 139] -> "71-73, 139"."""
+    runs = []
+    for n in numbers:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return ", ".join(str(a) if a == b else "%d-%d" % (a, b) for a, b in runs)
+
 
 class Mmn:
-    def __init__(self, file_mmn, nnkp, sym=None):
+    """Reader for mmn files (overlap matrices between neighboring k-points)."""
+
+    def __init__(self, file_mmn, nnkp, sym=None, log=None, kd=None):
+        """Load Mmn data and set up k-space neighbor mappings.
+
+        Parameters
+        ----------
+        file_mmn : str
+            Path to mmn file (optionally gzipped).
+        nnkp : Nnkp
+            Parsed nnkp object.
+        sym : Sym, optional
+            Symmetry data for IBZ handling.
+        log : logging.Logger, optional
+            Logger instance.
+        kd : KDist, optional
+            Distribution of the k-points over MPI ranks. self.mmn then holds only
+            this rank's block [kd.k0, kd.k1) of the full mesh, while kb2k still
+            covers the whole mesh. Without it every k-point is held.
+        """
+        self.log = log or logging.getLogger(__name__)
+        if not self.log.handlers:
+            logging.basicConfig(level=logging.INFO, format="%(message)s")
         self.nnkp = nnkp
         self.sym = sym
+        self.kd = kd if kd is not None else KDist(nnkp.nk)
 
-        if os.path.exists(file_mmn):
-            with open(file_mmn) as fp:
-                self._read_mmn(fp)
-        elif os.path.exists(file_mmn + ".gz"):
-            with gzip.open(file_mmn + ".gz", 'rt') as fp:
-                self._read_mmn(fp)
-        else:
-            raise Exception("failed to read mmn file: " + file_mmn)
+        # Determine if immn based on file extension
+        ibz = file_mmn.endswith(".immn")
+
+        fp, used_path = open_text_or_gz(file_mmn, desc="mmn file")
+        self.log.info(f"Reading {used_path}")
+        with fp:
+            self._read_mmn(fp, ibz)
 
         self._mmn_full_klist()
 
+    def check_bands(self, eig=None, thr=1e-4, window=None, used=None):
+        """Find the bands the symmetry expansion cannot reproduce.
+
+        The expanded Mmn must satisfy M(k,b) = M(k+b,-b)^dagger. A degenerate
+        multiplet cut by num_bands breaks this from its first band up, and where
+        that happens differs between k-points, so the useful bound is an energy:
+        every band below e_max is reproduced at every k-point. Bands for which
+        repmat is not unitary (Sym.cut_bands) are included. Only bands inside the
+        outer window are warned about; otherwise one line of info is logged.
+
+        Parameters
+        ----------
+        eig : ndarray, optional
+            Eigenvalues of the full BZ, [nk, num_bands].
+        thr : float, optional
+            Tolerance on the identity.
+        window : tuple, optional
+            (dis_win_min, dis_win_max), bounds included; dis_win_max None if not
+            set. Without window and used, or without eig, every band counts as used.
+        used : ndarray[bool], optional
+            [nk, num_bands], the bands in the outer window of Wannierize
+            (projectability included); takes precedence over window.
+
+        Returns
+        -------
+        n_bands : ndarray[int]
+            Number of leading bands that pass the test at each k-point.
+        e_max : float or None
+            Energy below which every band is reproduced at every k-point; None
+            when no band is affected, some k-point has no good band, or eig is None.
+        """
+        bvec = self.nnkp.bvec_crys
+        opp = - np.ones([len(bvec)], dtype=int)
+        for i in range(len(bvec)):
+            for j in range(len(bvec)):
+                if np.allclose(bvec[i], -bvec[j]):
+                    opp[i] = j
+                    break
+        if np.any(opp < 0):
+            self.log.info("the b-vector shell has no -b for every b; skipping the band check")
+            return np.full([self.nk], self.num_bands), None
+
+        # M(k+b,-b) is fetched from the rank of k+b, one b at a time to save memory
+        kd = self.kd
+        kb2k_loc = kd.local(self.kb2k)
+        dev_loc = np.zeros([kd.nk_loc, self.num_bands, self.num_bands])
+        for ib in range(self.nb):
+            back = kd.plan(kb2k_loc[:, ib]).fetch(self.mmn[:, opp[ib], :, :])
+            dev_loc = np.maximum(dev_loc, np.abs(self.mmn[:, ib, :, :] - np.conj(back).transpose(0,2,1)))
+
+        n_loc = np.full([kd.nk_loc], self.num_bands, dtype=int)
+        for il in range(kd.nk_loc):
+            dev = dev_loc[il]
+            run = 0.0
+            for n in range(self.num_bands):
+                run = max(run, dev[n,:n+1].max(), dev[:n+1,n].max())
+                if run > thr:
+                    n_loc[il] = n
+                    break
+        n_bands = kd.allgather(n_loc)
+
+        # bands not reproduced, at every k-point of the full mesh
+        bad = np.arange(self.num_bands)[None, :] >= n_bands[:, None]
+        cut = self.sym.cut_bands if self.sym is not None else None
+        if cut is not None and cut.shape[1] == self.num_bands:
+            bad |= cut[self.sym.equiv]
+        else:
+            cut = np.zeros([0, self.num_bands], dtype=bool)
+
+        if not np.any(bad):
+            self.log.info("Mmn: the symmetry expansion is consistent for all %d bands "
+                          "(M(k+b,-b) = M(k,b)^dagger within %.0e)", self.num_bands, thr)
+            return n_bands, None
+
+        affected = np.flatnonzero(np.any(bad, axis=1))
+        n_good = np.argmax(bad[affected], axis=1)
+        e_max = None
+        if eig is not None and np.all(n_good > 0):
+            e_max = float(np.min(eig[affected, n_good - 1]))
+
+        if used is not None:
+            inside = bad & used
+        elif eig is None or window is None:
+            inside = bad
+        else:
+            win_min, win_max = window
+            in_win = eig >= win_min
+            if win_max is not None:
+                in_win &= eig <= win_max
+            inside = bad & in_win
+        nk_bad = int(np.sum(np.any(bad, axis=1)))
+
+        if not np.any(inside):
+            lowest = ", the lowest at %.4f eV" % np.min(eig[bad]) if eig is not None else ""
+            self.log.info(
+                "num_bands = %d cuts degenerate multiplets at %d of %d k-points "
+                "(%d Bloch states%s); they are outside the outer window",
+                self.num_bands, nk_bad, self.nk, int(np.sum(bad)), lowest)
+            return n_bands, e_max
+
+        lines = [
+            "num_bands = %d cuts degenerate multiplets at %d of %d k-points; there "
+            "the symmetry expansion does not reproduce the highest bands (as few as %d "
+            "of %d are reproduced)" % (self.num_bands, nk_bad, self.nk, int(n_good.min()),
+                                       self.num_bands)]
+        if len(cut):
+            cut_in = cut & inside[self.sym.iks2ik]
+            if np.any(cut_in):
+                lines.append("    %6s  %-28s  %10s  %s" % ("irr. k", "k (crystal)", "min weight", "bands"))
+                for iks in np.flatnonzero(np.any(cut_in, axis=1)):
+                    k = self.sym.irr_kpoints[iks]
+                    bands = np.flatnonzero(cut_in[iks])
+                    lines.append("    %6d  (%8.5f,%8.5f,%8.5f)  %10.4f  %s" % (
+                        iks + 1, k[0], k[1], k[2], np.min(self.sym.cut_norm[iks, bands]),
+                        _ranges(bands + 1)))
+                lines.append("    (min weight: smallest squared norm of the band under G_k; "
+                             "1 for a complete multiplet)")
+        if eig is not None and (window is not None or used is not None):
+            win_min, win_max = window if window is not None else (None, None)
+            if window is None:
+                where = ""
+            elif win_max is None:
+                where = ("; dis_win_max is not set: up to the highest eigenvalue, "
+                         "%.4f eV" % np.max(eig))
+            else:
+                where = "; dis_win_max = %g" % win_max
+            lines.append(
+                "  %d of these Bloch states, at %d k-points, are inside the outer window%s; "
+                "the disentanglement may pick them up"
+                % (int(np.sum(inside)), int(np.sum(np.any(inside, axis=1))), where))
+        if e_max is not None:
+            lines.append(
+                "  all bands below %.4f eV are reproduced; set dis_win_max below this value"
+                % e_max)
+        self.log.warning("%s", "\n".join(lines))
+        return n_bands, e_max
+
     def write_mmn(self, file_mmn):
+        """Write overlap matrices to file in wannier90 format."""
+        if not self.kd.serial:
+            raise NotImplementedError("write_mmn needs every k-point on one rank")
         with open(file_mmn, "w") as fp:
             fp.write("Mmn created by mmn.py\n")
             fp.write("{} {} {}\n".format(self.num_bands, self.nk, self.nb))
             for ik, ib in itertools.product(range(self.nk), range(self.nb)):
                 k = self.sym.full_kpoints[ik]
                 b = self.nnkp.bvec_crys[ib]
-                ikb = self.sym.search_ik_full(k+b)
+                ikb = self.kb2k[ik,ib]
                 g = k + b - self.sym.full_kpoints[ikb]
                 fp.write("{0}  {1}  {2[0]}  {2[1]}  {2[2]}\n".format(ik+1, ikb+1, np.round(g).astype("int")))
-                for m, n in itertools.product( range(self.num_bands), repeat=2 ):
-                    fp.write("{0.real:18.12f}  {0.imag:18.12f}\n".format(self.mmn[ik,ib,n,m]))
+                # loop order: m (column) outer, n (row) inner  ->  mmn[ik,ib].T.ravel()
+                mmn_kb = self.mmn[ik,ib,:,:].T.ravel()
+                np.savetxt(fp, np.column_stack([mmn_kb.real, mmn_kb.imag]), fmt="%18.12f  %18.12f")
 
-    def _read_mmn(self, fp):
+    def _read_mmn(self, fp, ibz):
+        """Parse mmn file content and populate overlap matrices.
+
+        Parameters
+        ----------
+        fp : file object
+            Open file pointer to mmn file.
+        ibz : bool
+            True if file is an IBZ mmn (immn), False otherwise.
+
+        Sets the following attributes:
+        
+        num_bands : int
+            Number of bands.
+        nks : int
+            Number of irreducible k-points.
+        nb : int
+            Number of b-vectors.
+        mmn : ndarray
+            Overlap matrices M^k,b_mn.
+        kb2k : ndarray
+            Index of k+b.
+        kpb_info : ndarray
+            Information about k+b.
         """
-        read mmn and set variables
-        num_bands:  number of bands
-        nks:        number of irreducible k-points
-        nb:         number of b-vectors
-        mmn:        Mmn
-        kb2k:       index of k+b
-        kpb_info:   information about k+b
-        """
-        ibz = "IBZ" in fp.readline()  # first line starts with "IBZ" when prefix_ibz.mmn
-        if self.sym is not None and not ibz:
-            raise Exception("Mmn is not for IBZ")
-        if self.sym is None and ibz:
-            raise Exception("IBZ Mmn but no symmetry information.")
+        first_line = fp.readline()
+        if not first_line:
+            raise ValueError("Empty mmn file")
 
-        if ibz:
-            print("  Reading IBZ mmn file")
-        else:
-            print("  Reading mmn file")
+        if ibz and self.sym is None:
+            raise Exception("IBZ Mmn requires symmetry information.")
 
-        self.num_bands, self.nks, self.nb = [ int(x) for x in fp.readline().split() ]
+        header = fp.readline()
+        if not header:
+            raise ValueError("mmn file missing header line")
+        self.num_bands, self.nks, self.nb = [ int(x) for x in header.split() ]
 
-        self.mmn = np.zeros([self.nks, self.nb, self.num_bands, self.num_bands], dtype=complex)
+        # keep this rank's block of a full-BZ file; an IBZ file is kept whole
+        keep0, keep1 = (0, self.nks) if ibz else (self.kd.k0, self.kd.k1)
+        self.mmn = np.zeros([keep1 - keep0, self.nb, self.num_bands, self.num_bands], dtype=complex)
         self.kpb_info = np.zeros([self.nks, self.nb, 5], dtype=int)
 
+        block_size = self.num_bands * self.num_bands
         for ik, ib in itertools.product(range(self.nks), range(self.nb)):
-            d = [ int(x) for x in fp.readline().split() ]
+            head = fp.readline()
+            if not head:
+                raise ValueError("mmn file ended unexpectedly while reading header")
+            d = [ int(x) for x in head.split() ]
             assert ik == d[0]-1, "{} {}".format(ik, d[0])
             self.kpb_info[ik,ib,:] = d
-            for m, n in itertools.product( range(self.num_bands), repeat=2 ):
-                dat = [ float(x) for x in fp.readline().split() ]
-                self.mmn[ik,ib,n,m] = dat[0] + 1j*dat[1]
+
+            block_lines = list(itertools.islice(fp, block_size))
+            if len(block_lines) != block_size:
+                raise ValueError("mmn file ended unexpectedly while reading data block")
+            if not keep0 <= ik < keep1:
+                continue
+            flat = np.fromstring(" ".join(block_lines), sep=" ")
+            data = flat.reshape(self.num_bands, self.num_bands, 2)
+            self.mmn[ik-keep0,ib,:,:] = data[:,:,0].T + 1j * data[:,:,1].T
 
     def _mmn_full_klist(self):
         if self.sym is None:
@@ -82,19 +281,63 @@ class Mmn:
         self.kb2k = - np.ones([self.nk, self.nb], dtype=int)  # -1 becomes non-negative when defined
         ####### simple case (without symmetry) #######
         if self.sym is None:
-            for ik, ib in itertools.product(range(self.nk), range(self.nb)):
-                assert ik == self.kpb_info[ik,ib,0]-1
-                bvec = self.nnkp.calc_bvec(self.kpb_info[ik,ib,:])
-                ibt = self.nnkp.bvec_num(bvec)
-                assert ibt == ib
-                self.kb2k[ik,ib] = self.kpb_info[ik,ib,1] - 1
+            # one k-point at a time; kb2k for every k-point, blocks for the local ones
+            for ik in range(self.nk):
+                local = self.kd.is_local(ik)
+                if local:
+                    il = ik - self.kd.k0
+                    mmn_ik = self.mmn[il, :, :, :].copy()
+                kpb_info_ik = self.kpb_info[ik, :, :].copy()
+                found = np.zeros(self.nb, dtype=bool)
+
+                for ib in range(self.nb):
+                    info = kpb_info_ik[ib, :]
+                    bvec = self.nnkp.calc_bvec(info)
+                    matches = np.flatnonzero(np.all(np.isclose(self.nnkp.bvec, bvec), axis=1))
+                    if len(matches) != 1:
+                        raise ValueError(
+                            f"MMN block ({ik + 1}, {ib + 1}) matches "
+                            f"{len(matches)} nnkp b-vectors"
+                        )
+
+                    ibt = matches[0]
+                    if found[ibt]:
+                        raise ValueError(
+                            f"duplicate MMN b-vector {ibt + 1} "
+                            f"at k-point {ik + 1}"
+                        )
+
+                    ikb = info[1] - 1
+                    if not 0 <= ikb < self.nk:
+                        raise ValueError(
+                            f"MMN block ({ik + 1}, {ib + 1}) has invalid "
+                            f"neighbor k-point {info[1]}"
+                        )
+
+                    found[ibt] = True
+                    if local:
+                        self.mmn[il, ibt, :, :] = mmn_ik[ib, :, :]
+                    self.kpb_info[ik, ibt, :] = info
+                    self.kb2k[ik, ibt] = ikb
+
+                if not np.all(found):
+                    missing = np.flatnonzero(~found)[0]
+                    raise ValueError(
+                        f"missing MMN b-vector {missing + 1} "
+                        f"at k-point {ik + 1}"
+                    )
 
         ####### symmetrized case #######
         else:
-            mmn = np.zeros([self.nk, self.nb, self.num_bands, self.num_bands], dtype=complex)
+            mmn = np.zeros([self.kd.nk_loc, self.nb, self.num_bands, self.num_bands], dtype=complex)
 
             bvec_equiv = self.sym.kpoint_equiv_info(self.nnkp.bvec_crys)
             for ikf, kf in enumerate(self.sym.full_kpoints):
+                if not self.kd.is_local(ikf):
+                    for ibf, bf in enumerate(self.nnkp.bvec_crys):
+                        self.kb2k[ikf,ibf] = self.sym.search_ik_full(kf + bf)
+                    continue
+                il = ikf - self.kd.k0
                 # s[isym] . irr_k[iki] = full_k[ikf]
                 iki = self.sym.equiv[ikf]
                 isym1 = self.sym.equiv_sym[ikf]
@@ -118,11 +361,11 @@ class Mmn:
 
                     self.kb2k[ikf,ibf] = ikbf
                     if self.sym.t_rev[isym2] == 1:
-                        mmn[ikf,ibf,:,:] = np.einsum("mn,np->mp", self.mmn[iki,ibi,:,:], np.conj(self.sym.repmat[ikbi_eq,isym,:,:]), optimize=True) * factor
+                        mmn[il,ibf,:,:] = np.einsum("mn,np->mp", self.mmn[iki,ibi,:,:], np.conj(self.sym.repmat[ikbi_eq,isym,:,:]), optimize=True) * factor
                     else:
-                        mmn[ikf,ibf,:,:] = np.einsum("mn,np->mp", self.mmn[iki,ibi,:,:], self.sym.repmat[ikbi_eq,isym,:,:], optimize=True) * factor
+                        mmn[il,ibf,:,:] = np.einsum("mn,np->mp", self.mmn[iki,ibi,:,:], self.sym.repmat[ikbi_eq,isym,:,:], optimize=True) * factor
                     if self.sym.t_rev[isym1] == 1:
-                        mmn[ikf,ibf,:,:] = np.conj(mmn[ikf,ibf,:,:])
+                        mmn[il,ibf,:,:] = np.conj(mmn[il,ibf,:,:])
 
                     # e^{-i b_i T} 
                     #   from g0^-1 e^{-i b_f r} => e^{i b_i r} g0^-1 x e^{-i b_i T}
@@ -139,7 +382,7 @@ class Mmn:
                     if self.sym.t_rev[isym] == 1:
                         arg2 *= -1
                     phase = np.exp( 2j*np.pi* (arg1 + arg2) )
-                    mmn[ikf,ibf,:,:] *= phase
+                    mmn[il,ibf,:,:] *= phase
 
             self.mmn = mmn
 

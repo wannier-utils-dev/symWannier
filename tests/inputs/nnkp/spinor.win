@@ -1,0 +1,23 @@
+! spinor projections: spin and quantisation axis
+num_wann = 26
+spinors = .true.
+begin atoms_frac
+Sn 0.0 0.0 0.0
+Sn 0.25 0.25 0.25
+end atoms_frac
+begin projections
+Sn: s;p
+Sn: d(u)
+Sn: s(d)[0,1,1]
+f=0.5,0.5,0.5: s(d,u)
+Sn: p[1,1,0]
+Sn: fz(x2-y2)(u)
+Sn: d(u): z=1,1,1: x=1,-1,0: r=2[0,1,0]
+end projections
+begin unit_cell_cart
+bohr
+-6.13 0 6.13
+0 6.13 6.13
+-6.13 6.13 0
+end unit_cell_cart
+mp_grid = 2 2 2

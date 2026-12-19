@@ -1,0 +1,116 @@
+# Changelog
+
+## 2.0.0 (2026-12-20)
+
+2.0.0 changes where `symwannier wannierize` writes its output, and several
+defaults that can change the results. Check the first two sections before
+updating scripts or comparing with results of 1.1.0.
+
+### Changed: where the output goes (#26)
+
+- `symwannier wannierize` writes its output with wannier90's file names to
+  `symwan/` (`symwan_sa/` with `-S`) next to the input files.
+
+  | 1.1.0 (next to the inputs) | 2.0.0 |
+  |---|---|
+  | `prefix_py_hr.dat` | `symwan/prefix_hr.dat` |
+  | `prefix_py_tb.dat` | `symwan/prefix_tb.dat` |
+  | `prefix_py_u.mat`, `prefix_py_u_dis.mat` | `symwan/prefix_u.mat`, `symwan/prefix_u_dis.mat` |
+
+- `--output-dir DIR` (`-o DIR`) writes to DIR instead. `-o .` writes to the
+  current directory, as wannier90.x does, and overwrites wannier90.x's files of
+  the same name.
+- The output directory of a previous run is renamed (`symwan.1/`, `.2`, ...)
+  before a run, unless it holds the input files or the current directory
+  (#59).
+- The first lines of the files are the same as in wannier90 (TRIQS parses
+  them); the version and options of a run are recorded in `symwan/prefix.log`
+  (#30).
+- `Wannierize(...)` takes its options by keyword only: `Wannierize("Fe", True)`
+  must become `Wannierize("Fe", lsym=True)` (#29).
+
+### Changed: defaults and behavior that can change the results
+
+- The spread is minimized by conjugate gradients with wannier90's line search
+  (`--minimizer cg`, the default; also `sd` and `lbfgs`). 1.1.0's steepest
+  descent could stop early; converged runs give the same spread to 1e-8 (#21).
+- With `-S`, every step of the minimization keeps the crystal symmetry (#21).
+- After the little-group average, `U(k)` is made unitary again; it was off by
+  up to 4e-5 (#22).
+- The branch of `Im ln M_nn` is chosen closest to the projection centers
+  (wannier90's `guiding_centres`, on by default here; `guiding_centres = .false.`
+  gives the principal branch) (#19).
+- The k-points of the `.nnkp` file are snapped to the exact Monkhorst-Pack
+  grid (`--snap-kp false` keeps them); no change for grids such as 4x4x4 (#10).
+- Amn is checked for little-group symmetry when it is read, with a warning,
+  instead of being symmetrized (#15).
+- win keywords are read as in wannier90 (any case; `=`, `:` or a blank). A
+  keyword given twice or without a value is an error (#28).
+- The R-vectors of `hr.dat` and `tb.dat` are chosen as in wannier90, with the
+  lattice of `unit_cell_cart`. 1.1.0 found extra R-vectors, which changed the
+  interpolated bands by up to 0.18 eV (Sb); H(k) on the k-mesh is unchanged
+  (#39).
+- The disentanglement stops as in wannier90 (`dis_conv_tol`,
+  `dis_conv_window`; also `conv_tol`, `conv_window` are read); Omega changes by
+  less than 1e-8 Angstrom^2 for the test inputs (#44).
+- `dis_froz_proj = .true.` in the win file, which 1.1.0 ignored, turns on
+  projectability disentanglement, as in wannier90 4.0 (#50).
+- Without `dis_proj_min` and `dis_proj_max`, the projectability thresholds
+  are chosen as in wannier90's development version (`dis_proj_auto`) (#49).
+- Bohr is CODATA 2022 (0.529177210544), as in wannier90 4.x, instead of
+  CODATA 2006; lengths given in bohr change by 3.7e-9 (#62).
+
+### Added
+
+- `symwannier nnkp prefix` writes prefix.nnkp as `wannier90.x -pp` of
+  wannier90 4.x does; random projections, `select_projections`, `gamma_only`,
+  `kmesh_shell_from_file` and `higher_order_n` > 1 are not supported (#60).
+- `symwannier wannierize -S --write-hr-irr` writes `prefix_hr_irr.h5` with
+  only the symmetry-irreducible blocks of H(R) (`pip install
+  symWannier[hdf5]`; the run stops if H(R) is not symmetric to 1e-6 eV);
+  `symwannier expand-hr` and `show-hr` read it (#47).
+- The log lists each win keyword used with its value (`(default)` if not
+  given) and the keywords that are ignored; prefix.json has both (#45).
+- MPI parallelization of `symwannier wannierize` over k-points
+  (`pip install symWannier[mpi]`, `mpirun -n N symwannier wannierize ...`) (#20).
+- Projectability disentanglement (`dis_froz_proj`, `dis_proj_min`,
+  `dis_proj_max`, as in wannier90 4.0) and the `atom_proj` interface of the
+  bundled QE 7.4.1 / 7.6 pw2wannier90 patches (#13, #50); the projections
+  must be orthonormal (projectability at most 1) (#18).
+- `symwannier expand --dmn` writes wannier90's `.dmn` file, and `--spn` expands
+  `prefix.ispn` to `prefix.spn` (#16, #17).
+- `write_u_matrices = .true.` writes `prefix_u.mat` and `prefix_u_dis.mat` (#23).
+- `prefix.chk`, wannier90's checkpoint file, for postw90.x, `wannier90.x`
+  (`restart = plot` or `wannierise`) and WannierBerri (#37).
+- `bands_plot = .true.` with `kpoint_path` writes the interpolated bands as
+  wannier90 does, with `use_ws_distance` and `prefix_wsvec.dat` (#38, #40,
+  #58).
+- `write_xyz = .true.` writes `prefix_centres.xyz` (#30).
+- `prefix.log` (the console output, with the version and the command line)
+  and `prefix.json` (parameters, convergence and results) (#30, #33).
+- A clearer console output: sections, one row per iteration, a warning when
+  the iterations do not converge, and the time of each step (#33, #48, #57,
+  #61).
+- A warning when `num_bands` cuts a degenerate multiplet (#15, #16, #34).
+
+### Fixed
+
+- Malformed `begin`/`end` lines in the win file are an error (#51).
+- Console output redirected to a file was out of order (#48).
+- `.mmn` files whose neighbor blocks are ordered differently at the zone
+  boundary are read correctly (#12).
+- The SVD is retried with LAPACK's `gesvd` when `gesdd` does not converge (#25).
+- The example scripts use the current commands (#27).
+- The frozen and outer windows work as in wannier90, and impossible windows
+  are errors that name the k-point (#35, #36).
+- A `.nnkp` file that cannot be parsed and a k-point missing from the mesh are
+  errors; Python 3.10 or later is required (#41).
+- `num_bands` in the win file must match the files; before, without it no
+  disentanglement was done (#43).
+- Projection centers that `prefix.nnkp` rounds to 5 decimals (graphene) broke
+  the symmetry of H(R) with `-S` by 4e-5 eV; now 5e-10 eV (#46).
+- `symwannier expand` gives a warning when `prefix.win` cannot be read (#53).
+
+### Performance
+
+- The test suite runs 5.6 times faster, with unchanged results (#14).
