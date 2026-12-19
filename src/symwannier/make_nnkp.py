@@ -20,12 +20,9 @@ import sys
 
 import numpy as np
 
-from symwannier.win import Win
+from symwannier.win import BOHR_ANGSTROM, Win
 from symwannier.wannierize import _LevelFormatter
 
-# wannier90 4.x's default (CODATA 2022), constants.F90; symWannier's Win uses
-# CODATA 2006 as wannier90 3.x
-BOHR_ANGSTROM = 0.529177210544
 TWOPI = 2 * 3.141592653589793238462643383279
 
 EPS2, EPS6, EPS7, EPS8 = 1e-2, 1e-6, 1e-7, 1e-8
