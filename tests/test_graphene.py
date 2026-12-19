@@ -1,6 +1,4 @@
 import numpy as np
-import pytest
-from symwannier.wannierize import Wannierize
 
 
 def test_wannierize_graphene_runs(run_wannier):

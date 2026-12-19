@@ -1,5 +1,6 @@
+import os
+
 import numpy as np
-import pytest
 
 from symwannier.nnkp import Nnkp
 from symwannier.mmn import Mmn
@@ -107,9 +108,9 @@ def test_wannierize_initialization_with_symmetry(copy_inputs, tmp_path):
     """Test Wannierize class initialization with symmetry."""
     copy_inputs("H", tmp_path)
 
-    cwd = __import__("os").getcwd()
+    cwd = os.getcwd()
     try:
-        __import__("os").chdir(tmp_path)
+        os.chdir(tmp_path)
         wann = Wannierize(prefix="H", lsym=True, lsite_sym=False)
 
         # Check initialization
@@ -124,7 +125,7 @@ def test_wannierize_initialization_with_symmetry(copy_inputs, tmp_path):
         assert wann.amn.amn.shape == (64, 1, 1)
 
     finally:
-        __import__("os").chdir(cwd)
+        os.chdir(cwd)
 
 
 def test_wannierize_run_basic(run_wannier):

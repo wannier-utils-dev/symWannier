@@ -1,45 +1,25 @@
 #!/usr/bin/env python
 """
-Verify the unitarity fix of -S on the bundled Ni_atom_proj data.
+Unitarity of the final U of -S on the bundled Ni_atom_proj data (IBZ inputs of
+tests/inputs only).
 
-This uses only the IBZ inputs committed under tests/inputs (Ni_atom_proj.i*), so
-it needs symWannier (Python) only -- no QE / wannier90 / pw2wannier90.
+With -S, the final U(k) is averaged over the little group G_k,
+U(k) <- 1/|G_k| sum_h d(h) U(k) D(h), which is not unitary in general, and is
+then replaced by the nearest unitary matrix. The script runs with and without
+that projection. Here num_bands = 25 cuts the multiplet of band 25 at
+k = (0,0,1/4), so d(h) is not unitary there and, without the projection,
+U^dag U deviates from 1 by ~4e-5; both the window as given and one below the ceiling of Mmn.check_bands
+(86.12 eV) are run.
 
-WHAT GOES WRONG.  With -S, post_process averages the final U(k) over the little
-group G_k of each irreducible k and expands it to the full mesh,
-
-        U(k) <- 1/|G_k| sum_h  d(h) U(k) D(h)          (d: bands, D: projections)
-
-An average of unitary matrices is not unitary, so U^dag U != 1 afterwards, and
-H(k) = U^dag diag(eps) U -- what hr.dat / tb.dat are built from -- inherits it.
-The fix projects each U(k) back onto the nearest unitary matrix (U = W V^dag
-from the SVD).  Below, "without projection" switches that step off in the same
-checkout, so both sides run the same code otherwise.
-
-WHY IT IS LARGE HERE.  Ni_atom_proj has num_bands = 25, and at k = (0,0,1/4) the
-degenerate multiplet of band 25 is cut by num_bands, so d(h) is not unitary
-there (Sym.check_repmat warns at load time).  The average is then not a
-projector, and U^dag U deviates from 1 by ~4e-5.  Keeping the outer window
-below the ceiling Mmn.check_bands reports (86.12 eV here) removes band 25 from
-U and with it most of the effect; both windows are run.
-
-WHAT IS REPORTED -- each part answers a different question:
-
-(A) Unitarity of the final U   max_k | U^dag U - 1 |.  This is what the fix
-    restores.  No reference other than the identity.
-
-(B) Point-group residual of H(k) = U^dag diag(eps) U on the full 4x4x4 mesh,
-        max | D^dag H(k) D - H(gk) |         (conj for time reversal)
-    over every k and every operation g mapping k to a mesh point.  Reference:
-    symWannier's own projection rotation matrices D (prefix.isym), which agree
-    with an independent construction (wannier_utils' analytic D(g)) to 1e-15.
-    This is the symmetry a user of hr.dat / tb.dat gets.  It is built from the
-    final U directly; (C) shows that writing hr.dat adds nothing to it.
-
-(D) shows two more consequences of U^dag U != 1.  U^dag U is the overlap of the
-    Wannier functions at k, and H(k) = U^dag diag(eps) U takes it to be 1, so
-    the eigenvalues of H(k) change when eps is measured from another energy
-    zero, and they differ from those of the generalized problem H c = e S c.
+Reported:
+(A) max_k |U^dag U - 1|;
+(B) max |D^dag H(k) D - H(gk)| (conjugated for time reversal), with
+    H(k) = U^dag diag(eps) U and D the rotation matrices of prefix.isym, over
+    the little groups of the irreducible k-points and, for each k-point of the
+    4x4x4 mesh, the operation that takes its irreducible k-point to it;
+(C) the same for H(k) rebuilt from hr.dat;
+(D) the dependence of the eigenvalues of H(k) on the energy zero, and their
+    difference from those of H c = e S c with S = U^dag U.
 """
 import gzip
 import logging
@@ -64,7 +44,7 @@ Umat = Amn.Umat
 
 
 def run(project, dis_win_max=None):
-    """Run -S in a scratch directory; project=False switches the fix off."""
+    """Run -S in a scratch directory; project=False skips the nearest-unitary projection."""
     if project:
         Amn.nearest_unitary = nearest_unitary
         Amn.Umat = Umat

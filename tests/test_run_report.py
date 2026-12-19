@@ -203,11 +203,7 @@ def _fe_energy_window(tmp_path, copy_inputs, run=True, proj=None, **keywords):
 
 
 def test_no_frozen_window_keywords_means_no_frozen_window(tmp_path, copy_inputs):
-    """Without dis_froz_max (and dis_froz_min) there is no frozen window, as in wannier90.
-
-    The +100000 placeholder used to freeze every band in the outer window, more than
-    num_wann, and dis_project stopped with a shape mismatch.
-    """
+    """Without dis_froz_max (and dis_froz_min) there is no frozen window."""
     wann = _fe_energy_window(tmp_path / "a", copy_inputs, dis_froz_min=None, dis_froz_max=None)
     assert not wann.win.has_dis_froz_window
     assert not np.any(wann.index_froz)
@@ -234,10 +230,9 @@ def test_no_frozen_window_keywords_means_no_frozen_window(tmp_path, copy_inputs)
 
 @pytest.mark.parametrize("dis_froz_min", [None, -100])
 def test_frozen_bands_come_from_the_outer_window(tmp_path, copy_inputs, dis_froz_min):
-    """As in wannier90, dis_froz_min defaults to dis_win_min, and no band below the
-    outer window is frozen. Fe_atom_proj has its semicore bands below dis_win_min =
-    -20 eV; frozen with them, more than num_wann bands were frozen and dis_project
-    stopped with a shape mismatch."""
+    """No band below the outer window is frozen: the semicore bands of Fe_atom_proj
+    below dis_win_min = -20 eV stay out, whether dis_froz_min is not given (it then
+    defaults to dis_win_min) or lies below dis_win_min."""
     wann = _fe_energy_window(tmp_path / "a", copy_inputs, dis_froz_min=dis_froz_min)
     if dis_froz_min is None:
         assert wann.win.dis_froz_min == wann.win.dis_win_min
@@ -248,8 +243,7 @@ def test_frozen_bands_come_from_the_outer_window(tmp_path, copy_inputs, dis_froz
 
 
 def test_dis_froz_min_alone_is_an_error(tmp_path, copy_inputs):
-    """wannier90 stops on dis_froz_min without dis_froz_max; so does symWannier now,
-    instead of freezing everything above dis_froz_min."""
+    """dis_froz_min without dis_froz_max is an error, as in wannier90."""
     with pytest.raises(ValueError, match="dis_froz_min is given without dis_froz_max"):
         _fe_energy_window(tmp_path / "a", copy_inputs, run=False, dis_froz_max=None)
 
@@ -261,7 +255,7 @@ def test_dis_froz_min_alone_is_an_error(tmp_path, copy_inputs):
      r"dis_froz_max = -30 is below dis_froz_min = -20 \(dis_win_min, its default\)"),
 ])
 def test_windows_upside_down_are_an_error(tmp_path, copy_inputs, keywords, message):
-    """wannier90 stops on these; they used to give an empty window without a word."""
+    """Inverted windows are an error, as in wannier90."""
     with pytest.raises(ValueError, match=message):
         _fe_energy_window(tmp_path / "a", copy_inputs, run=False, **keywords)
 

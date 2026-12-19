@@ -1,6 +1,7 @@
 """prefix_hr_irr.h5 (experimental, HDF5): H(R) of -S by its irreducible blocks, and
 symwannier expand-hr, which writes prefix_hr.dat from it."""
 import os
+import sys
 
 import shutil
 
@@ -310,7 +311,7 @@ def test_hr_irr_reader_refuses_a_file_that_is_not_hdf5(tmp_path):
 
 
 def test_hr_irr_without_h5py_stops_before_the_run(tmp_path, copy_inputs, monkeypatch):
-    monkeypatch.setitem(__import__("sys").modules, "h5py", None)
+    monkeypatch.setitem(sys.modules, "h5py", None)
     with pytest.raises(ImportError, match=r"pip install symWannier\[hdf5\]"):
         _run(tmp_path, copy_inputs, "diamond", ["-S", "--write-hr-irr"])
     assert not (tmp_path / "symwan_sa" / "diamond_hr.dat").exists()
