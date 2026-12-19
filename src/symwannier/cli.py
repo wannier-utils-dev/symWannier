@@ -4,7 +4,7 @@ symwannier - Symmetry-adapted Wannier tools
 """
 
 import argparse
-from symwannier import expand_wannier_inputs, wannierize, hr_irr
+from symwannier import expand_wannier_inputs, wannierize, hr_irr, make_nnkp
 
 def main():
     parser = argparse.ArgumentParser(
@@ -13,6 +13,8 @@ def main():
     )
 
     subparsers = parser.add_subparsers(dest="command", help="Subcommands")
+
+    subparsers.add_parser("nnkp", help="Write prefix.nnkp from prefix.win, as wannier90.x -pp", add_help=False)
 
     expand_parser = subparsers.add_parser("expand", help="Expand input files using symmetry information", add_help=False)
 
@@ -24,7 +26,9 @@ def main():
 
     args, remainder = parser.parse_known_args()
 
-    if args.command == "expand":
+    if args.command == "nnkp":
+        make_nnkp.main(remainder, for_cli=True)
+    elif args.command == "expand":
         expand_wannier_inputs.main(remainder, for_cli=True)
     elif args.command == "wannierize":
         wannierize.main(remainder, for_cli=True)
