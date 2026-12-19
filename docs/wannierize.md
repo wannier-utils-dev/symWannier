@@ -124,7 +124,11 @@ such as ```==== Input ====```:
 - Wannier functions: the final centers and spreads, and Omega_I, Omega_D,
   Omega_OD and Omega
 - Output
-- Timing [s]
+- Timing [s]: the time of each step and its share of the total time.
+  prefix.log also has the parts of each step,
+  indented below it (e.g. the Z matrix and its diagonalization in the
+  disentanglement iterations, or each output file), with the number of calls
+  when more than one
 
 The centers are printed at the start and at the end, and every n iterations
 with ```num_print_cycles = n```. Warnings start with ```WARNING:```, including

@@ -72,7 +72,10 @@ def test_log_sections_and_tables(tmp_path, copy_inputs):
     assert "WARNING" not in log
     assert "-0.000000" not in log
 
-    assert re.search(r"^      total +\d+\.\d\d$", log, flags=re.M)
+    assert re.search(r"^      total +\d+\.\d\d +100\.0%$", log, flags=re.M)
+    assert re.search(r"^        read mmn +\d+\.\d\d +\d+\.\d%$", log, flags=re.M)
+    assert re.search(r"^        final U +\d+\.\d\d +\d+\.\d%$", log, flags=re.M)
+    assert "other" not in log[log.index("Timing [s]"):]
     assert "\n      diamond_hr.dat\n      diamond_tb.dat\n      diamond_wsvec.dat\n      diamond.chk\n      diamond.json\n" in log
     # nothing about the projectability windows when they are not used
     assert "projectability" not in log
@@ -451,3 +454,34 @@ def test_layout_indents_wraps_and_keeps_the_mark():
     assert lines[0].startswith("      word") and lines[1].startswith("          word")
     # a short line keeps its inner blanks (tables)
     assert _layout("   1    0.000000") == "       1    0.000000"
+
+
+def test_timing_details_only_in_log(tmp_path, copy_inputs, monkeypatch):
+    """The log file has the parts of each step in the timing, indented below
+    it; the console handler leaves them out when main() writes a log file."""
+    import io
+    import logging
+    from symwannier.wannierize import _ConsoleHandler, _Tee
+    log, _ = _run_main(tmp_path, copy_inputs, ["-S"])
+    in_log = log[log.index("Timing [s]"):]
+    for step in ("total", "input", "spread minimization", "output"):
+        assert re.search(rf"^      {step} +\d", in_log, flags=re.M), step
+    for part in ("read mmn", "initial U", "final U", "hr.dat"):
+        assert re.search(rf"^        {part} +\d", in_log, flags=re.M), part
+    assert re.search(r"^          symmetrize U +\d", in_log, flags=re.M)
+
+    def record(text, **extra):
+        r = logging.LogRecord("t", logging.INFO, "", 0, text, None, None)
+        r.__dict__.update(extra)
+        return r
+
+    handler = _ConsoleHandler()
+    console = io.StringIO()
+    # with the log file (main's tee in sys.stdout), and without it
+    for stdout, shown in ((_Tee(console, io.StringIO()), ["step"]), (console, ["step", "part"])):
+        console.seek(0)
+        console.truncate()
+        monkeypatch.setattr("sys.stdout", stdout)
+        handler.emit(record("step"))
+        handler.emit(record("part", detail=True))
+        assert console.getvalue().split() == shown
