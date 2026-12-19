@@ -91,8 +91,8 @@ def main(argv=None, for_cli=False):
     if os.path.exists(prefix + ".win"):
         try:
             win = Win(prefix, log=log)
-        except Exception as e:
-            log.info("%s.win could not be read (%s); every band counts as used", prefix, e)
+        except ValueError as e:
+            log.warning("%s.win could not be read (%s); every band counts as used", prefix, e)
         else:
             if mmn.num_bands > win.num_wann:
                 window = (win.dis_win_min, win.dis_win_max if win.has_dis_win_max else None)

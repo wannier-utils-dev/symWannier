@@ -106,9 +106,6 @@ class Wannierize:
         Apply site symmetry after Wannierization (implies ``lsym=True``).
     prec : bool, optional
         If True, write high-precision outputs for hr.dat / tb.dat.
-    optimize_memory_usage : bool, optional
-        If True, prioritize memory efficiency over speed (default: False).
-        If False (default), prioritize speed (may use more memory). 
     log_level : int or str, optional
         Logging level (e.g., logging.DEBUG, logging.INFO, or 'DEBUG', 'INFO').
     log : logging.Logger, optional
@@ -137,7 +134,7 @@ class Wannierize:
         symwan_sa with lsite_sym, in the directory of prefix.
     """
 
-    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, optimize_memory_usage=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False):
+    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False):
         self.log = log or logging.getLogger(__name__)
         if not self.log.handlers:
             # Determine log level
@@ -172,7 +169,6 @@ class Wannierize:
             hr_irr._h5py()      # before the run, not at its end
         self.write_hr_irr = write_hr_irr
         self.prec = prec
-        self.optimize_memory_usage = optimize_memory_usage
         # dis_froz_proj = .true. in the win file: windows from the projectability, as
         # in wannier90
         self.projectability_disentangle = self.win.dis_froz_proj
@@ -636,7 +632,6 @@ class Wannierize:
         """Transform overlap matrix Mmn by unitary rotation.
         
         Computes Mmn = U^k Mmn^(0) U^(k+b) following R1_Eq.(61).
-        Uses either global pre-compute (fast, memory-heavy) or batched k-loop (balanced).
         
         Parameters
         ----------
@@ -1006,7 +1001,7 @@ class Wannierize:
 
         dw is the descent direction at the current point, minus the gradient of
         Omega in <A,B> = sum_k Re Tr(A_k^dagger B_k): along Umat exp(a d) the
-        slope at a = 0 is -<dw, d>. Two minimizers, chosen by self.minimizer:
+        slope at a = 0 is -<dw, d>. Three minimizers, chosen by self.minimizer:
 
         "cg"     conjugate gradients, as wannier90 does them (Fletcher-Reeves,
                  restarted every num_cg_steps), with wannier90's line search: Omega
@@ -2197,12 +2192,6 @@ def main(argv=None, for_cli=False):
         help="Set logging level (default: INFO)"
     )
 
-    parser.add_argument(
-        "--optimize-memory",
-        action="store_true",
-        dest="optimize_memory_usage",
-        help="Prioritize memory efficiency over speed (default: optimize for speed)"
-    )
 
     def _str2bool(s):
         return str(s).lower() in ("1", "true", "yes", "on", "t")
@@ -2295,7 +2284,7 @@ def main(argv=None, for_cli=False):
             for logger in loggers:
                 logger.addHandler(handler)
 
-        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, optimize_memory_usage=args.optimize_memory_usage, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr)
+        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr)
         wann.run()
         if log_fp is not None:
             log_fp.write("\n{:<10s} {}\n".format("finished", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))

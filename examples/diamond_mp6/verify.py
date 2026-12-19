@@ -46,7 +46,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 from symwannier.wannierize import Wannierize
 
 # Build the symmetry-adapted Wannier model.  snap_kp only affects the Fourier
-# phases below (U and the DFT eigenvalues come from DFT), so we read the raw
+# phases below (U and the eigenvalues do not depend on it), so we read the raw
 # .nnkp k here and form the exact rationals ourselves.
 # Its hr.dat / tb.dat go to verify/, so that they do not overwrite those of
 # test.sh in symwan_sa/.

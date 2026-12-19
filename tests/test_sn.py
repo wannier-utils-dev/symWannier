@@ -40,5 +40,3 @@ def test_wannierize_sn(run_wannier):
     omega_tot = np.sum(wann.spreads)
     assert np.isclose(omega_tot, 18.03058690, rtol=1e-6)
 
-    # Optional: check Omega components if exposed (not directly exposed by class; rely on logs otherwise)
-    # If needed later, we can parse stdout via capsys, but keep it minimal for now.
