@@ -370,7 +370,7 @@ class Sym:
         suspicious[:, :, self.nbnd-1] = False
         for ik, isym, n in np.argwhere(suspicious):
             self.log.warning("repmat at irreducible k-point %d, isym %d, band %d: diagonal %s, "
-                             "|diagonal| %.6f far from the integer %d it is rescaled to",
+                             "|diagonal| %.6f, rescaled to %d",
                              ik+1, isym+1, n+1, self.repmat[ik,isym,n,n], val[ik,isym,n],
                              np.round(val[ik,isym,n]))
         diag[rescale] *= np.round(val[rescale])/val[rescale]

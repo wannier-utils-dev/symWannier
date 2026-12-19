@@ -45,24 +45,14 @@ Calculate Mmn, Amn and Eig in the full BZ using ```symwannier expand```.
 symwannier expand prefix
 ```
 
-Two further files can be produced from the same IBZ data, neither of which
-pw2wannier90.x writes together with ```irr_bz```.
+```symwannier expand --dmn prefix``` also writes prefix.dmn for wannier90's
+```site_symmetry = .true.```. For some systems with time-reversal symmetry the
+dmn format cannot express the symmetry, and the command stops with an error.
 
-```
-symwannier expand --dmn prefix
-```
-also writes prefix.dmn, the symmetry file wannier90 reads with
-```site_symmetry = .true.```. The file cannot represent an antiunitary
-operation, so it is not written for every system; where that happens the command
-says so rather than writing something wrong.
-
-```
-symwannier expand --spn prefix
-```
-also expands prefix.ispn to prefix.spn, the spin matrix elements postw90 uses.
-Run pw2wannier90.x with ```write_spn = .true.``` and ```spn_formatted = .true.```
-to obtain prefix.ispn (the qe7.6 interface bundled here writes it with
-```irr_bz```; the qe7.4.1 one refuses ```write_spn``` with ```irr_bz```).
+```symwannier expand --spn prefix``` also writes prefix.spn for postw90 from
+prefix.ispn, which pw2wannier90.x writes with ```write_spn = .true.``` and
+```spn_formatted = .true.``` (only the bundled qe7.6 version supports this with
+```irr_bz```).
 
 Run wannier90 as usual.
 ```
@@ -85,17 +75,17 @@ To construct symmetry-adapted Wannier functions, use the "-S" option instead of 
 symwannier wannierize -S prefix
 ```
 
-With ```-S``` every minimization step keeps the crystal symmetry. With ```-s```, as
-in wannier90, the minimization is unconstrained and can leave symmetric Wannier
-functions for symmetry-broken ones of lower spread (the s, p, d orbitals of bcc Fe
-are an example).
+With ```-S```, every minimization step keeps the crystal symmetry. With ```-s```,
+the minimization is unconstrained, as in wannier90, and may end in
+symmetry-broken Wannier functions with a lower spread (e.g. the s, p, d orbitals
+of bcc Fe).
 
-The win file is read as wannier90 reads it: the energy windows, ```dis_froz_proj```
-(projectability windows, with the thresholds determined automatically unless
-```dis_proj_min``` and ```dis_proj_max``` are given), ```conv_tol```,
-```write_u_matrices```, ```bands_plot```, ```write_xyz``` and others. The output
-lists every keyword read, with its value, and those it did not read (but
-those that go into prefix.nnkp).
+The win file is read in the same way as wannier90: the energy windows,
+```dis_froz_proj``` (projectability windows; the thresholds are determined
+automatically unless ```dis_proj_min``` and ```dis_proj_max``` are given),
+```conv_tol```, ```write_u_matrices```, ```bands_plot```, ```write_xyz``` and
+others. The log lists the keywords used, with their values, and the keywords
+that are ignored.
 
 The output goes to ```symwan/``` (```symwan_sa/``` with ```-S```) next to prefix,
 or to ```-o DIR```, with wannier90's file names and formats (the log and json files
@@ -103,19 +93,18 @@ are symWannier's own):
 
 - prefix_hr.dat, prefix_tb.dat (```-H``` for more digits) and prefix_wsvec.dat
 - prefix.chk, wannier90's checkpoint file, for postw90.x, WannierBerri and others
-  (WannierBerri cannot read an outer window with a gap, which ```dis_froz_proj``` can
-  give: see the details)
 - prefix_u.mat and, with disentanglement, prefix_u_dis.mat with ```write_u_matrices = .true.```
 - the band files with ```bands_plot = .true.```, prefix_centres.xyz with ```write_xyz = .true.```
 - prefix.log (what the run printed) and prefix.json (its parameters and results, for scripts)
 
-With ```-S```, ```--write-hr-irr``` also writes prefix_hr_irr.h5, H(R) by its
-irreducible blocks (needs h5py: ```pip install symWannier[hdf5]```;
-the format: docs/hr_irr_format.md). ```symwannier expand-hr -o FILE prefix_hr_irr.h5```
-writes an hr.dat from it again and ```symwannier show-hr prefix_hr_irr.h5``` prints it.
+With ```-S```, ```--write-hr-irr``` also writes prefix_hr_irr.h5, which stores
+only the symmetry-irreducible blocks of H(R) (needs h5py:
+```pip install symWannier[hdf5]```; format: docs/hr_irr_format.md).
+```symwannier expand-hr -o FILE prefix_hr_irr.h5``` converts it to hr.dat, and
+```symwannier show-hr prefix_hr_irr.h5``` prints it.
 
-On several MPI ranks (```pip install symWannier[mpi]```), the k-points are
-distributed over the ranks; start one rank per core with ```OMP_NUM_THREADS=1```:
+With MPI (```pip install symWannier[mpi]```), the k-points are distributed over
+the ranks. Use one rank per core with ```OMP_NUM_THREADS=1```:
 ```
 mpirun -n 8 symwannier wannierize -s prefix
 ```
@@ -126,10 +115,9 @@ The details are in [docs/wannierize.md](docs/wannierize.md).
 ## Bundled pw2wannier90 interfaces
 
 Patched `pw2wannier90.f90` sources are provided under `src/pw2wannier90`.
-The `qe7.6` version supports the `atom_proj` workflow, including projector
-exclusion, UPF projectors, external projectors, and IBZ expansion for
-SymWannier. The 4 x 4 x 4 regression inputs are in `examples/Fe_atom_proj`,
-`examples/Ni_atom_proj`, and `examples/Ni_atom_proj_ext`.
+The `qe7.6` version also supports `atom_proj` (with projector exclusion, UPF
+projectors and external projectors) together with `irr_bz`. Examples are in
+`examples/Fe_atom_proj`, `examples/Ni_atom_proj`, and `examples/Ni_atom_proj_ext`.
 
 ## Paper
 

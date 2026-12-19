@@ -1,15 +1,13 @@
 # prefix_hr_irr.h5: H(R) by its irreducible blocks (format version 1)
 
-`symwannier wannierize -S --write-hr-irr` writes it; `symwannier expand-hr`
-reads it and writes `prefix_hr.dat` next to it, but not over an existing one, or
-FILE with `-o FILE`; `symwannier show-hr` prints it as text. It
-holds the tight-binding Hamiltonian of symmetry-adapted Wannier functions by
-one block of each orbit of the symmetry relations, with everything needed to
-rebuild H(R) on every R vector of `prefix_hr.dat` without other files. It is an
-HDF5 file (h5py: `pip install symWannier[hdf5]`). The implementation is
-`src/symwannier/hr_irr.py`. A change that a version 1 reader would misread
-raises `version` (see Layout); storing fewer numbers per block would be a
-separate format (see Not in version 1).
+The file stores the tight-binding Hamiltonian of symmetry-adapted Wannier
+functions as one block for each orbit of the symmetry relations, together with
+everything needed to rebuild H(R) on all R-vectors of `prefix_hr.dat`. It is
+written by `symwannier wannierize -S --write-hr-irr`. `symwannier expand-hr`
+converts it to `prefix_hr.dat` (or to FILE with `-o FILE`), and
+`symwannier show-hr` prints it. It is an HDF5 file
+(h5py: `pip install symWannier[hdf5]`); the implementation is
+`src/symwannier/hr_irr.py`.
 
 ## Conventions
 
@@ -25,9 +23,9 @@ separate format (see Not in version 1).
   integer matrix, `f` the fractional translation, as in `prefix.isym` and
   Quantum ESPRESSO), with time reversal when `t = 1`. A lattice vector R goes to
   `R s`.
-- Sites: the Wannier functions are grouped by the centre of their projection
-  (the positions of the projections in the win file, which fix how the
-  functions transform), not by the Wannier centres after minimization
+- Sites: the Wannier functions are grouped by the center of their projection
+  (the positions of the projections in the win file, which determine how the
+  functions transform), not by the Wannier centers after minimization
   (`wannier_centres`), which may differ. `g` takes site `a`
   to site `A = image(g, a)`, up to the lattice vector `T(g, a)`:
   `x_a s - f = x_A + T(g, a)`.
@@ -82,8 +80,9 @@ a scalar float. That is what the writer writes; a reader also takes byte strings
 and an integer `ws_distance_tol`, but refuses an attribute of another kind or shape.
 
 Datasets (`*` is a length given by the data). Integer datasets must have an
-integer type and float datasets a real (integer or float, not complex, not string) type. Complex numbers are stored as a
-float array with a last axis of length 2, (Re, Im). Site and function indices
+integer type, and float datasets a real type (integer or float, not complex or
+string). Complex numbers are stored as a float array with a last axis of length
+2, (Re, Im). Site and function indices
 are 1-based, as in `prefix_hr.dat`; lattice vectors are crystal integers.
 
 | dataset | type, shape | |
@@ -92,7 +91,7 @@ are 1-based, as in `prefix_hr.dat`; lattice vectors are crystal integers.
 | `wannier_centres` | float [num_wann, 3] | Cartesian, Angstrom (optional; required with `use_ws_distance` 1) |
 | `rvectors/R` | integer [nrpts, 3] | the R vectors of `prefix_hr.dat`, in its order |
 | `rvectors/ndegen` | integer [nrpts] | their degeneracies |
-| `sites/centres` | float [nsite, 3] | centres of the sites (of the projections), crystal |
+| `sites/centres` | float [nsite, 3] | centers of the sites (of the projections), crystal |
 | `sites/offsets` | integer [nsite + 1] | site `a` holds `sites/orbitals[offsets[a]:offsets[a+1]]` (0-based slice) |
 | `sites/orbitals` | integer [num_wann] | the functions of each site in turn |
 | `symmetry/s` | integer [nsym, 3, 3] | `x -> x s - f` |
@@ -109,12 +108,10 @@ A reader ignores attributes, datasets and groups it does not know, so that a
 later version can add optional ones; a change that a version 1 reader would
 misread raises `version`, and a reader refuses a version it does not know.
 
-The writer uses the file format of HDF5 1.10 and nothing newer
-(`libver=("v110", "v110")`; HDF5 1.10 or later reads it, and it saves the 3 kB
-of a version 1.8 chunk index per dataset)
-and only the filters every HDF5 has: each nonempty dataset is compressed with gzip (with
-shuffle) and carries a fletcher32 checksum, so that a file damaged in a copy is
-refused when it is read. Integers are 64-bit (`t_rev` 8-bit), floats 64-bit.
+The writer uses the file format of HDF5 1.10 (`libver=("v110", "v110")`,
+readable by HDF5 1.10 or later) and only filters available in every HDF5: each
+nonempty dataset is compressed with gzip (with shuffle) and has a fletcher32
+checksum, so that a damaged file is detected when it is read. Integers are 64-bit (`t_rev` 8-bit), floats 64-bit.
 
 `symwannier show-hr FILE` checks a file as a reader does and prints a summary as
 text (the attributes, the sites, the operations without `D`, the stored blocks);
@@ -141,7 +138,8 @@ A reader
    three independent vectors, `wannier_centres` (if given) has `num_wann`
    rows, `ws_search_size` is three positive integers and `ws_distance_tol` is
    > 0 (the searches compare distances with `< tol`, as wannier90 does), that
-   `use_ws_distance` is 0 or 1, and that all four are given when it is 1; that the sites hold each function once;
+   `use_ws_distance` is 0 or 1, and that all four are given when it is 1; that
+   the sites hold each function once;
    that the operations form a group (the identity is among them, and so is `h`
    then `g`, `x -> x s_h s_g - (f_h s_g + f_g)` with `t_g xor t_h`, `f` modulo
    lattice vectors to 1e-4); that `t` is 0 or 1 and `s` has determinant +-1 and

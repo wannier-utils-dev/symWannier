@@ -133,25 +133,25 @@ def test_win_accepts_block_ends(tmp_path, tail):
         # wannier90 4.0.1 drops it silently, develop stops, and so does symWannier,
         # which read neither the block nor the keyword
         (_KPOINTS + "end kpointsdis_froz_proj = .true.\n",
-         r"'end kpointsdis_froz_proj = .true.' is not a begin or end line of a block \(inside begin kpoints\)"),
-        (_KPOINTS, "found begin kpoints but no end kpoints"),
+         r"'end kpointsdis_froz_proj = .true.' in block kpoints"),
+        (_KPOINTS, "begin kpoints without end kpoints"),
         (_KPOINTS.replace("begin kpoints", "begin kpoints extra") + "end kpoints\n",
-         "'begin kpoints extra' is not a begin or end line"),
-        (_KPOINTS + "end kpoints\nend kpoints\n", "'end kpoints' is not a begin or end line"),
+         "'begin kpoints extra'"),
+        (_KPOINTS + "end kpoints\nend kpoints\n", "'end kpoints'"),
         # inside the block: a wrong end, or another block begun before this one ended
         (_KPOINTS + "end kpoints extra\nfoo = 1\nend kpoints\n",
-         r"'end kpoints extra' is not a begin or end line of a block \(inside begin kpoints\)"),
+         r"'end kpoints extra' in block kpoints"),
         (_KPOINTS + "begin projections\nNi: d\nend kpoints\n",
-         "'begin projections' is not a begin or end line"),
+         "'begin projections'"),
         (_KPOINTS + "end kpoints\n" + _KPOINTS + "end kpoints\n", "found begin kpoints more than once"),
-        (_KPOINTS + "end\nend kpoints\n", "'end' is not a begin or end line"),
-        (_KPOINTS + "begin\nend kpoints\n", "'begin' is not a begin or end line"),
-        (_KPOINTS + "begin projections extra\nend kpoints\n", "'begin projections extra' is not"),
-        (_KPOINTS + "end projections extra foo\nend kpoints\n", "'end projections extra foo' is not"),
+        (_KPOINTS + "end\nend kpoints\n", "'end'"),
+        (_KPOINTS + "begin\nend kpoints\n", "'begin'"),
+        (_KPOINTS + "begin projections extra\nend kpoints\n", "'begin projections extra'"),
+        (_KPOINTS + "end projections extra foo\nend kpoints\n", "'end projections extra foo'"),
         # simpler than wannier90.x, which takes BEGIN and END as labels of kpoint_path
         # and explicit_kpath_labels
         (_KPOINTS + "end kpoints\nbegin kpoint_path\nEND 0 0 0 X 0.5 0 0\nend kpoint_path\n",
-         "'END 0 0 0 X 0.5 0 0' is not a begin or end line"),
+         "'END 0 0 0 X 0.5 0 0'"),
     ],
 )
 def test_win_refuses_broken_blocks(tmp_path, text, message):

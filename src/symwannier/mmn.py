@@ -177,22 +177,20 @@ class Mmn:
             # reached only with used, or with eig and window, given
             lowest = ", the lowest at %.4f eV" % np.min(eig[bad]) if eig is not None else ""
             self.log.info(
-                "the symmetry expansion does not reproduce %d Bloch states, at %d of %d k-points "
-                "(degenerate multiplets cut by num_bands = %d%s); "
-                "all of them are outside the outer window and are not used",
-                int(np.sum(bad)), nk_bad, self.nk, self.num_bands, lowest)
+                "num_bands = %d cuts degenerate multiplets at %d of %d k-points "
+                "(%d Bloch states%s); they are outside the outer window",
+                self.num_bands, nk_bad, self.nk, int(np.sum(bad)), lowest)
             return n_bands, e_max
 
         # one warning: its first line, and the details below it indented
         lines = [
-            "the symmetry expansion does not reproduce the highest bands at "
-            "%d of %d k-points (as few as %d of %d bands); a degenerate multiplet is cut "
-            "by num_bands there" % (nk_bad, self.nk, int(n_good.min()), self.num_bands)]
+            "num_bands = %d cuts degenerate multiplets at %d of %d k-points; there "
+            "the symmetry expansion does not reproduce the highest bands (as few as %d "
+            "of %d are reproduced)" % (self.num_bands, nk_bad, self.nk, int(n_good.min()),
+                                       self.num_bands)]
         if len(cut):
             cut_in = cut & inside[self.sym.iks2ik]
             if np.any(cut_in):
-                lines.append("  representation matrices are not unitary for these bands, whose "
-                             "multiplet num_bands = %d cuts:" % self.num_bands)
                 lines.append("    %6s  %-28s  %10s  %s" % ("irr. k", "k (crystal)", "min weight", "bands"))
                 for iks in np.flatnonzero(np.any(cut_in, axis=1)):
                     k = self.sym.irr_kpoints[iks]
@@ -200,25 +198,25 @@ class Mmn:
                     lines.append("    %6d  (%8.5f,%8.5f,%8.5f)  %10.4f  %s" % (
                         iks + 1, k[0], k[1], k[2], np.min(self.sym.cut_norm[iks, bands]),
                         _ranges(bands + 1)))
-                lines.append("    (min weight: the least squared norm a band keeps under an "
-                             "operation of G_k; 1 for a complete multiplet)")
+                lines.append("    (min weight: smallest squared norm of the band under G_k; "
+                             "1 for a complete multiplet)")
         if eig is not None and (window is not None or used is not None):
             win_min, win_max = window if window is not None else (None, None)
             if window is None:
-                where = "as the calculation sets it"
+                where = ""
             elif win_max is None:
-                where = ("dis_win_max is not set, so the outer window reaches the highest "
-                         "eigenvalue, %.4f eV, as in wannier90" % np.max(eig))
+                where = ("; dis_win_max is not set: up to the highest eigenvalue, "
+                         "%.4f eV" % np.max(eig))
             else:
-                where = "dis_win_max = %g" % win_max
+                where = "; dis_win_max = %g" % win_max
             lines.append(
-                "  at %d k-points these bands are inside the outer window (%d Bloch "
-                "states; %s), so the disentanglement may pick them up"
-                % (int(np.sum(np.any(inside, axis=1))), int(np.sum(inside)), where))
+                "  %d of these Bloch states, at %d k-points, are inside the outer window%s; "
+                "the disentanglement may pick them up"
+                % (int(np.sum(inside)), int(np.sum(np.any(inside, axis=1))), where))
         if e_max is not None:
             lines.append(
-                "  every band below %.4f eV is reproduced at every k-point; keep "
-                "the outer window dis_win_max below that value" % e_max)
+                "  all bands below %.4f eV are reproduced; set dis_win_max below this value"
+                % e_max)
         self.log.warning("%s", "\n".join(lines))
         return n_bands, e_max
 

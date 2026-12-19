@@ -192,11 +192,9 @@ class Wannierize:
 
         self.mmn0 = mmn.mmn
         self.num_bands = mmn.num_bands
-        # wannier90 stops here too (overlap_read)
         if self.num_bands != self.win.num_bands:
-            raise ValueError("{} has {} bands, but num_bands = {} in {}.win (num_wann when num_bands "
-                             "is not given); with exclude_bands, num_bands counts the bands that are "
-                             "left".format(prefix + "." + ext + "mmn", self.num_bands, self.win.num_bands, prefix))
+            raise ValueError("{} has {} bands, but num_bands = {} in {}.win (num_bands defaults "
+                             "to num_wann and does not count exclude_bands)".format(prefix + "." + ext + "mmn", self.num_bands, self.win.num_bands, prefix))
         self.num_wann = self.win.num_wann
         self.nk = self.nnkp.nk
         self.kpts = self.nnkp.kpoints
@@ -350,7 +348,7 @@ class Wannierize:
 
         omega = self.calc_omega(self.mmn)
         self.log.debug(f"Initial omega_tot = {omega:.8f}")
-        print("  initial centres and spreads")
+        print("  initial centers and spreads")
         self.show_spreads()
         print("! Initial:  omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
         print()
@@ -382,7 +380,7 @@ class Wannierize:
             self.log.debug(f"Iteration {i+1}: omega_tot = {omega:.8f}, delta_omega = {abs(omega - omega_prev):.2e}, gradient = {self.grad_norm:.2e}")
             self._print_iteration(i + 1, omega, omega_prev, self.grad_norm)
             if self.num_print_cycles and (i + 1) % self.num_print_cycles == 0:
-                print("  centres and spreads at iteration {}".format(i + 1))
+                print("  centers and spreads at iteration {}".format(i + 1))
                 self.show_spreads()
             # wannier90's test (wann_main, internal_test_convergence), for conv_window > 1
             changes.append(omega - omega_prev)
@@ -460,14 +458,14 @@ class Wannierize:
         for key, value in rows:
             print("  {:<17s} {}".format(key, value))
         # every keyword read from the win file, with the value used, and those not read
-        print("  {} (as given, or the default used):".format(os.path.basename(self.win.file_win)))
+        print("  {}:".format(os.path.basename(self.win.file_win)))
         for key, value, given in self.win.settings():
             print("    {:<20s} {}{}".format(key, value, "" if given else "  (default)"))
         not_read = self.win.not_read()
         note = ""
         if "write_hr" in not_read or "write_tb" in not_read:
-            note = " (hr.dat and tb.dat are written always)"
-        print("  not read from {} (for wannier90.x or postw90.x, or misspelt): {}{}".format(
+            note = " (hr.dat and tb.dat are always written)"
+        print("  ignored keywords of {}: {}{}".format(
             os.path.basename(self.win.file_win), ", ".join(not_read) if not_read else "none", note))
 
     def post_process(self):
@@ -700,14 +698,14 @@ class Wannierize:
         """
         self.guide_centres = None
         if getattr(self.win, "guiding_centres", None) is False:
-            self.log.info("guiding centres: off (guiding_centres = .false.)")
+            self.log.info("guiding centers: off (guiding_centres = .false.)")
             return
         centers = getattr(self.amn, "projection_centers", None)
         if centers is None:
-            self.log.info("guiding centres: off (no projection centers)")
+            self.log.info("guiding centers: off (no projection centers)")
             return
         self.guide_centres = np.array(centers) @ self.nnkp.a      # crystal -> cartesian
-        self.log.info("guiding centres: on, at the projection centers")
+        self.log.info("guiding centers: on, at the projection centers")
 
     def _imln_mnn(self, mnn):
         """Im ln M_nn, on the branch closest to the guide centres."""
@@ -1380,13 +1378,12 @@ class Wannierize:
             if ceiling is None:
                 raise
             raise hr_irr.NotSymmetricError(
-                "{} Here every band below {:.4f} eV is reproduced at every k-point (see the "
-                "warnings above): set dis_win_max below that in the win file, or compute "
-                "more bands (num_bands).".format(err, ceiling)) from None
+                "{} All bands below {:.4f} eV are reproduced by the symmetry expansion: set "
+                "dis_win_max below this value, or compute more bands.".format(err, ceiling)) from None
         self._written.append(self.file_hr_irr)
         stored = sum(len(symm.orbitals[a_]) * len(symm.orbitals[b_]) for a_, b_, _ in reps)
-        print("  {}: {} blocks of {} sites, {} of the {} H_ij(R mod mp_grid); "
-              "H(R) from them differs by at most {:.1e} eV".format(
+        print("  {}: {} blocks on {} sites, {} of {} matrix elements of H(R); "
+              "max deviation {:.1e} eV".format(
                   os.path.basename(self.file_hr_irr), len(reps), symm.nsite, stored,
                   int(np.prod(mp_grid)) * self.num_wann**2, dev))
 
@@ -1497,10 +1494,10 @@ class Wannierize:
             fp.write("set xtics (" + ",".join(tics) + ")\n")
             fp.write(' plot "{}.dat"\n'.format(os.path.basename(self.file_band)))
         if win.use_ws_distance:
-            how = "with the shifts of wsvec.dat (use_ws_distance = .true.)"
+            how = ".true."
         else:
-            how = "over its R-vectors as they are (use_ws_distance = .false.)"
-        self.log.info("bands along kpoint_path: %d k-points, interpolated from hr.dat %s",
+            how = ".false."
+        self.log.info("bands along kpoint_path: %d k-points (use_ws_distance = %s)",
                       len(xval), how)
 
     def write_tb(self):
@@ -1668,9 +1665,9 @@ class Wannierize:
             outside = max((np.max(np.abs(u_dis[ik, ~self.index_win[ik], :])) for ik in range(self.nk)
                            if not np.all(self.index_win[ik])), default=0.0)
             if outside > 1e-8:
-                self.log.warning("U has weight %.3e on bands outside the outer window, which "
-                                 "u_matrix_opt (prefix_u_dis.mat, prefix.chk) cannot hold; "
-                                 "the files miss it", outside)
+                self.log.warning("U has weight %.3e on bands outside the outer window, "
+                                 "which is not written to prefix_u_dis.mat and prefix.chk",
+                                 outside)
             compact = np.zeros_like(u_dis)
             for ik in range(self.nk):
                 compact[ik, :self.ndimwin[ik], :] = u_dis[ik, self.index_win[ik], :]
@@ -1718,8 +1715,8 @@ class Wannierize:
         size_opt = nk * nb * nw * 16
         if max(size_m, size_opt) > _MAX_RECORD:
             if self.kd.is_root:
-                self.log.warning("%s is not written: a record of it would be %.1f GiB, over "
-                                 "the 2 GiB a Fortran record holds without subrecords",
+                self.log.warning("%s is not written: a record would be %.1f GiB, more than "
+                                 "the 2 GiB limit of a Fortran record",
                                  os.path.basename(self.file_chk), max(size_m, size_opt) / 2**30)
             return
         # on every rank and before the file is opened, so that an error stops them all
@@ -1767,8 +1764,8 @@ class Wannierize:
                     # dis_froz_proj can leave bands out of the middle of the window;
                     # wannier90 and postw90 follow lwindow, WannierBerri's reader asks
                     # for one block
-                    self.log.info("%s: the outer window is not one block of bands at %d "
-                                  "k-points (dis_froz_proj); WannierBerri does not read such a file",
+                    self.log.info("%s: the outer window has a gap at %d k-points "
+                                  "(dis_froz_proj), which WannierBerri cannot read",
                                   os.path.basename(self.file_chk), gaps)
                 record(fp, np.array([self.omega_parts[0]], dtype=float))
                 record(fp, self.index_win.astype(np.int32))         # lwindow(i, k)
@@ -1916,7 +1913,7 @@ def _ws_shifts(irvec, centres, a, mp_grid, size, tol, chunk=200000):
             m = (np.abs(np.sqrt(np.sum(r**2, axis=1)) - dist_bz) < tol) & ~near
             if np.any(ndeg[m] >= _WS_NDEGENX):
                 raise RuntimeError("use_ws_distance: more than {} equivalent positions at the same "
-                                   "distance (wannier90 stops here too)".format(_WS_NDEGENX))
+                                   "distance".format(_WS_NDEGENX))
             shifts[m, ndeg[m]] = t_bz[m] + t
             ndeg[m] += 1
         ndeg_all[r0:r0 + len(rc)] = ndeg.reshape(len(rc), nw, nw)
@@ -2169,13 +2166,13 @@ def main(argv=None, for_cli=False):
     parser.add_argument(
         "-s", "--symmetry",
         action="store_true",
-        help="Generate Wannier functions in the conventional manner using prefix.isym, prefix.immn, prefix.iamn, and prefix.ieig"
+        help="Construct Wannier functions from prefix.isym, prefix.immn, prefix.iamn, and prefix.ieig"
     )
 
     parser.add_argument(
         "-S", "--site-symmetry",
         action="store_true",
-        help="Generate symmetry-adapted Wannier functions using prefix.isym, prefix.immn, prefix.iamn, and prefix.ieig"
+        help="Construct symmetry-adapted Wannier functions from the same files"
     )
 
     parser.add_argument(
@@ -2199,33 +2196,28 @@ def main(argv=None, for_cli=False):
     parser.add_argument(
         "--snap-kp",
         type=_str2bool, default=True, metavar="BOOL",
-        help="Snap .nnkp k-points to the exact i/mp_grid rationals of the "
-             "Monkhorst-Pack grid (default: True). Keep the finite-digit "
-             "values with: --snap-kp false"
+        help="Round the k-points of prefix.nnkp to the exact Monkhorst-Pack "
+             "grid (default: true)"
     )
 
     parser.add_argument(
         "--minimizer",
         choices=["cg", "sd", "lbfgs"], default="cg",
-        help="Spread minimization: conjugate gradients with a parabolic line "
-             "search, as wannier90 (default), steepest descent with the same line "
-             "search, or L-BFGS, which needs the fewest iterations and can reach "
-             "lower minima than wannier90 does"
+        help="Spread minimizer: conjugate gradients as in wannier90 (default), "
+             "steepest descent, or L-BFGS"
     )
 
     parser.add_argument(
         "-o", "--output-dir",
         default=None, metavar="DIR",
-        help="Directory for prefix_hr.dat, prefix_tb.dat, prefix_u.mat and "
-             "prefix_u_dis.mat, the names wannier90.x uses (default: symwan, or "
-             "symwan_sa with -S, in the directory of prefix). It is made if needed"
+        help="Output directory (default: symwan, or symwan_sa with -S, in the "
+             "directory of prefix)"
     )
 
     parser.add_argument(
         "--write-hr-irr", action="store_true",
-        help="with -S, also write prefix_hr_irr.h5 (HDF5, needs h5py): "
-             "H(R) by one block of each orbit of the site symmetry; symwannier "
-             "expand-hr writes prefix_hr.dat from it, symwannier show-hr prints it"
+        help="With -S, also write prefix_hr_irr.h5, the symmetry-irreducible "
+             "blocks of H(R) (needs h5py)"
     )
     parser.add_argument(
         "prefix",

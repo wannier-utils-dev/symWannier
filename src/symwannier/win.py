@@ -89,8 +89,7 @@ class Win:
         dis_froz_min = self._get_param_keyword("dis_froz_min", None, dtype=float)
         dis_froz_max = self._get_param_keyword("dis_froz_max", None, dtype=float)
         if dis_froz_min is not None and dis_froz_max is None:
-            raise ValueError("{}: dis_froz_min is given but not dis_froz_max; "
-                             "wannier90 rejects this too".format(file_win))
+            raise ValueError("{}: dis_froz_min is given without dis_froz_max".format(file_win))
         self.has_dis_froz_window = dis_froz_max is not None
         froz_min_given = dis_froz_min is not None
         if dis_froz_min is None:
@@ -171,11 +170,11 @@ class Win:
         self.conv_tol = self._get_param_keyword("conv_tol", 1e-10, dtype=float)
         self.conv_window = self._get_param_keyword("conv_window", -1, dtype=int)
         if self.dis_conv_tol < 0:
-            raise ValueError("dis_conv_tol must be positive")
+            raise ValueError("dis_conv_tol must not be negative")
         if self.dis_conv_window < 0:
-            raise ValueError("dis_conv_window must be positive")
+            raise ValueError("dis_conv_window must not be negative")
         if self.conv_tol < 0:
-            raise ValueError("conv_tol must be positive")
+            raise ValueError("conv_tol must not be negative")
 
         # True, False, or None when the win file does not mention it. The three are
         # distinguished because the default here is not wannier90's: see
@@ -209,9 +208,9 @@ class Win:
             if self.kpoint_path is None:
                 raise ValueError("bands_plot = .true. needs a kpoint_path block")
             if "gnu" not in self.bands_plot_format and "xmgr" not in self.bands_plot_format:
-                raise ValueError("bands_plot_format = {} is not recognised".format(self.bands_plot_format))
+                raise ValueError("bands_plot_format = {} is not supported".format(self.bands_plot_format))
             if "s-k" not in self.bands_plot_mode and "cut" not in self.bands_plot_mode:
-                raise ValueError("bands_plot_mode = {} is not recognised".format(self.bands_plot_mode))
+                raise ValueError("bands_plot_mode = {} is not supported".format(self.bands_plot_mode))
             # wannier90 takes 0 as well, and draws nothing sensible from it
             if self.bands_num_points < 1:
                 raise ValueError("bands_num_points must be positive")
@@ -240,8 +239,8 @@ class Win:
         size = [int(x) for x in p.replace(",", " ").split()]
         if len(p.split()) == 1:
             if len(size) > 1:
-                self.log.warning("ws_search_size = %s is read as %d in all three directions, "
-                                 "as wannier90 reads it; separate the values by blanks", p, size[0])
+                self.log.warning("ws_search_size = %s is read as %d in all three directions; "
+                                 "separate the values by blanks", p, size[0])
             size = size[:1] * 3
         if len(p.split()) not in (1, 3) or len(size) != 3:
             raise ValueError("ws_search_size must be one integer or three")
@@ -301,13 +300,13 @@ class Win:
                     raise ValueError("{}: found begin {} more than once".format(file_win, block))
                 seen.add(block)
             elif words[0] in ("begin", "end"):
-                raise ValueError("{}: {!r} is not a begin or end line of a block{}: "
-                                 "\"begin name\" or \"end name\" and nothing else".format(
-                                     file_win, line.strip(),
-                                     "" if block is None else " (inside begin {})".format(block)))
+                if block is None:
+                    raise ValueError("{}: invalid line {!r}; expected \"begin name\"".format(
+                        file_win, line.strip()))
+                raise ValueError("{}: invalid line {!r} in block {}; expected \"end {}\"".format(
+                    file_win, line.strip(), block, block))
         if block is not None:
-            raise ValueError("{}: found begin {} but no end {} (\"end {}\" and nothing else "
-                             "on its line)".format(file_win, block, block, block))
+            raise ValueError("{}: begin {} without end {}".format(file_win, block, block))
 
     def _get_block(self, name):
         """The lines between "begin name" and "end name", comments removed, or None."""
