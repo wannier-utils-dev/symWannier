@@ -143,6 +143,7 @@ class Wannierize:
         self.log.debug(f"Initializing Wannierize with prefix={prefix}, lsym={lsym}, lsite_sym={lsite_sym}")
         self.prefix = prefix
         self.time = TimeData(log=self.log)
+        self.time.start_clock("input")
         self.win = Win(prefix, log=self.log)
         self.log.debug(f"Loaded win: num_wann={self.win.num_wann}")
         self.snap_kp = snap_kp
@@ -168,18 +169,16 @@ class Wannierize:
             self.lsym = True
 
         if self.lsym:
-            self.time.start_clock("sym read")
-            self.sym = Sym(file_sym=prefix + ".isym", nnkp=self.nnkp, log=self.log)
-            self.time.stop_clock("sym read")
+            with self.time.clock("read sym"):
+                self.sym = Sym(file_sym=prefix + ".isym", nnkp=self.nnkp, log=self.log)
             self.log.debug(f"Loaded symmetry: nsym={len(self.sym.s)}")
             ext = 'i'
         else:
             self.sym = None
             ext = ''
 
-        self.time.start_clock("mmn read")
-        mmn = Mmn(file_mmn = prefix+"." + ext + "mmn", nnkp=self.nnkp, sym=self.sym, log=self.log, kd=self.kd)
-        self.time.stop_clock("mmn read")
+        with self.time.clock("read mmn"):
+            mmn = Mmn(file_mmn = prefix+"." + ext + "mmn", nnkp=self.nnkp, sym=self.sym, log=self.log, kd=self.kd)
         self.log.debug(f"Loaded Mmn: shape={mmn.mmn.shape}")
 
         self.mmn0 = mmn.mmn
@@ -197,10 +196,10 @@ class Wannierize:
         # U(k+b) for the local k-points, wherever k+b is held
         self._kb_plan = self.kd.plan(self.kd.local(self.kb2k))
 
-        self.time.start_clock("amn read")
-        self.amn = Amn(prefix+"." + ext + "amn", nnkp=self.nnkp, sym=self.sym, log=self.log)
-        self.time.stop_clock("amn read")
-        self.eig = Eig(prefix+"." + ext + "eig", sym=self.sym, log=self.log)
+        with self.time.clock("read amn"):
+            self.amn = Amn(prefix+"." + ext + "amn", nnkp=self.nnkp, sym=self.sym, log=self.log)
+        with self.time.clock("read eig"):
+            self.eig = Eig(prefix+"." + ext + "eig", sym=self.sym, log=self.log)
         self.log.debug(f"Loaded Amn: shape={self.amn.amn.shape}, Eig: shape={self.eig.eig.shape}")
 
         # the expansion cannot reproduce a band whose degenerate multiplet is cut by
@@ -260,6 +259,7 @@ class Wannierize:
         self._dis_converged = None
         self._history = []       # (iteration, Omega, Omega_I, Omega_D, Omega_OD, gradient)
         self._min_status = None  # "converged", "stalled" or "not converged"
+        self.time.stop_clock("input")
 
     def run(self):
         """Disentangle, minimize the spread and write the output files."""
@@ -272,19 +272,24 @@ class Wannierize:
         # disentanglement. minimize omega_I
         if self.disentangle:
             _section("Disentanglement")
-            if self.projectability_disentangle:
-                self.dis_window_projectability()
-            else:
-                self.dis_window()
-            self.check_unreproduced_bands()
-            self.dis_project()
-            self.dis_extract()
+            with self.time.clock("disentanglement"):
+                with self.time.clock("window"):
+                    if self.projectability_disentangle:
+                        self.dis_window_projectability()
+                    else:
+                        self.dis_window()
+                    self.check_unreproduced_bands()
+                with self.time.clock("projection"):
+                    self.dis_project()
+                with self.time.clock("iterations"):
+                    self.dis_extract()
 
-        # minimize omega_tot
-        self.wannierization()
-
-        # show final spreads and write hr.dat
-        self.post_process()
+        # minimize omega_tot, show the final spreads and write hr.dat; the final
+        # U and its spreads are timed as the last part of the minimization
+        # (post_process stops the clock)
+        with self.time.clock("spread minimization"):
+            self.wannierization()
+            self.post_process()
 
     def check_unreproduced_bands(self):
         """Report the bands the symmetry expansion does not reproduce (Mmn.check_bands).
@@ -313,7 +318,8 @@ class Wannierize:
         """
         self.log.debug("Starting wannierization loop")
         _section("Spread minimization")
-        self.init_Umat_and_Mmn()
+        with self.time.clock("initial U"):
+            self.init_Umat_and_Mmn()
 
         omega = self.calc_omega(self.mmn)
         self.log.debug(f"Initial omega_tot = {omega:.8f}")
@@ -324,41 +330,42 @@ class Wannierize:
         _print("  {:>4s}  {:>17s}  {:>10s}  {:>10s}  {:>9s}".format("iter", "Omega [Ang^2]", "change", "gradient", "time [s]"))
         self._print_iteration(0, omega, None, None)
         self._reset_minimizer()
-        self.time.start_clock("wannierization")
-        self._min_status = "not converged" if self.win.num_iter > 0 else "not run"
-        n_done = 0
-        changes = []    # of Omega, for conv_window
-        for i in range(self.win.num_iter):
-            self.log.debug(f"Wannierization iteration {i+1}/{self.win.num_iter}")
-            omega_prev = omega
-            dw = self.calc_dw()
-            omega = self.update_mmn(dw, omega)
-            if self._converged:
-                self.log.debug("Wannierization converged")
-                self._min_status = "converged"
-                _print("  converged after {} iterations (gradient {:.2e} < {:.1e} Ang^2)".format(
-                    n_done, self.grad_norm, self.grad_thr))
-                break
-            if self._stalled:
-                self._min_status = "stalled"
-                _print("  stopped after {} iterations: no step lowers the spread (gradient {:.2e} Ang^2)".format(
-                    n_done, self.grad_norm))
-                break
-            n_done = i + 1
-            self.log.debug(f"Iteration {i+1}: omega_tot = {omega:.8f}, delta_omega = {abs(omega - omega_prev):.2e}, gradient = {self.grad_norm:.2e}")
-            self._print_iteration(i + 1, omega, omega_prev, self.grad_norm)
-            if self.num_print_cycles and (i + 1) % self.num_print_cycles == 0:
-                _print("  centers and spreads at iteration {}".format(i + 1))
-                self.show_spreads()
-            # wannier90's test (wann_main, internal_test_convergence), for conv_window > 1
-            changes.append(omega - omega_prev)
-            window = self.win.conv_window
-            if window > 1 and len(changes) >= window and all(abs(d) <= self.win.conv_tol for d in changes[-window:]):
-                self._min_status = "converged"
-                _print("  converged after {} iterations: the change of Omega < {:.1e} Ang^2 over {} iterations".format(
-                    n_done, self.win.conv_tol, window))
-                break
-        self.time.stop_clock("wannierization")
+        with self.time.clock("minimization"):
+            self._min_status = "not converged" if self.win.num_iter > 0 else "not run"
+            n_done = 0
+            changes = []    # of Omega, for conv_window
+            for i in range(self.win.num_iter):
+                self.log.debug(f"Wannierization iteration {i+1}/{self.win.num_iter}")
+                omega_prev = omega
+                with self.time.clock("gradient"):
+                    dw = self.calc_dw()
+                with self.time.clock("step"):
+                    omega = self.update_mmn(dw, omega)
+                if self._converged:
+                    self.log.debug("Wannierization converged")
+                    self._min_status = "converged"
+                    _print("  converged after {} iterations (gradient {:.2e} < {:.1e} Ang^2)".format(
+                        n_done, self.grad_norm, self.grad_thr))
+                    break
+                if self._stalled:
+                    self._min_status = "stalled"
+                    _print("  stopped after {} iterations: no step lowers the spread (gradient {:.2e} Ang^2)".format(
+                        n_done, self.grad_norm))
+                    break
+                n_done = i + 1
+                self.log.debug(f"Iteration {i+1}: omega_tot = {omega:.8f}, delta_omega = {abs(omega - omega_prev):.2e}, gradient = {self.grad_norm:.2e}")
+                self._print_iteration(i + 1, omega, omega_prev, self.grad_norm)
+                if self.num_print_cycles and (i + 1) % self.num_print_cycles == 0:
+                    _print("  centers and spreads at iteration {}".format(i + 1))
+                    self.show_spreads()
+                # wannier90's test (wann_main, internal_test_convergence), for conv_window > 1
+                changes.append(omega - omega_prev)
+                window = self.win.conv_window
+                if window > 1 and len(changes) >= window and all(abs(d) <= self.win.conv_tol for d in changes[-window:]):
+                    self._min_status = "converged"
+                    _print("  converged after {} iterations: the change of Omega < {:.1e} Ang^2 over {} iterations".format(
+                        n_done, self.win.conv_tol, window))
+                    break
         if self._min_status == "not converged" and self.win.num_iter > 0:
             self.log.warning("the spread did not converge in num_iter = %d iterations "
                              "(gradient %.2e, threshold %.1e Ang^2)",
@@ -437,41 +444,56 @@ class Wannierize:
             os.path.basename(self.win.file_win), ", ".join(not_read) if not_read else "none", note))
 
     def post_process(self):
+        """Show the final spreads and write the output files."""
+        self._final_spreads()
+        # started by run(), for the minimization and the final U
+        self.time.stop_clock("spread minimization")
+        self._write_output()
+
+    def _final_spreads(self):
+        """The final U (with -S, symmetrized) and its centers and spreads."""
         _section("Wannier functions")
-        if self.disentangle:
-            self.Umat = np.einsum("kmn,knp->kmp", self.Umat_opt, self.Umat, optimize=True)
+        with self.time.clock("final U"):
+            if self.disentangle:
+                self.Umat = np.einsum("kmn,knp->kmp", self.Umat_opt, self.Umat, optimize=True)
 
-        if self.lsite_sym:
-            Umat_irk = self.kd.allgather(self.Umat)[self.sym.iks2ik[:]]
-            self.log.info("symmetrization of the final U")
-            Umat_irk = self.amn.symmetrize_Gk(Umat_irk)
-            self.Umat = self.kd.local(self.amn.symmetrize_expand(Umat_irk))
-            # the average over G_k leaves U slightly non-unitary
-            self.Umat = self.amn.nearest_unitary(self.Umat)
+            if self.lsite_sym:
+                Umat_irk = self.kd.allgather(self.Umat)[self.sym.iks2ik[:]]
+                self.log.info("symmetrization of the final U")
+                with self.time.clock("symmetrize U"):
+                    Umat_irk = self.amn.symmetrize_Gk(Umat_irk)
+                    self.Umat = self.kd.local(self.amn.symmetrize_expand(Umat_irk))
+                    # the average over G_k leaves U slightly non-unitary
+                    self.Umat = self.amn.nearest_unitary(self.Umat)
 
-        self.mmn = self.update_Mmn_by_Umat(self.mmn0, self.Umat)
-        # centers and spreads of the final U
-        self.calc_omega(self.mmn)
-        self.show_spreads()
-        self.omega_parts = self.calc_omega_detail(self.mmn)
-        _print()
-        for name, value in zip(("Omega_I", "Omega_D", "Omega_OD", "Omega"),
-                               self.omega_parts + (sum(self.omega_parts),)):
-            _print("  {:<9s} {:15.10f} Ang^2".format(name, value))
+            self.mmn = self.update_Mmn_by_Umat(self.mmn0, self.Umat)
+            # centers and spreads of the final U
+            self.calc_omega(self.mmn)
+            self.show_spreads()
+            self.omega_parts = self.calc_omega_detail(self.mmn)
+            _print()
+            for name, value in zip(("Omega_I", "Omega_D", "Omega_OD", "Omega"),
+                                   self.omega_parts + (sum(self.omega_parts),)):
+                _print("  {:<9s} {:15.10f} Ang^2".format(name, value))
+
+    def _write_output(self):
+        """Write the output files and the timing."""
         _section("Output")
-        self.write_hr()
-        self.write_tb()
-        self.write_wsvec()
-        if self.win.bands_plot:
-            self.write_bands()
-        if self.win.write_u_matrices:
-            self.write_u_matrices()
-        self.write_chk()
-        if self.win.write_xyz:
-            self.write_xyz()
-        if self.write_hr_irr:
-            self.write_hr_irr_file()   # last: raises if H(R) is not symmetric
-        self.write_json()
+        with self.time.clock("output"):
+            for name, write, wanted in (
+                    ("hr.dat", self.write_hr, True),
+                    ("tb.dat", self.write_tb, True),
+                    ("wsvec.dat", self.write_wsvec, True),
+                    ("band", self.write_bands, self.win.bands_plot),
+                    ("u.mat", self.write_u_matrices, self.win.write_u_matrices),
+                    ("chk", self.write_chk, True),
+                    ("centres.xyz", self.write_xyz, self.win.write_xyz),
+                    # last: raises if H(R) is not symmetric
+                    ("hr_irr.h5", self.write_hr_irr_file, self.write_hr_irr),
+                    ("json", self.write_json, True)):
+                if wanted:
+                    with self.time.clock(name):
+                        write()
         self.log.info("Output written to %s", os.path.join(self.output_dir, ""))
         for file_name in self._written:
             self.log.info("  %s", os.path.basename(file_name))
@@ -1138,28 +1160,32 @@ class Wannierize:
         _print("  {:>4s}  {:>17s}  {:>11s}  {:>9s}".format("iter", "Omega_I [Ang^2]", "delta", "time [s]"))
         converged = False
         for i in range(self.win.dis_num_iter):
-            zmat_froz, zmat_nfroz = self.init_zmatrix()
-            if not i == 0:
-                # update zmatrix
-                zmat_nfroz = self.win.dis_mix_ratio * zmat_nfroz + (1-self.win.dis_mix_ratio) * zmat_nfroz_old
+            with self.time.clock("Z matrix"):
+                zmat_froz, zmat_nfroz = self.init_zmatrix()
+                if not i == 0:
+                    # update zmatrix
+                    zmat_nfroz = self.win.dis_mix_ratio * zmat_nfroz + (1-self.win.dis_mix_ratio) * zmat_nfroz_old
 
             # zmat_froz is zero outside the frozen block, so the full trace equals the block trace
             wkomegaI1 = self.num_wann * np.sum(self.wb) - np.trace(zmat_froz, axis1=1, axis2=2).real
 
-            for kl in range(self.kd.nk_loc):
-                k = self.kd.k0 + kl
-                # Here, we consider -Z because we need eigvals of Z in descending order
-                e, v = scipy.linalg.eigh(-zmat_nfroz[kl, :self.len_nfroz[k], :self.len_nfroz[k]])
-                e = -e
-                wkomegaI1[kl] -= np.sum( e[:(self.num_wann-self.ndimfroz[k])] )
+            with self.time.clock("diagonalize Z"):
+                for kl in range(self.kd.nk_loc):
+                    k = self.kd.k0 + kl
+                    # Here, we consider -Z because we need eigvals of Z in descending order
+                    e, v = scipy.linalg.eigh(-zmat_nfroz[kl, :self.len_nfroz[k], :self.len_nfroz[k]])
+                    e = -e
+                    wkomegaI1[kl] -= np.sum( e[:(self.num_wann-self.ndimfroz[k])] )
 
-                self.Umat_opt[kl, self.index_win[k,:], self.ndimfroz[k]:self.num_wann] = 0
-                self.Umat_opt[kl, self.index_nfroz[k,:], self.ndimfroz[k]:self.num_wann] = v[:,:self.num_wann-self.ndimfroz[k]]
-            self.update_mmn0U()
+                    self.Umat_opt[kl, self.index_win[k,:], self.ndimfroz[k]:self.num_wann] = 0
+                    self.Umat_opt[kl, self.index_nfroz[k,:], self.ndimfroz[k]:self.num_wann] = v[:,:self.num_wann-self.ndimfroz[k]]
+            with self.time.clock("update Mmn"):
+                self.update_mmn0U()
             
             womegaI1 = self.kd.sum(np.sum(wkomegaI1))/self.nk
 
-            womegaI = self.calc_womegaI()
+            with self.time.clock("Omega_I"):
+                womegaI = self.calc_womegaI()
 
             delta = womegaI1/womegaI - 1
             self._dis_history.append((i + 1, womegaI, delta))
@@ -2032,7 +2058,8 @@ class _LevelFormatter(logging.Formatter):
 class _ConsoleHandler(logging.StreamHandler):
     """INFO to stdout, in order with print(); WARNING and ERROR to stderr after
     flushing stdout. With main()'s tee in sys.stdout, the stream behind it is used
-    (the log file has its own handler)."""
+    (the log file has its own handler), and records marked as detail (the parts
+    of each step in the timing) go only to the log file."""
     def __init__(self):
         super().__init__(sys.stdout)
         self.setFormatter(_LevelFormatter("%(message)s"))
@@ -2040,6 +2067,8 @@ class _ConsoleHandler(logging.StreamHandler):
     def emit(self, record):
         out = sys.stdout
         if isinstance(out, _Tee):
+            if getattr(record, "detail", False):
+                return
             out = out.stream
         if record.levelno >= logging.WARNING:
             out.flush()

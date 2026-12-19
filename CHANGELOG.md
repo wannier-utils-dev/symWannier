@@ -117,6 +117,9 @@ updating scripts or comparing with results of 1.1.0.
   spread is on the lines `!   Initial:` and `!   Final:`. The output begins with
   the version, the git commit (when run from a git checkout, also in
   `prefix.json`), the start time, the command line and the directory (#57).
+  The timing at the end lists the steps of the run (input, disentanglement,
+  spread minimization, output) with the share of the total time;
+  `prefix.log` also has the parts of each step, indented below it (#61).
 - Warnings when the representation matrices are not unitary because
   `num_bands` cuts a degenerate multiplet, and when such bands are inside the
   outer window (#15, #16, #34).
