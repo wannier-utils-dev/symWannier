@@ -20,8 +20,9 @@ updating scripts or comparing with results of 1.1.0.
 - `--output-dir DIR` (`-o DIR`) writes to DIR instead. `-o .` writes to the
   current directory, as wannier90.x does, and overwrites wannier90.x's files of
   the same name.
-- The output of a previous run is moved to `symwan.1/` (`.2`, ... if taken)
-  before a run (#59).
+- The output directory of a previous run is renamed (`symwan.1/`, `.2`, ...)
+  before a run, unless it holds the input files or the current directory
+  (#59).
 - The first lines of the files are the same as in wannier90 (TRIQS parses
   them); the version and options of a run are recorded in `symwan/prefix.log`
   (#30).
@@ -32,7 +33,7 @@ updating scripts or comparing with results of 1.1.0.
 
 - The spread is minimized by conjugate gradients with wannier90's line search
   (`--minimizer cg`, the default; also `sd` and `lbfgs`). 1.1.0's steepest
-  descent could stop early; converged runs agree to 1e-8 (#21).
+  descent could stop early; converged runs give the same spread to 1e-8 (#21).
 - With `-S`, every step of the minimization keeps the crystal symmetry (#21).
 - After the little-group average, `U(k)` is made unitary again; it was off by
   up to 4e-5 (#22).
@@ -51,7 +52,7 @@ updating scripts or comparing with results of 1.1.0.
   (#39).
 - The disentanglement stops as in wannier90 (`dis_conv_tol`,
   `dis_conv_window`; also `conv_tol`, `conv_window` are read); Omega changes by
-  less than 1e-8 Angstrom^2 (#44).
+  less than 1e-8 Angstrom^2 for the test inputs (#44).
 - `dis_froz_proj = .true.` in the win file, which 1.1.0 ignored, turns on
   projectability disentanglement, as in wannier90 4.0 (#50).
 - Without `dis_proj_min` and `dis_proj_max`, the projectability thresholds
@@ -62,25 +63,28 @@ updating scripts or comparing with results of 1.1.0.
 ### Added
 
 - `symwannier nnkp prefix` writes prefix.nnkp as `wannier90.x -pp` of
-  wannier90 4.x does, for the common keywords; the others stop with an error
-  (#60).
+  wannier90 4.x does; random projections, `select_projections`, `gamma_only`,
+  `kmesh_shell_from_file` and `higher_order_n` > 1 are not supported (#60).
 - `symwannier wannierize -S --write-hr-irr` writes `prefix_hr_irr.h5` with
   only the symmetry-irreducible blocks of H(R) (`pip install
-  symWannier[hdf5]`); `symwannier expand-hr` and `show-hr` read it (#47).
+  symWannier[hdf5]`; the run stops if H(R) is not symmetric to 1e-6 eV);
+  `symwannier expand-hr` and `show-hr` read it (#47).
 - The log lists each win keyword used with its value (`(default)` if not
   given) and the keywords that are ignored; prefix.json has both (#45).
 - MPI parallelization of `symwannier wannierize` over k-points
   (`pip install symWannier[mpi]`, `mpirun -n N symwannier wannierize ...`) (#20).
 - Projectability disentanglement (`dis_froz_proj`, `dis_proj_min`,
   `dis_proj_max`, as in wannier90 4.0) and the `atom_proj` interface of the
-  bundled QE 7.4.1 / 7.6 pw2wannier90 patches (#13, #18, #50).
+  bundled QE 7.4.1 / 7.6 pw2wannier90 patches (#13, #50); the projections
+  must be orthonormal (projectability at most 1) (#18).
 - `symwannier expand --dmn` writes wannier90's `.dmn` file, and `--spn` expands
   `prefix.ispn` to `prefix.spn` (#16, #17).
 - `write_u_matrices = .true.` writes `prefix_u.mat` and `prefix_u_dis.mat` (#23).
 - `prefix.chk`, wannier90's checkpoint file, for postw90.x, `wannier90.x`
   (`restart = plot` or `wannierise`) and WannierBerri (#37).
-- `bands_plot = .true.` writes the interpolated bands as wannier90 does, with
-  `use_ws_distance` and `prefix_wsvec.dat` (#38, #40, #58).
+- `bands_plot = .true.` with `kpoint_path` writes the interpolated bands as
+  wannier90 does, with `use_ws_distance` and `prefix_wsvec.dat` (#38, #40,
+  #58).
 - `write_xyz = .true.` writes `prefix_centres.xyz` (#30).
 - `prefix.log` (the console output, with the version and the command line)
   and `prefix.json` (parameters, convergence and results) (#30, #33).
@@ -103,8 +107,8 @@ updating scripts or comparing with results of 1.1.0.
   errors; Python 3.10 or later is required (#41).
 - `num_bands` in the win file must match the files; before, without it no
   disentanglement was done (#43).
-- With `-S`, H(R) is symmetric to 5e-10 eV; the 5 decimals of `prefix.nnkp`
-  broke the symmetry by 2e-5 eV (#46).
+- Projection centers that `prefix.nnkp` rounds to 5 decimals (graphene) broke
+  the symmetry of H(R) with `-S` by 4e-5 eV; now 5e-10 eV (#46).
 - `symwannier expand` gives a warning when `prefix.win` cannot be read (#53).
 
 ### Performance
