@@ -104,8 +104,8 @@ def test_mpi_matches_serial(tmp_path, copy_inputs, material, nproc, flags, kw):
     out = _mpirun(nproc, ["wannierize", "-H"] + flags + [material], par)
 
     # only rank 0 reports
-    assert out.count("! Final:") == 1
-    omega = float(re.search(r"! Final:\s+omega_tot =\s+(\S+)", out).group(1))
+    assert out.count("!   Final:") == 1
+    omega = float(re.search(r"!   Final:\s+omega_tot =\s+(\S+)", out).group(1))
     assert omega == pytest.approx(np.sum(wann.spreads), abs=1e-8)
 
     for suffix in ("_hr.dat", "_tb.dat"):
