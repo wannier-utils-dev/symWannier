@@ -104,7 +104,7 @@ def test_make_nnkp_result_is_json(tmp_path):
     import json
     shutil.copy(INPUTS / "nnkp" / "triclinic.win", tmp_path)
     info = make_nnkp.make_nnkp(str(tmp_path / "triclinic"))
-    json.dumps({k: v for k, v in info.items() if k != "shells"})
+    json.dumps(info)
 
 
 def test_expand_hr_report(tmp_path, copy_inputs):
