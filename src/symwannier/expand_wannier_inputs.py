@@ -7,7 +7,6 @@ prefix.immn, prefix.iamn, prefix.ieig, prefix.isym => prefix.mmn, prefix.amn, pr
 import os
 import sys
 import argparse
-import logging
 
 from symwannier.nnkp import Nnkp
 from symwannier.sym import Sym
@@ -64,16 +63,15 @@ def main(argv=None, for_cli=False):
     if world_comm() is not None:
         raise RuntimeError("symwannier expand runs on a single rank; start it without mpirun")
 
-    with _console_logging():
-        expand(args.prefix, progname, argv, dmn=args.dmn, spn=args.spn)
+    with _console_logging() as log:
+        expand(args.prefix, progname, argv, log, dmn=args.dmn, spn=args.spn)
 
 
-def expand(prefix, progname, argv, dmn=False, spn=False):
+def expand(prefix, progname, argv, log, dmn=False, spn=False):
     """Read the IBZ files of prefix, write the full-BZ ones, and report it as
     wannierize does: sections, the files written and the time of each step."""
-    log = logging.getLogger(__name__)
-    time = TimeData(log=log)
     _report_start(progname, argv)
+    time = TimeData(log=log)
 
     _section("Input")
     # reading includes the expansion to the full BZ
@@ -94,16 +92,17 @@ def expand(prefix, progname, argv, dmn=False, spn=False):
     # which bands the expansion reproduces, and the outer window that keeps to them.
     # wannier90.x takes the window from prefix.win; without disentanglement, or
     # without the file, every band counts as used
-    window = None
-    if os.path.exists(prefix + ".win"):
-        try:
-            win = Win(prefix, log=log)
-        except ValueError as e:
-            log.warning("%s.win could not be read (%s); every band counts as used", prefix, e)
-        else:
-            if mmn.num_bands > win.num_wann:
-                window = (win.dis_win_min, win.dis_win_max if win.has_dis_win_max else None)
-    mmn.check_bands(eig=eig.eig, window=window)
+    with time.clock("check bands"):
+        window = None
+        if os.path.exists(prefix + ".win"):
+            try:
+                win = Win(prefix, log=log)
+            except ValueError as e:
+                log.warning("%s.win could not be read (%s); every band counts as used", prefix, e)
+            else:
+                if mmn.num_bands > win.num_wann:
+                    window = (win.dis_win_min, win.dis_win_max if win.has_dis_win_max else None)
+        mmn.check_bands(eig=eig.eig, window=window)
 
     _section("Output")
     written = []

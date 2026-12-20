@@ -2046,18 +2046,21 @@ def _report_end():
 
 @contextlib.contextmanager
 def _console_logging(level=logging.INFO):
-    """Log to the console as wannierize does (_ConsoleHandler) inside the block;
-    the root logger is restored after it."""
-    root = logging.getLogger()
-    root_level, root_handlers = root.level, list(root.handlers)
-    logging.basicConfig(level=level, handlers=[_ConsoleHandler()])
+    """Inside the block, the "symwannier" logger (yielded) writes to the console
+    as wannierize does (_ConsoleHandler), from level up, whatever logging the
+    caller has set up: the report is the command's output. The records still
+    reach the caller's handlers. The logger is restored after the block."""
+    log = logging.getLogger("symwannier")
+    old_level = log.level
+    console = _ConsoleHandler()
+    log.addHandler(console)
+    log.setLevel(level)
     try:
-        yield
+        yield log
     finally:
-        for h in root.handlers[:]:
-            if h not in root_handlers:
-                root.removeHandler(h)
-        root.setLevel(root_level)
+        log.removeHandler(console)
+        log.setLevel(old_level)
+        console.close()
 
 
 # the longest Fortran record gfortran writes without splitting it into subrecords

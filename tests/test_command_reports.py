@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-import symwannier
 from symwannier import make_nnkp
 
 INPUTS = Path(__file__).parent / "inputs"
-SRC = str(Path(symwannier.__file__).resolve().parents[1])
+# the source of this checkout, not an installed symwannier
+SRC = str(Path(__file__).resolve().parents[1] / "src")
 
 
 def _sections(out):
@@ -63,8 +63,48 @@ def test_expand_report(tmp_path, copy_inputs):
     for name in files:
         assert (tmp_path / name).exists()
     # the timing has its steps, with the files under them
-    for name in ["total", "read", "immn", "write", "mmn", "dmn"]:
+    for name in ["total", "read", "immn", "check bands", "write", "mmn", "dmn"]:
         assert re.search(r"^ +{} +\d+\.\d\d +\d+\.\d%$".format(name), out, flags=re.M), name
+
+
+def test_expand_spn_report(tmp_path, copy_inputs):
+    """With --spn, prefix.ispn is read with the other inputs and prefix.spn written."""
+    copy_inputs("Sn", tmp_path)
+    shutil.copy(INPUTS / "Sn.ispn.gz", tmp_path)   # read as Sn.ispn
+    out = _symwannier(tmp_path, "expand", "--spn", "Sn")
+    files = re.search(r"Output written:\n((?: +\S+\n)+)", out).group(1).split()
+    assert files == ["Sn.eig", "Sn.amn", "Sn.mmn", "Sn.spn"]
+    assert out.index("Reading spn file") < out.index("= Output =")
+    assert (tmp_path / "Sn.spn").exists()
+
+
+def test_report_also_when_logging_is_set_up(tmp_path, capsys):
+    """A caller that has set up logging (here: only warnings, to nowhere) still
+    gets the rows of the report, and its logging as it was."""
+    import logging
+    root = logging.getLogger()
+    saved = root.handlers, root.level
+    null = logging.NullHandler()
+    root.handlers = [null]
+    root.setLevel(logging.WARNING)
+    shutil.copy(INPUTS / "nnkp" / "triclinic.win", tmp_path)
+    here = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        make_nnkp.main(["triclinic"])
+        assert root.handlers == [null] and root.level == logging.WARNING
+    finally:
+        os.chdir(here)
+        root.handlers, root.level = saved
+    out = capsys.readouterr().out
+    assert "Reading triclinic.win" in out and re.search(r"Output written:\n +triclinic\.nnkp\n", out)
+
+
+def test_make_nnkp_result_is_json(tmp_path):
+    import json
+    shutil.copy(INPUTS / "nnkp" / "triclinic.win", tmp_path)
+    info = make_nnkp.make_nnkp(str(tmp_path / "triclinic"))
+    json.dumps({k: v for k, v in info.items() if k != "shells"})
 
 
 def test_expand_hr_report(tmp_path, copy_inputs):

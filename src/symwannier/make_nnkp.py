@@ -756,7 +756,7 @@ def make_nnkp(prefix, file_nnkp=None, log=None):
     file_nnkp = file_nnkp or prefix + ".nnkp"
     write_nnkp(file_nnkp, real_lattice, kpt_latt, projs, auto, num_wann, nnlist, nncell,
                exclude_bands, spinors)
-    return {"file": file_nnkp, "num_kpts": len(kpt_latt), "mp_grid": list(win.mp_grid),
+    return {"file": file_nnkp, "num_kpts": len(kpt_latt), "mp_grid": [int(n) for n in win.mp_grid],
             "nntot": nnlist.shape[1],
             "shells": shells, "num_proj": len(projs), "auto_projections": auto,
             "exclude_bands": exclude_bands}
@@ -775,8 +775,7 @@ def main(argv=None, for_cli=False):
     parser.add_argument("prefix", help="Prefix of prefix.win")
     args = parser.parse_args(argv)
 
-    with _console_logging():
-        log = logging.getLogger(__name__)
+    with _console_logging() as log:
         _report_start(progname, argv)
         _section("Input")
         log.info("Reading %s.win", args.prefix)

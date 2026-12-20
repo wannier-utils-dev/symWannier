@@ -573,7 +573,6 @@ def show(data, file_name, block=None, fp=None):
 
 
 def main(argv=None, for_cli=False):
-    import logging
     from symwannier.wannierize import (_console_logging, _report_end, _report_start, _section,
                                        write_hr_file)
     progname = "symwannier expand-hr" if for_cli else "python hr_irr.py"
@@ -596,8 +595,7 @@ def main(argv=None, for_cli=False):
         output = args.file[:-len("_hr_irr.h5")] + "_hr.dat"
         if os.path.exists(output):
             parser.error("{} exists; give the output file with -o".format(output))
-    with _console_logging():
-        log = logging.getLogger(__name__)
+    with _console_logging() as log:
         _report_start(progname, argv)
         _section("Input")
         log.info("Reading %s", args.file)
