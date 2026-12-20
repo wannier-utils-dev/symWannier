@@ -573,7 +573,8 @@ def show(data, file_name, block=None, fp=None):
 
 
 def main(argv=None, for_cli=False):
-    from symwannier.wannierize import write_hr_file
+    from symwannier.wannierize import (_console_logging, _report_end, _report_start, _section,
+                                       write_hr_file)
     progname = "symwannier expand-hr" if for_cli else "python hr_irr.py"
     parser = argparse.ArgumentParser(
         prog=progname,
@@ -583,6 +584,9 @@ def main(argv=None, for_cli=False):
                         "to the input; an existing file is not overwritten)")
     parser.add_argument("-H", "--high-precision", action="store_true",
                         help="Write 15 decimals, as wannierize -H")
+    if argv is None:
+        import sys
+        argv = sys.argv[1:]
     args = parser.parse_args(argv)
     output = args.output
     if output is None:
@@ -591,14 +595,26 @@ def main(argv=None, for_cli=False):
         output = args.file[:-len("_hr_irr.h5")] + "_hr.dat"
         if os.path.exists(output):
             parser.error("{} exists; give the output file with -o".format(output))
-    data = read(args.file)
-    ham = data["ham"]
-    irvec = data["irvec"]
-    ham_r = np.stack([ham[_key(R, data["mp_grid"])] for R in irvec], axis=-1)
-    header = " written {}\n".format(datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S'))
-    with open(output, "w") as fp:
-        write_hr_file(fp, header, ham_r, irvec, data["ndegen"], args.high_precision)
-    print("{}: {} blocks -> {} ({} R vectors)".format(args.file, len(data["blocks"]), output, len(irvec)))
+    with _console_logging() as log:
+        _report_start(progname, argv)
+        _section("Input")
+        log.info("Reading %s", args.file)
+        data = read(args.file)
+        ham = data["ham"]
+        irvec = data["irvec"]
+        if data["program"] is not None:
+            log.info("  %-11s %s", "written by", data["program"])
+        log.info("  %-11s %d", "num_wann", data["num_wann"])
+        log.info("  %-11s %d", "blocks", len(data["blocks"]))
+        log.info("  %-11s %d", "R vectors", len(irvec))
+        ham_r = np.stack([ham[_key(R, data["mp_grid"])] for R in irvec], axis=-1)
+        header = " written {}\n".format(datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S'))
+        with open(output, "w") as fp:
+            write_hr_file(fp, header, ham_r, irvec, data["ndegen"], args.high_precision)
+        _section("Output")
+        log.info("Output written:")
+        log.info("  %s", output)
+        _report_end()
 
 
 def main_show(argv=None, for_cli=False):

@@ -2,6 +2,12 @@
 
 ## 2.1.0 (unreleased)
 
+### Changed
+
+- `symwannier nnkp`, `expand` and `expand-hr` report as `wannierize` does:
+  the version, the command line, sections, the files written, and for
+  `expand` the time of each step (#67).
+
 ## 2.0.0 (2026-12-20)
 
 2.0.0 changes where `symwannier wannierize` writes its output, and several

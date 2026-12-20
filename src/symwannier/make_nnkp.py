@@ -21,7 +21,7 @@ import sys
 import numpy as np
 
 from symwannier.win import BOHR_ANGSTROM, Win
-from symwannier.wannierize import _LevelFormatter
+from symwannier.wannierize import _console_logging, _report_end, _report_start, _section
 
 TWOPI = 2 * 3.141592653589793238462643383279
 
@@ -756,7 +756,8 @@ def make_nnkp(prefix, file_nnkp=None, log=None):
     file_nnkp = file_nnkp or prefix + ".nnkp"
     write_nnkp(file_nnkp, real_lattice, kpt_latt, projs, auto, num_wann, nnlist, nncell,
                exclude_bands, spinors)
-    return {"file": file_nnkp, "num_kpts": len(kpt_latt), "nntot": nnlist.shape[1],
+    return {"file": file_nnkp, "num_kpts": len(kpt_latt), "mp_grid": [int(n) for n in win.mp_grid],
+            "nntot": nnlist.shape[1],
             "shells": shells, "num_proj": len(projs), "auto_projections": auto,
             "exclude_bands": exclude_bands}
 
@@ -765,10 +766,6 @@ def main(argv=None, for_cli=False):
     if argv is None:
         argv = sys.argv[1:]
     progname = "symwannier nnkp" if for_cli else "python make_nnkp.py"
-    handler = logging.StreamHandler()
-    handler.setFormatter(_LevelFormatter("%(message)s"))
-    logging.basicConfig(level=logging.INFO, handlers=[handler])
-    log = logging.getLogger(__name__)
 
     parser = argparse.ArgumentParser(
         prog=progname,
@@ -778,17 +775,43 @@ def main(argv=None, for_cli=False):
     parser.add_argument("prefix", help="Prefix of prefix.win")
     args = parser.parse_args(argv)
 
-    try:
-        info = make_nnkp(args.prefix, args.output, log=log)
-    except (NnkpError, ValueError, FileNotFoundError) as e:
-        log.error("%s", e)
-        sys.exit(1)
-    log.info("%s written: %d k-points, %d neighbours each, %d projections%s",
-             info["file"], info["num_kpts"], info["nntot"], info["num_proj"],
-             " (auto_projections)" if info["auto_projections"] else "")
-    for shell, dist, multi, w in info["shells"]:
-        log.info("  shell %d: |b| = %.6f 1/Angstrom, %d vectors, weight %.6f Angstrom^2",
-                 shell, dist, multi, w)
+    with _console_logging() as log:
+        _report_start(progname, argv)
+        _section("Input")
+        log.info("Reading %s.win", args.prefix)
+        try:
+            info = make_nnkp(args.prefix, args.output, log=log)
+        except (NnkpError, ValueError, FileNotFoundError) as e:
+            log.error("%s", e)
+            sys.exit(1)
+        mp_grid = info["mp_grid"]
+        log.info("  %-12s %d x %d x %d (%d k-points)", "k-mesh", *mp_grid, info["num_kpts"])
+        log.info("  %-12s %s", "projections",
+                 "auto_projections" if info["auto_projections"] else info["num_proj"])
+        if info["exclude_bands"]:
+            log.info("  %-12s %s", "exclude", _ranges(info["exclude_bands"]))
+
+        _section("b-vectors")
+        log.info("  shell   |b| (1/Ang)  vectors  weight (Ang^2)")
+        for shell, dist, multi, w in info["shells"]:
+            log.info("  %5d  %12.6f  %7d  %14.6f", shell, dist, multi, w)
+        log.info("  %d neighbours of each k-point", info["nntot"])
+
+        _section("Output")
+        log.info("Output written:")
+        log.info("  %s", info["file"])
+        _report_end()
+
+
+def _ranges(values):
+    """1 2 3 7 -> "1-3, 7"."""
+    out = []
+    for v in values:
+        if out and v == out[-1][1] + 1:
+            out[-1][1] = v
+        else:
+            out.append([v, v])
+    return ", ".join(str(a) if a == b else "{}-{}".format(a, b) for a, b in out)
 
 
 if __name__ == "__main__":

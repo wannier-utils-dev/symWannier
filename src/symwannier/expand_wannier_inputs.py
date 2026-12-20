@@ -7,7 +7,6 @@ prefix.immn, prefix.iamn, prefix.ieig, prefix.isym => prefix.mmn, prefix.amn, pr
 import os
 import sys
 import argparse
-import logging
 
 from symwannier.nnkp import Nnkp
 from symwannier.sym import Sym
@@ -18,7 +17,8 @@ from symwannier.win import Win
 from symwannier.dmn import Dmn
 from symwannier.spn import Spn
 from symwannier.kdist import world_comm
-from symwannier.wannierize import _LevelFormatter
+from symwannier.timedata import TimeData
+from symwannier.wannierize import _console_logging, _report_end, _report_start, _section
 
 def main(argv=None, for_cli=False):
     """Expand symmetry-reduced Wannier input files to full k-point sets.
@@ -33,11 +33,6 @@ def main(argv=None, for_cli=False):
     if argv is None:
         argv = sys.argv[1:]
     progname = "symwannier expand" if for_cli else "python expand_wannier_inputs.py"
-
-    handler = logging.StreamHandler()
-    handler.setFormatter(_LevelFormatter("%(message)s"))
-    logging.basicConfig(level=logging.INFO, handlers=[handler])
-    log = logging.getLogger(__name__)
 
     parser = argparse.ArgumentParser(
         prog=progname,
@@ -62,57 +57,76 @@ def main(argv=None, for_cli=False):
     )
 
     args = parser.parse_args(argv)
-    prefix = args.prefix
 
     # the expansion is not distributed: on several ranks every one of them would
     # write the same files at once
     if world_comm() is not None:
         raise RuntimeError("symwannier expand runs on a single rank; start it without mpirun")
 
-    nnkp = Nnkp(file_nnkp=prefix+".nnkp", log=log)
-    sym = Sym(file_sym=prefix+".isym", nnkp=nnkp, log=log)
+    with _console_logging() as log:
+        expand(args.prefix, progname, argv, log, dmn=args.dmn, spn=args.spn)
 
-    # Eig
-    log.info(f"{prefix}.ieig => {prefix}.eig")
-    eig = Eig(file_eig=prefix+".ieig", sym=sym, log=log)
-    eig.write_eig(prefix+".eig")
 
-    # Amn
-    log.info(f"{prefix}.iamn => {prefix}.amn")
-    amn = Amn(file_amn=prefix+".iamn", sym=sym, nnkp=nnkp, log=log)
-    amn.write_amn(prefix+".amn")
+def expand(prefix, progname, argv, log, dmn=False, spn=False):
+    """Read the IBZ files of prefix, write the full-BZ ones, and report it as
+    wannierize does: sections, the files written and the time of each step."""
+    _report_start(progname, argv)
+    time = TimeData(log=log)
 
-    # Mmn
-    log.info(f"{prefix}.immn => {prefix}.mmn")
-    mmn = Mmn(file_mmn=prefix+".immn", nnkp=nnkp, sym=sym, log=log)
-    mmn.write_mmn(prefix+".mmn")
+    _section("Input")
+    # reading includes the expansion to the full BZ
+    with time.clock("read"):
+        with time.clock("nnkp, isym"):
+            nnkp = Nnkp(file_nnkp=prefix+".nnkp", log=log)
+            sym = Sym(file_sym=prefix+".isym", nnkp=nnkp, log=log)
+        with time.clock("ieig"):
+            eig = Eig(file_eig=prefix+".ieig", sym=sym, log=log)
+        with time.clock("iamn"):
+            amn = Amn(file_amn=prefix+".iamn", sym=sym, nnkp=nnkp, log=log)
+        with time.clock("immn"):
+            mmn = Mmn(file_mmn=prefix+".immn", nnkp=nnkp, sym=sym, log=log)
+        if spn:
+            with time.clock("ispn"):
+                spin = Spn(file_spn=prefix+".ispn", nnkp=nnkp, sym=sym, log=log)
 
     # which bands the expansion reproduces, and the outer window that keeps to them.
     # wannier90.x takes the window from prefix.win; without disentanglement, or
     # without the file, every band counts as used
-    window = None
-    if os.path.exists(prefix + ".win"):
-        try:
-            win = Win(prefix, log=log)
-        except ValueError as e:
-            log.warning("%s.win could not be read (%s); every band counts as used", prefix, e)
-        else:
-            if mmn.num_bands > win.num_wann:
-                window = (win.dis_win_min, win.dis_win_max if win.has_dis_win_max else None)
-    mmn.check_bands(eig=eig.eig, window=window)
+    with time.clock("check bands"):
+        window = None
+        if os.path.exists(prefix + ".win"):
+            try:
+                win = Win(prefix, log=log)
+            except ValueError as e:
+                log.warning("%s.win could not be read (%s); every band counts as used", prefix, e)
+            else:
+                if mmn.num_bands > win.num_wann:
+                    window = (win.dis_win_min, win.dis_win_max if win.has_dis_win_max else None)
+        mmn.check_bands(eig=eig.eig, window=window)
 
-    # Spn
-    if args.spn:
-        log.info(f"{prefix}.ispn => {prefix}.spn")
-        spn = Spn(file_spn=prefix+".ispn", nnkp=nnkp, sym=sym, log=log)
-        spn.write_spn(prefix+".spn")
+    _section("Output")
+    written = []
+    files = [("eig", eig.write_eig), ("amn", amn.write_amn), ("mmn", mmn.write_mmn)]
+    if spn:
+        files.append(("spn", spin.write_spn))
+    with time.clock("write"):
+        for ext, write in files:
+            with time.clock(ext):
+                write(prefix + "." + ext)
+            written.append(prefix + "." + ext)
+    if dmn:
+        with time.clock("dmn"):
+            d = Dmn(nnkp=nnkp, sym=sym, amn=amn, log=log)
+            d.check(amn.amn)
+            d.write_dmn(prefix+".dmn")
+        written.append(prefix+".dmn")
+    log.info("Output written:")
+    for file_name in written:
+        log.info("  %s", file_name)
 
-    # Dmn
-    if args.dmn:
-        log.info(f"{prefix}.isym => {prefix}.dmn")
-        dmn = Dmn(nnkp=nnkp, sym=sym, amn=amn, log=log)
-        dmn.check(amn.amn)
-        dmn.write_dmn(prefix+".dmn")
+    _section("Timing [s]")
+    time.show_all()
+    _report_end()
 
 if __name__ == '__main__':
     main()

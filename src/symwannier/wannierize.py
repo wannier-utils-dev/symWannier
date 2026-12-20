@@ -12,6 +12,7 @@ import numpy as np
 import scipy.linalg
 import itertools
 import functools
+import contextlib
 import subprocess
 import textwrap
 import datetime
@@ -2026,6 +2027,42 @@ def _section(title, first=False):
     print(("" if first else "\n") + _INDENT + "=" * (n // 2) + title + "=" * (n - n // 2) + "\n")
 
 
+def _report_start(progname, argv):
+    """Print the head of a command's report: the version, the git commit, the
+    start time, the command line and the directory."""
+    commit = _git_commit()
+    _section("symWannier {}".format(_version()), first=True)
+    if commit:
+        _print("{:<10s} {}".format("git", commit))
+    _print("{:<10s} {}".format("started", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+    _print("{:<10s} {}".format("command", shlex.join(progname.split() + list(argv))))
+    _print("{:<10s} {}".format("directory", os.getcwd()))
+
+
+def _report_end():
+    """Print the last line of a command's report."""
+    _print("\n{:<10s} {}".format("finished", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+
+
+@contextlib.contextmanager
+def _console_logging(level=logging.INFO):
+    """Inside the block, the "symwannier" logger (yielded) writes to the console
+    as wannierize does (_ConsoleHandler), from level up, whatever logging the
+    caller has set up: the report is the command's output. The records still
+    reach the caller's handlers. The logger is restored after the block."""
+    log = logging.getLogger("symwannier")
+    old_level = log.level
+    console = _ConsoleHandler()
+    log.addHandler(console)
+    log.setLevel(level)
+    try:
+        yield log
+    finally:
+        log.removeHandler(console)
+        log.setLevel(old_level)
+        console.close()
+
+
 # the longest Fortran record gfortran writes without splitting it into subrecords
 _MAX_RECORD = 2**31 - 1
 
@@ -2226,13 +2263,7 @@ def main(argv=None, for_cli=False):
             os.makedirs(out_dir, exist_ok=True)
             log_fp = open(os.path.join(out_dir, os.path.basename(args.prefix) + ".log"), "w")
             sys.stdout = _Tee(stdout, log_fp)
-            commit = _git_commit()
-            _section("symWannier {}".format(_version()), first=True)
-            if commit:
-                _print("{:<10s} {}".format("git", commit))
-            _print("{:<10s} {}".format("started", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-            _print("{:<10s} {}".format("command", shlex.join(progname.split() + list(argv))))
-            _print("{:<10s} {}".format("directory", os.getcwd()))
+            _report_start(progname, argv)
             if comm is not None:
                 _print("{:<10s} {}".format("MPI ranks", comm.Get_size()))
             if moved:
@@ -2246,7 +2277,7 @@ def main(argv=None, for_cli=False):
         wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr)
         wann.run()
         if is_root:
-            _print("\n{:<10s} {}".format("finished", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+            _report_end()
     except Exception:
         if log_fp is not None:
             traceback.print_exc(file=log_fp)
