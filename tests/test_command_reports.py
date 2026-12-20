@@ -75,6 +75,7 @@ def test_expand_hr_report(tmp_path, copy_inputs):
     out = _symwannier(tmp_path, "expand-hr", h5, "-o", "back_hr.dat")
     _check_head_and_end(out, "symwannier expand-hr {} -o back_hr.dat".format(h5))
     assert _sections(out)[1:] == ["Input", "Output"]
-    assert " ".join(out.split()).count("28 blocks of H(R), 4 Wannier functions,") == 1
+    for name, value in [("num_wann", 4), ("blocks", 28), ("R vectors", 93)]:
+        assert re.search(r"^ +{} +{}$".format(name, value), out, flags=re.M), name
     assert re.search(r"Output written:\n +back_hr\.dat\n", out)
     assert (tmp_path / "back_hr.dat").exists()

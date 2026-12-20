@@ -604,9 +604,11 @@ def main(argv=None, for_cli=False):
         data = read(args.file)
         ham = data["ham"]
         irvec = data["irvec"]
-        log.info("  %d blocks of H(R), %d Wannier functions, %d R vectors%s",
-                 len(data["blocks"]), data["num_wann"], len(irvec),
-                 "" if data["program"] is None else " (written by {})".format(data["program"]))
+        if data["program"] is not None:
+            log.info("  %-11s %s", "written by", data["program"])
+        log.info("  %-11s %d", "num_wann", data["num_wann"])
+        log.info("  %-11s %d", "blocks", len(data["blocks"]))
+        log.info("  %-11s %d", "R vectors", len(irvec))
         ham_r = np.stack([ham[_key(R, data["mp_grid"])] for R in irvec], axis=-1)
         header = " written {}\n".format(datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S'))
         with open(output, "w") as fp:
