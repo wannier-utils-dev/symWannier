@@ -6,6 +6,8 @@
    R1. N. Marzari and D. Vanderbilt PRB 56 12847 (1997)
    R2. I. Souza, N. Marzari and D. Vanderbilt PRB 65 035109 (2001)
    R3. T. Koretsune Comp. Phys. Comm. 285 108645 (2023)
+   R4. A. Damle, A. Levitt and L. Lin, Multiscale Model. Simul. 17, 167 (2019)
+   R5. J. Qiao, G. Cistaro and N. Marzari, arXiv:2612.38492 (2026)
 """
 
 import numpy as np
@@ -123,13 +125,20 @@ class Wannierize:
     snap_kp : bool, optional
         Snap the k-points of prefix.nnkp to the exact i/mp_grid rationals of the
         Monkhorst-Pack grid (default: True).
+    variational : bool, optional
+        Experimental. Minimize the total spread directly with respect to the
+        disentangled subspace and the gauge together (R4), by L-BFGS-B, instead of
+        the two steps of R2 (disentanglement, then the gauge); minimizer is then
+        not used. With lsite_sym the independent variables are the gauge matrices
+        on the irreducible k-points, kept symmetry adapted (R5). See variational.py.
+        Not with comm of more than one rank.
     output_dir : str, optional
         Directory for prefix_hr.dat, prefix_tb.dat, prefix_u.mat and
         prefix_u_dis.mat, made when they are written. Default: symwan, or
         symwan_sa with lsite_sym, in the directory of prefix.
     """
 
-    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False):
+    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False, variational=False):
         self.log = log or logging.getLogger(__name__)
         if not self.log.handlers:
             # Determine log level
@@ -151,6 +160,9 @@ class Wannierize:
         self.nnkp = Nnkp(prefix + ".nnkp", log=self.log, snap_kp=snap_kp)
         self.log.debug(f"Loaded nnkp: nk={self.nnkp.nk}, nb={self.nnkp.nb}, num_wann={self.nnkp.num_wann}")
         self.kd = KDist(self.nnkp.nk, comm)
+        if variational and self.kd.size > 1:
+            raise ValueError("the variational minimization (-V) does not support MPI yet; "
+                             "run it on one rank")
         if not self.kd.serial:
             self.log.info("k-points distributed over %d MPI ranks, %d to %d per rank",
                           self.kd.size, min(self.kd.counts), max(self.kd.counts))
@@ -247,6 +259,7 @@ class Wannierize:
         if minimizer not in ("sd", "cg", "lbfgs"):
             raise ValueError("minimizer must be 'sd', 'cg' or 'lbfgs', not {!r}".format(minimizer))
         self.minimizer = minimizer
+        self.variational = variational
         # the minimization stops when the gradient, root mean square over the
         # k-points of dOmega/dW(k) (A^2 per radian), falls below this
         self.grad_thr = 1e-4
@@ -289,7 +302,10 @@ class Wannierize:
         # U and its spreads are timed as the last part of the minimization
         # (post_process stops the clock)
         with self.time.clock("spread minimization"):
-            self.wannierization()
+            if self.variational:
+                self.variational_wannierization()
+            else:
+                self.wannierization()
             self.post_process()
 
     def check_unreproduced_bands(self):
@@ -373,6 +389,70 @@ class Wannierize:
                              self.win.num_iter, self.grad_norm, self.grad_thr)
         _print("! Final:    omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
 
+    def variational_wannierization(self):
+        """Minimize Omega directly over the subspace and the gauge (R4, R5).
+
+        Replaces wannierization(): the two-step procedure of R2 becomes a joint
+        minimization of the total spread over the unitary part and the
+        disentangled subspace, by L-BFGS-B with the analytic gradient
+        (variational.py). The gauge from Amn and, with disentanglement, from
+        dis_extract is the starting point. With -S the spread is also shown as a
+        sum over the stars of the irreducible k-points, before and after.
+        """
+        from symwannier.variational import Variational
+        _section("Spread minimization (variational)")
+        self.log.warning("the variational minimization (-V) is experimental")
+        with self.time.clock("initial U"):
+            self.init_Umat_and_Mmn()
+            var = Variational(self)
+        omega = self.calc_omega(self.mmn)
+        _print("  initial centers and spreads")
+        self.show_spreads()
+        _print("! Initial:  omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
+        if var.use_irr:
+            self._print_star_table(var)
+        _print()
+        _print("  {:>4s}  {:>17s}  {:>10s}  {:>10s}  {:>9s}".format("iter", "Omega [Ang^2]", "change", "gradient", "time [s]"))
+        self._print_iteration(0, omega, None, None)
+        self.grad_norm = None
+        prev = [omega]
+
+        def step(i, umat, grad_norm):
+            self.mmn = self.update_Mmn_by_Umat(self.mmn0, umat)
+            omega_i = self.calc_omega(self.mmn)
+            self.grad_norm = grad_norm
+            self._print_iteration(i, omega_i, prev[0], grad_norm)
+            prev[0] = omega_i
+            if self.num_print_cycles and i % self.num_print_cycles == 0:
+                _print("  centers and spreads at iteration {}".format(i))
+                self.show_spreads()
+
+        with self.time.clock("minimization"):
+            self._min_status, n_done = var.run(self.win.num_iter, callback=step)
+            omega = var.finalize()
+        if self._min_status == "converged":
+            _print("  converged after {} iterations: an L-BFGS-B run changed Omega by less "
+                   "than {:.1e} Ang^2".format(n_done, var.omega_thr))
+        elif self._min_status == "stalled":
+            _print("  stopped after {} iterations: L-BFGS-B made no step".format(n_done))
+        elif self._min_status == "not converged":
+            self.log.warning("the spread did not converge in num_iter = %d iterations",
+                             self.win.num_iter)
+        if var.use_irr:
+            self._print_star_table(var)
+        _print("! Final:    omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
+
+    def _print_star_table(self, var):
+        """The spread as a sum over the stars of the irreducible k-points (-V -S)."""
+        umat = self.Umat if not self.disentangle else np.matmul(self.Umat_opt, self.Umat)
+        omega, rows = var.star_table(umat)
+        _print("  spread from the irreducible k-points (Omega = sum of star sums / Nk):")
+        _print("  {:>6s}  {:>5s}  {:>16s}  {:>16s}  {:>9s}".format(
+            "irr k", "star", "g(k_irr)", "star sum / star", "max dev"))
+        for iks, n, g0, mean, dev in rows:
+            _print("  {:6d}  {:5d}  {:16.10f}  {:16.10f}  {:9.2e}".format(iks, n, g0, mean, dev))
+        _print("  Omega (star sum) = {:15.10f} Ang^2".format(omega))
+
     def _print_iteration(self, i, omega, omega_prev, grad_norm):
         """One row of the minimization table; the spread decomposed goes to prefix.json."""
         omega_i, omega_d, omega_od = self.calc_omega_detail(self.mmn)
@@ -423,12 +503,20 @@ class Wannierize:
                          self.win.dis_conv_tol, self.win.dis_conv_window))]
         else:
             rows.append(("disentanglement", "none"))
-        rows += [("minimizer", self.minimizer),
-                 ("num_iter", self.win.num_iter),
-                 ("convergence", "gradient < {:.1e} Ang^2".format(self.grad_thr)
-                  + (", or the change of Omega < {:.1e} Ang^2 over {} iterations".format(
-                      self.win.conv_tol, self.win.conv_window) if self.win.conv_window > 1 else "")),
-                 ("output", os.path.join(self.output_dir, ""))]
+        if self.variational:
+            from symwannier.variational import Variational
+            rows += [("minimizer", "variational, subspace and gauge together "
+                      "(L-BFGS-B, experimental; --minimizer not used)"),
+                     ("num_iter", self.win.num_iter),
+                     ("convergence", "an L-BFGS-B run changes Omega by < {:.1e} Ang^2".format(
+                         Variational.omega_thr))]
+        else:
+            rows += [("minimizer", self.minimizer),
+                     ("num_iter", self.win.num_iter),
+                     ("convergence", "gradient < {:.1e} Ang^2".format(self.grad_thr)
+                      + (", or the change of Omega < {:.1e} Ang^2 over {} iterations".format(
+                          self.win.conv_tol, self.win.conv_window) if self.win.conv_window > 1 else ""))]
+        rows.append(("output", os.path.join(self.output_dir, "")))
         if self.kd.size > 1:
             rows.append(("MPI ranks", self.kd.size))
         for key, value in rows:
@@ -507,7 +595,9 @@ class Wannierize:
         For scripts, which then need not parse the log. Lengths in Angstrom,
         spreads in Angstrom^2, energies in eV; a window bound that is not set is null.
         In the minimization history, "gradient" is the RMS gradient at the start of
-        the step that led to the iteration (null for iteration 0); "status" is
+        the step that led to the iteration (null for iteration 0); with
+        "variational" (-V) it is the norm of the gradient with respect to the real
+        parameters at the iteration (variational.py). "status" is
         "converged", "stalled", "not converged" or "not run" (num_iter = 0). In the
         disentanglement history, "delta" is the quantity the iteration stops on, not
         the change from the previous iteration; "converged" is null for
@@ -528,7 +618,8 @@ class Wannierize:
             "num_symmetry_operations": None if self.sym is None else len(self.sym.s),
             "disentanglement": (None if not self.disentangle else
                                 "projectability" if self.projectability_disentangle else "energy windows"),
-            "minimizer": self.minimizer,
+            "minimizer": "variational" if self.variational else self.minimizer,
+            "variational": bool(self.variational),
             "num_iter": int(win.num_iter),
             "gradient_threshold": self.grad_thr,
             "conv_tol": float(win.conv_tol),
@@ -2208,9 +2299,20 @@ def main(argv=None, for_cli=False):
 
     parser.add_argument(
         "--minimizer",
-        choices=["cg", "sd", "lbfgs"], default="cg",
+        choices=["cg", "sd", "lbfgs"], default=None,
         help="Spread minimizer: conjugate gradients as in wannier90 (default), "
              "steepest descent, or L-BFGS"
+    )
+
+    parser.add_argument(
+        "-V", "--variational",
+        action="store_true",
+        help="(experimental) Minimize the total spread directly over the "
+             "disentangled subspace and the gauge together (Damle, Levitt and Lin "
+             "2019; with -S on the irreducible k-points under the site symmetry, "
+             "Qiao, Cistaro and Marzari, arXiv:2612.38492), instead of "
+             "disentanglement followed by the spread minimization. Not with "
+             "--minimizer or MPI"
     )
 
     parser.add_argument(
@@ -2232,6 +2334,9 @@ def main(argv=None, for_cli=False):
     )
 
     args = parser.parse_args(argv)
+    if args.variational and args.minimizer is not None:
+        parser.error("--minimizer does not apply to -V (variational), which uses L-BFGS-B")
+    minimizer = args.minimizer if args.minimizer is not None else "cg"
 
     # under MPI only rank 0 prints
     comm = world_comm()
@@ -2274,7 +2379,7 @@ def main(argv=None, for_cli=False):
             for logger in loggers:
                 logger.addHandler(handler)
 
-        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr)
+        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr, variational=args.variational)
         wann.run()
         if is_root:
             _report_end()

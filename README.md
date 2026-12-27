@@ -119,6 +119,16 @@ only the symmetry-irreducible blocks of H(R) (needs h5py:
 ```symwannier expand-hr -o FILE prefix_hr_irr.h5``` converts it to hr.dat, and
 ```symwannier show-hr prefix_hr_irr.h5``` prints it.
 
+With ```-V``` (experimental), the subspace and the gauge are optimized together,
+minimizing the total spread directly (A. Damle, A. Levitt and L. Lin, Multiscale
+Model. Simul. 17, 167 (2019)) instead of disentanglement followed by the spread
+minimization. With ```-S -V``` only the matrices at the irreducible k-points are
+optimized, under the site symmetry, following J. Qiao, G. Cistaro and N. Marzari,
+arXiv:2612.38492 (2026). See [docs/wannierize.md](https://github.com/wannier-utils-dev/symWannier/blob/main/docs/wannierize.md).
+```
+symwannier wannierize -S -V prefix
+```
+
 With MPI (```pip install symWannier[mpi]```), the k-points are distributed over
 the ranks. Use one rank per core with ```OMP_NUM_THREADS=1```:
 ```

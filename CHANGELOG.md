@@ -2,6 +2,17 @@
 
 ## 2.1.0 (unreleased)
 
+### Added
+
+- Experimental: `symwannier wannierize -V` (`--variational`) minimizes the
+  total spread directly over the disentangled subspace and the gauge together
+  (A. Damle, A. Levitt and L. Lin, Multiscale Model. Simul. 17, 167 (2019)),
+  by L-BFGS-B with the analytic gradient, instead of disentanglement followed by
+  the spread minimization. With `-S` only the matrices at the irreducible
+  k-points are optimized, keeping the site symmetry, following J. Qiao,
+  G. Cistaro and N. Marzari, arXiv:2612.38492 (2026). One MPI rank only; the
+  default minimization is unchanged (#70).
+
 ### Changed
 
 - `symwannier nnkp`, `expand` and `expand-hr` report as `wannierize` does:
