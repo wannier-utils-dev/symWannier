@@ -31,7 +31,7 @@ class Amn():
     Amn(k) = <psi_mk|g_n>
     """
 
-    def __init__(self, file_amn, nnkp, sym = None, log=None):
+    def __init__(self, file_amn, nnkp, sym = None, log=None, basis=None):
         """Load Amn data from file and prepare symmetry handling.
 
         Parameters
@@ -44,6 +44,9 @@ class Amn():
             Symmetry data. If provided, Amn is symmetrized/expanded accordingly.
         log : logging.Logger, optional
             Logger to use; if not provided a module logger is created.
+        basis : basis.BasisChange, optional
+            A change of basis of the projections (--basis): Amn is read as
+            A(k) C, and the rotation matrices of the projections follow.
         """
         self.log = log or logging.getLogger(__name__)
         if not self.log.handlers:
@@ -51,7 +54,9 @@ class Amn():
 
         self.nnkp = nnkp
         self.sym = sym
+        self.basis = basis
         self.projection_centers = None  # Will be initialized after reading amn
+        self._rotmat = None
         self._reported_lattice_shifts = False
 
         fp, used_path = open_text_or_gz(file_amn, desc="amn file")
@@ -72,6 +77,15 @@ class Amn():
 
         # Initialize projection centers from sym.isym or nnkp.nw2r
         self._init_projection_centers()
+
+        # the change of basis, before anything uses Amn or the rotation matrices
+        if self.basis is not None:
+            if self.basis.num_wann != num_wann:
+                raise ValueError("--basis: prefix.nnkp has {} projections, the Amn file {}"
+                                 .format(self.basis.num_wann, num_wann))
+            amn = self.basis.apply_amn(amn)
+            self.projection_centers = self.basis.apply_centers(self.projection_centers)
+            self.basis.log_summary(self.log)
 
         ####### simple case (without symmetry) #######
         if self.sym is None:
@@ -293,10 +307,20 @@ class Amn():
                 return
         self.projection_centers = None
 
+    def rotmat(self):
+        """The rotation matrices of the projections, D(g)[isym, m, n]: those of
+        prefix.isym, in the basis of --basis when one is given (a copy: the Sym
+        object is left as read)."""
+        if self.basis is None:
+            return self.sym.rotmat
+        if self._rotmat is None:
+            self._rotmat = self.basis.apply_rotmat(self.sym.rotmat, self.sym.t_rev)
+        return self._rotmat
+
     def projection_sym_mat(self):
         """Return rotation matrices and lattice shifts for projecting Wannier centers."""
         pos = self.projection_centers
-        Rmat = self.sym.rotmat   # Rotation matrix
+        Rmat = self.rotmat()   # Rotation matrix
 
         # calculate Rshift (Rotated Wannier center R - corresponding Wannier center)
         Rshift = np.zeros([self.sym.nsym, self.num_wann, 3])

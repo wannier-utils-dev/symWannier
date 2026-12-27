@@ -142,6 +142,53 @@ of the disentanglement and of the minimization (with Omega_I, Omega_D and
 Omega_OD at each iteration), the final centers and spreads, and the files
 written. Units are Angstrom, Angstrom^2 and eV.
 
+## A change of basis within shells (--basis)
+
+```symwannier wannierize --basis FILE``` (and ```symwannier expand --basis FILE```)
+replaces the projections of whole orbital shells by another orthonormal set of the
+same shell. The win file keeps ordinary projections of the whole shell (e.g. "Ce: f"
+with spinors, 14 projections), so that wannier90.x -pp and an unmodified
+pw2wannier90.x serve; with C the unitary change of basis, symWannier takes
+A(k) C for Amn and C^dagger D(g) C for the rotation matrices of the projections in
+prefix.isym (C^dagger D(g) C^* for an operation with time reversal), so that
+```-S```, ```--dmn``` and ```--write-hr-irr``` work in the new basis.
+
+FILE has one line per shell, ```site : shell : transform```:
+
+```
+Ce : f : j                       # |j, m_j>: j = 5/2, then 7/2
+Ce : f : j-cubic                 # their cubic combinations (Gamma6, Gamma7, Gamma8)
+Ru : d : z=0,0,1 : x=1,1,0       # local axes, as in wannier90's projections
+Ce : f : z=1,1,1 : x=1,-1,0 : j  # |j, m_j> quantized along the local z
+Ni : d : matrix=ni_d.dat         # any unitary: lines "row col re im", 1-based
+legacy-sort-ud                   # all up (m_j > 0) first, then all down
+```
+
+The site is an atom label of the win file (every atom with that label), f=x,y,z
+(crystal) or c=x,y,z (Cartesian, Angstrom); the shell is s, p, d, f or l=0..3, and
+it must be whole in prefix.nnkp: each mr (and spin) once, with one r, zona and set
+of axes, and for spinors the quantization axis z. j and j-cubic need spinors.
+Local axes alone turn the orbitals and keep the spin along z, as wannier90's
+projections do; with j or j-cubic the spin turns with them. Shells not named keep
+their projections. The run prints the initial projection of each Wannier function
+(e.g. ```j=5/2 Gamma7 +```), and prefix.json lists them under ```basis```.
+Projections of atom_proj (auto_projections) cannot be changed, and
+```symwannier expand``` does not take legacy-sort-ud, which can reorder the
+projections across sites while wannier90.x keeps the order of the win file.
+
+The states and their phases are those of the |j, m_j> projections of a modified
+pw2wannier90.x (l = -99 .. -87): within each j, m_j = j, -j, j-1, -(j-1), ..., the
+order in which wannier90 lists spinor projections, and legacy-sort-ud reproduces its
+sort_ud. For fcc Ce with spin-orbit coupling, Amn and the rotation matrices that
+program computes for these projections agree with those of --basis to 2e-12, and
+a -S run gives the same H(R) to 1e-10 eV.
+
+As Amn changes by C, so does the start of the minimization. With num_iter = 0 the
+result is that of the ordinary projections in the new basis, H'(R) = C^dagger H(R) C,
+and Omega_I and the disentangled subspace do not change; Omega_D, Omega_OD and the
+centres and spreads of single functions do. With num_iter > 0 the minimization can
+mix the new functions again.
+
 ## Irreducible blocks of H(R)
 
 The symmetry-adapted Wannier functions of ```-S``` transform into each other

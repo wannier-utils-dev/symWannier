@@ -108,6 +108,16 @@ are symWannier's own):
 - the band files with ```bands_plot = .true.```, prefix_centres.xyz with ```write_xyz = .true.```
 - prefix.log (what the run printed) and prefix.json (its parameters and results, for scripts)
 
+```--basis FILE``` changes the basis within whole shells of the projections: to
+|j, m_j> states, their cubic combinations, other local axes or any unitary matrix,
+for example (with spinors and "Ce: f" in the projections of the win file):
+```
+Ce : f : j-cubic
+Ce : d : z=1,1,1 : x=1,-1,0
+```
+pw2wannier90.x and wannier90.x -pp need no change; ```symwannier expand --basis FILE```
+writes prefix.amn in the same basis.
+
 ```symwannier wannierize``` does not overwrite the output of a previous run: its
 directory is renamed to ```symwan.1/``` (```symwan_sa.1/``` with ```-S```,
 ```DIR.1/``` with ```-o DIR```; ```.2```, ```.3```, ... if taken). With ```-o .```,

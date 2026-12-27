@@ -127,9 +127,13 @@ class Wannierize:
         Directory for prefix_hr.dat, prefix_tb.dat, prefix_u.mat and
         prefix_u_dis.mat, made when they are written. Default: symwan, or
         symwan_sa with lsite_sym, in the directory of prefix.
+    basis : str, optional
+        A file of changes of basis within whole shells of the projections (|j, m_j>
+        states, cubic combinations, local axes, any unitary matrix), applied to
+        Amn and to the rotation matrices of the projections; see basis.py.
     """
 
-    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False):
+    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False, basis=None):
         self.log = log or logging.getLogger(__name__)
         if not self.log.handlers:
             # Determine log level
@@ -197,8 +201,14 @@ class Wannierize:
         # U(k+b) for the local k-points, wherever k+b is held
         self._kb_plan = self.kd.plan(self.kd.local(self.kb2k))
 
+        self.basis_file = basis
+        basis_change = None
+        if basis is not None:
+            from symwannier.basis import read_basis
+            basis_change = read_basis(basis, self.nnkp, self.win, log=self.log)
         with self.time.clock("read amn"):
-            self.amn = Amn(prefix+"." + ext + "amn", nnkp=self.nnkp, sym=self.sym, log=self.log)
+            self.amn = Amn(prefix+"." + ext + "amn", nnkp=self.nnkp, sym=self.sym, log=self.log,
+                           basis=basis_change)
         with self.time.clock("read eig"):
             self.eig = Eig(prefix+"." + ext + "eig", sym=self.sym, log=self.log)
         self.log.debug(f"Loaded Amn: shape={self.amn.amn.shape}, Eig: shape={self.eig.eig.shape}")
@@ -423,6 +433,8 @@ class Wannierize:
                          self.win.dis_conv_tol, self.win.dis_conv_window))]
         else:
             rows.append(("disentanglement", "none"))
+        if self.basis_file is not None:
+            rows.append(("basis", self.basis_file))
         rows += [("minimizer", self.minimizer),
                  ("num_iter", self.win.num_iter),
                  ("convergence", "gradient < {:.1e} Ang^2".format(self.grad_thr)
@@ -529,6 +541,10 @@ class Wannierize:
             "disentanglement": (None if not self.disentangle else
                                 "projectability" if self.projectability_disentangle else "energy windows"),
             "minimizer": self.minimizer,
+            "basis": None if self.basis_file is None else {
+                "file": self.basis_file,
+                # the initial projection of each Wannier function, in order
+                "projections": list(self.amn.basis.labels)},
             "num_iter": int(win.num_iter),
             "gradient_threshold": self.grad_thr,
             "conv_tol": float(win.conv_tol),
@@ -2222,6 +2238,12 @@ def main(argv=None, for_cli=False):
     )
 
     parser.add_argument(
+        "--basis", default=None, metavar="FILE",
+        help="Change the basis of whole shells of the projections, e.g. to |j, m_j> "
+             "states or other local axes, as FILE says (see the documentation)"
+    )
+
+    parser.add_argument(
         "--write-hr-irr", action="store_true",
         help="With -S, also write prefix_hr_irr.h5, the symmetry-irreducible "
              "blocks of H(R) (needs h5py)"
@@ -2274,7 +2296,7 @@ def main(argv=None, for_cli=False):
             for logger in loggers:
                 logger.addHandler(handler)
 
-        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr)
+        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=args.minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr, basis=args.basis)
         wann.run()
         if is_root:
             _report_end()

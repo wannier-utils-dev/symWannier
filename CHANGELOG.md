@@ -2,6 +2,14 @@
 
 ## 2.1.0 (unreleased)
 
+### Added
+
+- `--basis FILE` (`symwannier wannierize` and `symwannier expand`) changes the
+  basis within whole shells of the projections: |j, m_j> states and their cubic
+  combinations, other local axes, any unitary matrix. The win file keeps
+  ordinary projections; Amn and the symmetry of the projections follow the
+  change, also for `-S`, `--dmn` and `--write-hr-irr` (#68).
+
 ### Changed
 
 - `symwannier nnkp`, `expand` and `expand-hr` report as `wannierize` does:

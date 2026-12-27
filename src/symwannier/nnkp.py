@@ -109,12 +109,14 @@ class Nnkp:
                         self.nw2m = np.zeros([self.num_wann], dtype=int)
                         self.nw2r = np.zeros([self.num_wann, 3], dtype=float)
                         # read projections
+                        self.spinors = spinors
                         for j in range(self.num_wann):
                             if (spinors):
                                 proj_str = lines[i + 2 + 3 * j]
                             else:
                                 proj_str = lines[i + 2 + 2 * j]
                             proj_dat = proj_str.split()
+                            self.proj.append(self._projection_record(lines, i + 2 + (3 if spinors else 2) * j, spinors))
                             self.nw2l[j] = int(proj_dat[3])
                             self.nw2m[j] = int(proj_dat[4])
                             self.nw2r[j, :] = [float(x) for x in proj_dat[0:3]]
@@ -150,6 +152,23 @@ class Nnkp:
 
         except Exception as e:
             raise ValueError(f"failed to read {file_nnkp}: {type(e).__name__}: {e}") from e
+
+    @staticmethod
+    def _projection_record(lines, i, spinors):
+        """One projection of the projections or spinor_projections block, from its two
+        (three with spinors) lines starting at lines[i], as wannier90 writes them:
+        centre (crystal), l, mr, r; zaxis, xaxis, zona; with spinors spin (+1 up,
+        -1 down) and the spin quantization axis."""
+        first = lines[i].split()
+        second = [float(x) for x in lines[i + 1].split()]
+        rec = {"center": np.array([float(x) for x in first[0:3]]), "l": int(first[3]),
+               "mr": int(first[4]), "r": int(first[5]), "zaxis": np.array(second[0:3]),
+               "xaxis": np.array(second[3:6]), "zona": second[6], "spin": None, "qaxis": None}
+        if spinors:
+            third = lines[i + 2].split()
+            rec["spin"] = int(third[0])
+            rec["qaxis"] = np.array([float(x) for x in third[1:4]])
+        return rec
 
     def calc_bvec(self, d):
         """

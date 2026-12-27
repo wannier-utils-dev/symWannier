@@ -52,6 +52,12 @@ def main(argv=None, for_cli=False):
     )
 
     parser.add_argument(
+        "--basis", default=None, metavar="FILE",
+        help="Write prefix.amn (and prefix.dmn) in the basis FILE gives to whole "
+             "shells of the projections, as symwannier wannierize --basis"
+    )
+
+    parser.add_argument(
         "prefix",
         help="Prefix name of input/output files"
     )
@@ -64,10 +70,10 @@ def main(argv=None, for_cli=False):
         raise RuntimeError("symwannier expand runs on a single rank; start it without mpirun")
 
     with _console_logging() as log:
-        expand(args.prefix, progname, argv, log, dmn=args.dmn, spn=args.spn)
+        expand(args.prefix, progname, argv, log, dmn=args.dmn, spn=args.spn, basis=args.basis)
 
 
-def expand(prefix, progname, argv, log, dmn=False, spn=False):
+def expand(prefix, progname, argv, log, dmn=False, spn=False, basis=None):
     """Read the IBZ files of prefix, write the full-BZ ones, and report it as
     wannierize does: sections, the files written and the time of each step."""
     _report_start(progname, argv)
@@ -81,8 +87,19 @@ def expand(prefix, progname, argv, log, dmn=False, spn=False):
             sym = Sym(file_sym=prefix+".isym", nnkp=nnkp, log=log)
         with time.clock("ieig"):
             eig = Eig(file_eig=prefix+".ieig", sym=sym, log=log)
+        basis_change = None
+        if basis is not None:
+            from symwannier.basis import read_basis
+            basis_change = read_basis(basis, nnkp,
+                                      Win(prefix, log=log) if os.path.exists(prefix + ".win") else None,
+                                      log=log)
+            if basis_change.sort_ud:
+                # wannier90.x takes the projection centres in the order of the win file
+                raise ValueError("{}: legacy-sort-ud reorders the projections, possibly across "
+                                 "sites, while wannier90.x keeps the order of the win file; "
+                                 "symwannier expand does not take it".format(basis))
         with time.clock("iamn"):
-            amn = Amn(file_amn=prefix+".iamn", sym=sym, nnkp=nnkp, log=log)
+            amn = Amn(file_amn=prefix+".iamn", sym=sym, nnkp=nnkp, log=log, basis=basis_change)
         with time.clock("immn"):
             mmn = Mmn(file_mmn=prefix+".immn", nnkp=nnkp, sym=sym, log=log)
         if spn:
