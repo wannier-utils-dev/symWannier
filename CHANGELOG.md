@@ -30,6 +30,14 @@
   the version, the command line, sections, the files written, and for
   `expand` the time of each step (#67).
 
+### Performance
+
+- `-S -V` forms the products with the symmetry matrices (the rotations of the
+  projections, block monomial, and the representation matrices of the bands)
+  from their nonzero entries: Fe with SOC, 10x10x10, minimization 102 s -> 71 s,
+  peak memory 0.95 GB -> 0.77 GB; the spread and its gradient change by
+  rounding only.
+
 ## 2.0.0 (2026-12-20)
 
 2.0.0 changes where `symwannier wannierize` writes its output, and several
