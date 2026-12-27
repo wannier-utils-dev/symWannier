@@ -18,6 +18,11 @@
   the full k-mesh when the starting gauge is not symmetry adapted, and at points
   where a diagonal overlap lies on the branch cut of its logarithm.
   prefix.json records `"variational_ibz"` (#71).
+- `-S -V` also disentangles from the irreducible k-points and no longer keeps
+  the overlaps of the full k-mesh in memory; what needs them builds them a block
+  of k-points at a time. It disentangles on the full k-mesh when Omega_I from the
+  irreducible k-points differs from that on the full mesh by more than
+  1e-8 Ang^2. prefix.json records `"disentanglement_ibz"` (#72).
 
 ### Changed
 

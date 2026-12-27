@@ -190,11 +190,18 @@ class Wannierize:
             self.sym = None
             ext = ''
 
+        # -S -V: Mmn is kept on the irreducible k-points; the disentanglement and
+        # the spread minimization work from them, and the overlaps of the full mesh
+        # are built a block of k-points at a time (rotate_mmn0). mmn0 is expanded
+        # to the full mesh only if a step still needs it.
+        self._mmn_irr_only = bool(variational and lsite_sym)
         with self.time.clock("read mmn"):
-            mmn = Mmn(file_mmn = prefix+"." + ext + "mmn", nnkp=self.nnkp, sym=self.sym, log=self.log, kd=self.kd)
-        self.log.debug(f"Loaded Mmn: shape={mmn.mmn.shape}")
+            mmn = Mmn(file_mmn = prefix+"." + ext + "mmn", nnkp=self.nnkp, sym=self.sym, log=self.log, kd=self.kd,
+                      expand=not self._mmn_irr_only)
+        self._mmn_reader = mmn
+        self._mmn0 = mmn.mmn
+        self.log.debug("Loaded Mmn: shape={}".format(None if mmn.mmn is None else mmn.mmn.shape))
 
-        self.mmn0 = mmn.mmn
         self.num_bands = mmn.num_bands
         if self.num_bands != self.win.num_bands:
             raise ValueError("{} has {} bands, but num_bands = {} in {}.win (num_bands defaults "
@@ -237,6 +244,7 @@ class Wannierize:
                 np.max(self.projectability))
         self._validate_inputs()
         self.Umat_opt = None
+        self._dis_kk = None      # the k-points of the disentanglement, if irreducible
 
         # default: symwan/ (symwan_sa/ with -S) next to the inputs
         if output_dir is None:
@@ -261,6 +269,7 @@ class Wannierize:
         self.minimizer = minimizer
         self.variational = variational
         self.variational_ibz = None
+        self.disentanglement_ibz = None
         # the minimization stops when the gradient, root mean square over the
         # k-points of dOmega/dW(k) (A^2 per radian), falls below this
         self.grad_thr = 1e-4
@@ -294,10 +303,24 @@ class Wannierize:
                     else:
                         self.dis_window()
                     self.check_unreproduced_bands()
+                    self._setup_dis_irr()
                 with self.time.clock("projection"):
                     self.dis_project()
                 with self.time.clock("iterations"):
                     self.dis_extract()
+                if self._dis_kk is not None and not self._check_dis_irr():
+                    self.log.warning(
+                        "Omega_I from the irreducible k-points differs from that on the full "
+                        "k-mesh by %.1e Ang^2 (e.g. a degenerate multiplet cut by num_bands "
+                        "in the outer window), so the disentanglement is repeated on the "
+                        "full k-mesh", self.dis_irr_diff)
+                    self._dis_kk = self._mmn0_irr = None
+                    self.disentanglement_ibz = False
+                    self._dis_history = []
+                    with self.time.clock("projection"):
+                        self.dis_project()
+                    with self.time.clock("iterations"):
+                        self.dis_extract()
 
         # minimize omega_tot, show the final spreads and write hr.dat; the final
         # U and its spreads are timed as the last part of the minimization
@@ -430,7 +453,7 @@ class Wannierize:
             # full-mesh overlaps are formed only to print the spreads
             show = self.num_print_cycles and i % self.num_print_cycles == 0
             if parts is None or show:
-                self.mmn = self.update_Mmn_by_Umat(self.mmn0, umat)
+                self.mmn = self.rotate_mmn0(umat)
                 # also sets the centres and spreads that show_spreads prints
                 omega_full = self.calc_omega(self.mmn)
             omega_i = omega_full if parts is None else parts[0]
@@ -571,7 +594,7 @@ class Wannierize:
                     # the average over G_k leaves U slightly non-unitary
                     self.Umat = self.amn.nearest_unitary(self.Umat)
 
-            self.mmn = self.update_Mmn_by_Umat(self.mmn0, self.Umat)
+            self.mmn = self.rotate_mmn0(self.Umat)
             # centers and spreads of the final U
             self.calc_omega(self.mmn)
             self.show_spreads()
@@ -615,7 +638,8 @@ class Wannierize:
         "variational" (-V) it is the norm of the gradient with respect to the real
         parameters at the iteration (variational.py), and "variational_ibz" says
         whether -S -V evaluated the spread from the irreducible k-points (null
-        otherwise). "status" is
+        otherwise); "disentanglement_ibz" whether -S -V disentangled from the
+        irreducible k-points (null without -S -V or disentanglement). "status" is
         "converged", "stalled", "not converged" or "not run" (num_iter = 0). In the
         disentanglement history, "delta" is the quantity the iteration stops on, not
         the change from the previous iteration; "converged" is null for
@@ -639,6 +663,7 @@ class Wannierize:
             "minimizer": "variational" if self.variational else self.minimizer,
             "variational": bool(self.variational),
             "variational_ibz": self.variational_ibz,
+            "disentanglement_ibz": self.disentanglement_ibz,
             "num_iter": int(win.num_iter),
             "gradient_threshold": self.grad_thr,
             "conv_tol": float(win.conv_tol),
@@ -700,8 +725,10 @@ class Wannierize:
         if self.num_wann > self.num_bands:
             raise ValueError("num_wann ({}) must not exceed num_bands ({})".format(self.num_wann, self.num_bands))
 
-        if self.mmn0.shape[0] != self.kd.nk_loc or self.mmn0.shape[1] != self.nnkp.nb:
-            raise ValueError("mmn shape {} inconsistent with nk={} or nb={}".format(self.mmn0.shape, self.kd.nk_loc, self.nnkp.nb))
+        shape = (self._mmn0.shape if self._mmn0 is not None else
+                 (self._mmn_reader.nk, self._mmn_reader.nb))
+        if shape[0] != self.kd.nk_loc or shape[1] != self.nnkp.nb:
+            raise ValueError("mmn shape {} inconsistent with nk={} or nb={}".format(shape, self.kd.nk_loc, self.nnkp.nb))
 
         if self.amn.nk != self.nnkp.nk:
             raise ValueError("amn nk={} inconsistent with nnkp nk={}".format(self.amn.nk, self.nnkp.nk))
@@ -717,6 +744,48 @@ class Wannierize:
             _print("  {:4d}  {:10.6f}  {:10.6f}  {:10.6f}  {:15.8f}".format(nw + 1, r[0], r[1], r[2], self.spreads[nw].real))
         r = np.round(np.sum(self.r.real, axis=0), 6) + 0.0
         _print("  {:>4s}  {:10.6f}  {:10.6f}  {:10.6f}  {:15.8f}".format("sum", r[0], r[1], r[2], np.sum(self.spreads.real)))
+
+    @property
+    def mmn0(self):
+        """M0(k,b) of this rank's k-points; with -S -V expanded from the irreducible
+        k-points when first used."""
+        if self._mmn0 is None:
+            self.log.info("expanding Mmn to the full k-mesh")
+            self._mmn0 = self._mmn_reader.expand(range(self.kd.k0, self.kd.k1))
+        return self._mmn0
+
+    @mmn0.setter
+    def mmn0(self, value):
+        self._mmn0 = value
+
+    def mmn0_at(self, iks):
+        """M0(k,b) of the k-points iks (indices of the full mesh)."""
+        if self._mmn0 is not None:
+            return self._mmn0[iks]
+        return self._mmn_reader.expand(iks)
+
+    # k-points per block when the full-mesh overlaps are built without mmn0
+    mmn0_block = 64
+
+    def mmn0_blocks(self):
+        """The k-points in blocks for which M0 is formed at once: one block if
+        mmn0 is held, else blocks of mmn0_block k-points (serial only)."""
+        if self._mmn0 is not None:
+            return [slice(0, self.kd.nk_loc)]
+        return [slice(k0, min(k0 + self.mmn0_block, self.nk))
+                for k0 in range(0, self.nk, self.mmn0_block)]
+
+    def rotate_mmn0(self, Umat):
+        """U(k)^dagger M0(k,b) U(k+b), as update_Mmn_by_Umat(self.mmn0, Umat), but
+        without the full M0 if it is not held (built a block at a time)."""
+        if self._mmn0 is not None:
+            return self.update_Mmn_by_Umat(self._mmn0, Umat)
+        out = np.zeros([self.nk, self.nb, Umat.shape[2], Umat.shape[2]], dtype=complex)
+        for ks in self.mmn0_blocks():
+            m0 = self._mmn_reader.expand(range(ks.start, ks.stop))
+            out[ks] = np.matmul(np.matmul(np.conj(Umat[ks]).swapaxes(1, 2)[:, None, :, :], m0),
+                                Umat[self.kb2k[ks]])
+        return out
 
     def update_Mmn_by_Umat(self, mmn, Umat):
         """Transform overlap matrix Mmn by unitary rotation.
@@ -751,15 +820,24 @@ class Wannierize:
             # Umat_opt on the whole mesh
             Umat_opt = self.kd.allgather(self.Umat_opt)
             self.Umat = self.kd.local(self.amn.Umat(index_win=self.index_win, Umat_opt=Umat_opt))
-            self.mmn1 = self.update_Mmn_by_Umat(self.mmn0, self.Umat_opt)
-            self.mmn = self.update_Mmn_by_Umat(self.mmn1, self.Umat)
+            if self._mmn0 is None:
+                # -S -V: only the overlaps in the Wannier gauge are needed
+                self.mmn1 = None
+                self.mmn = self.rotate_mmn0(np.matmul(self.Umat_opt, self.Umat))
+            else:
+                self.mmn1 = self.update_Mmn_by_Umat(self.mmn0, self.Umat_opt)
+                self.mmn = self.update_Mmn_by_Umat(self.mmn1, self.Umat)
 
         else:  # without disentangle
             self.log.debug("init Umatrix and Mmn")
             if hasattr(self, "amn"):
                 self.Umat = self.kd.local(self.amn.Umat())
-                self.mmn1 = self.mmn0
-                self.mmn = self.update_Mmn_by_Umat(self.mmn1, self.Umat)
+                if self._mmn0 is None:
+                    self.mmn1 = None
+                    self.mmn = self.rotate_mmn0(self.Umat)
+                else:
+                    self.mmn1 = self.mmn0
+                    self.mmn = self.update_Mmn_by_Umat(self.mmn1, self.Umat)
 
             else:
                 self.Umat = np.zeros([self.kd.nk_loc, self.num_bands, self.num_bands], dtype=complex)
@@ -1195,6 +1273,72 @@ class Wannierize:
                         ("outer-window bands per k-point", self.ndimwin)):
             _log_row(self.log, name, "%d to %d" % (np.min(n), np.max(n)), "mean %.2f" % np.mean(n))
 
+    def _setup_dis_irr(self):
+        """With -S -V, disentangle on the irreducible k-points if possible.
+
+        The Z matrix of a full-mesh k-point is that of its irreducible k-point in
+        the rotated basis of the bands, when the subspaces at k+b are symmetric, as
+        those of Amn.Umat and of the iterations from them are. The subspace of the
+        irreducible k-point then gives that of its star, U_opt(g k) = C_g[U_opt(k)],
+        and Omega_I is a sum over the stars. Needs the irreducible k-points to be
+        their own images and the windows to be the same over each star. A band of
+        the outer window whose degenerate multiplet is cut by num_bands breaks the
+        symmetry of the overlaps; run() then compares Omega_I with that on the
+        full mesh (_check_dis_irr) and repeats the disentanglement there if needed.
+        """
+        self._dis_kk = None
+        if not self._mmn_irr_only:
+            return
+        sym = self.sym
+        own = sym.equiv_sym[sym.iks2ik]
+        reason = None
+        if not (np.allclose(sym.s[own], np.eye(3)) and np.all(sym.t_rev[own] == 0)):
+            reason = "the irreducible k-points are not their own images"
+        else:
+            for name in ("index_win", "index_froz"):
+                a = getattr(self, name)
+                if not np.array_equal(a, a[sym.iks2ik][sym.equiv]):
+                    reason = "the {} window differs within a star of k-points".format(
+                        "outer" if name == "index_win" else "frozen")
+                    break
+        if reason is not None:
+            self.disentanglement_ibz = False
+            self.log.warning("%s, so the disentanglement runs on the full k-mesh", reason)
+            return
+        self.disentanglement_ibz = True
+        self._dis_kk = sym.iks2ik
+        self._dis_wk = np.bincount(sym.equiv, minlength=sym.nks).astype(float)
+        self._dis_conj = sym.t_rev[sym.equiv_sym] == 1
+        self._mmn0_irr = self.mmn0_at(self._dis_kk)
+        _print("  disentanglement from the {} irreducible k-points".format(sym.nks))
+
+    # Omega_I from the irreducible k-points and on the full mesh agree to this (Ang^2)
+    dis_irr_thr = 1e-8
+
+    def _check_dis_irr(self):
+        """Compare Omega_I of the subspaces with that on the full mesh; True if
+        they agree to dis_irr_thr."""
+        m = self.rotate_mmn0(self.Umat_opt)
+        full = self.num_wann * np.sum(self.wb) - np.einsum(
+            "b,kbmn,kbmn->", self.wb, m, np.conj(m), optimize=True).real/self.nk
+        self.dis_irr_diff = abs(self.calc_womegaI() - full)
+        self.log.info("disentanglement: Omega_I from the irreducible k-points - on the full "
+                      "mesh = %.1e Ang^2", self.dis_irr_diff)
+        return self.dis_irr_diff <= self.dis_irr_thr
+
+    def _dis_rows(self):
+        """(row, kl, k) of the disentanglement: the row of mmn0U and of the Z
+        matrices, the local index of Umat_opt and the k-point of the full mesh."""
+        if self._dis_kk is None:
+            return [(kl, kl, self.kd.k0 + kl) for kl in range(self.kd.nk_loc)]
+        return [(i, k - self.kd.k0, k) for i, k in enumerate(self._dis_kk)]
+
+    def _dis_expand(self):
+        """U_opt of the full mesh from that of the irreducible k-points."""
+        u = self.Umat_opt[self._dis_kk][self.sym.equiv]
+        u[self._dis_conj] = np.conj(u[self._dis_conj])
+        self.Umat_opt = u
+
     def dis_project(self):
         """Calculate self.Umat_opt and update mmn0 from amn file."""
         self.log.debug("dis_project: starting projection")
@@ -1218,8 +1362,8 @@ class Wannierize:
 
         # dis_proj_froz in wannier90
         # wannier90 uses ortho-fix which is not implemented here
-        for kl in range(self.kd.nk_loc):
-            k = self.kd.k0 + kl   # index_win, index_froz and ndimfroz cover the whole mesh
+        # index_win, index_froz and ndimfroz cover the whole mesh
+        for _, kl, k in self._dis_rows():
             # cqpq = Q_inner P_G Q_inner in R2_Eq.(27)
             Umatk = self.Umat_opt[kl,self.index_win[k,:],:]
             lnfroz = (~self.index_froz[ k, self.index_win[k,:] ]).astype(int)
@@ -1229,6 +1373,8 @@ class Wannierize:
             self.Umat_opt[kl,:,:] = 0
             self.Umat_opt[kl, self.index_froz[k,:], :self.ndimfroz[k]] = np.identity(self.ndimfroz[k])
             self.Umat_opt[kl, self.index_win[k,:], self.ndimfroz[k]:self.num_wann] = v[:, :self.num_wann - self.ndimfroz[k]]
+        if self._dis_kk is not None:
+            self._dis_expand()
 
         self.update_mmn0U()
 
@@ -1236,6 +1382,9 @@ class Wannierize:
         """
         update mmn0U = mmn0[num_bands, num_win] x Umat_opt[num_win, num_wann]
         """
+        if self._dis_kk is not None:   # the irreducible k-points only
+            self.mmn0U = np.matmul(self._mmn0_irr, self.Umat_opt[self.kb2k[self._dis_kk]])
+            return
         self.mmn0U = np.matmul(self.mmn0, self._kb_plan.fetch(self.Umat_opt))  # Eq. (61)
 
     def init_zmatrix(self):
@@ -1247,21 +1396,24 @@ class Wannierize:
         """
         # mu = mmn0[num_bands, num_win] x Umat_opt[num_win, num_wann]
         # zmat = mu x mu^\dagger
-        nk_loc = self.kd.nk_loc
+        nk_loc = self.mmn0U.shape[0]   # the irreducible k-points with _dis_kk
         zmat_froz = np.zeros([nk_loc, self.num_bands, self.num_bands], dtype=complex)
         zmat_nfroz = np.zeros([nk_loc, self.num_bands, self.num_bands], dtype=complex)
         # zmat[k,m,n] = sum_{b,l} wb[b] mu[k,b,m,l] conj(mu[k,b,n,l]); contract over (b,l) with batched matmul
         mu = self.mmn0U.transpose(0, 2, 1, 3).reshape(nk_loc, self.num_bands, -1)
         mu_wb = (self.mmn0U * self.wb[None, :, None, None]).transpose(0, 2, 1, 3).reshape(nk_loc, self.num_bands, -1)
         zmat = np.matmul(mu_wb, np.conj(mu).swapaxes(1, 2))
-        for kl in range(nk_loc):
-            k = self.kd.k0 + kl
+        for kl, _, k in self._dis_rows():
             zmat_froz[kl,:self.ndimfroz[k],:self.ndimfroz[k]] = zmat[kl, self.index_froz[k,:], :][:, self.index_froz[k,:]]
             zmat_nfroz[kl,:self.len_nfroz[k],:self.len_nfroz[k]] = zmat[kl, self.index_nfroz[k,:], :][:, self.index_nfroz[k,:]]
 
         return zmat_froz, zmat_nfroz
 
     def calc_womegaI(self):
+        if self._dis_kk is not None:   # a sum over the stars
+            mmn = np.matmul(np.conj(self.Umat_opt[self._dis_kk]).swapaxes(1, 2)[:, None, :, :], self.mmn0U)
+            return self.num_wann * np.sum(self.wb) - np.einsum(
+                "k,b,kbmn,kbmn->", self._dis_wk, self.wb, mmn, np.conj(mmn), optimize=True).real/self.nk
         mmn = np.matmul(np.conj(self.Umat_opt).swapaxes(1, 2)[:, None, :, :], self.mmn0U)
         return self.num_wann * np.sum(self.wb) - self.kd.sum(np.einsum("b,kbmn,kbmn->", self.wb, mmn, np.conj(mmn), optimize=True)).real/self.nk
 
@@ -1281,19 +1433,23 @@ class Wannierize:
             wkomegaI1 = self.num_wann * np.sum(self.wb) - np.trace(zmat_froz, axis1=1, axis2=2).real
 
             with self.time.clock("diagonalize Z"):
-                for kl in range(self.kd.nk_loc):
-                    k = self.kd.k0 + kl
+                for iz, kl, k in self._dis_rows():
                     # Here, we consider -Z because we need eigvals of Z in descending order
-                    e, v = scipy.linalg.eigh(-zmat_nfroz[kl, :self.len_nfroz[k], :self.len_nfroz[k]])
+                    e, v = scipy.linalg.eigh(-zmat_nfroz[iz, :self.len_nfroz[k], :self.len_nfroz[k]])
                     e = -e
-                    wkomegaI1[kl] -= np.sum( e[:(self.num_wann-self.ndimfroz[k])] )
+                    wkomegaI1[iz] -= np.sum( e[:(self.num_wann-self.ndimfroz[k])] )
 
                     self.Umat_opt[kl, self.index_win[k,:], self.ndimfroz[k]:self.num_wann] = 0
                     self.Umat_opt[kl, self.index_nfroz[k,:], self.ndimfroz[k]:self.num_wann] = v[:,:self.num_wann-self.ndimfroz[k]]
+                if self._dis_kk is not None:
+                    self._dis_expand()
             with self.time.clock("update Mmn"):
                 self.update_mmn0U()
-            
-            womegaI1 = self.kd.sum(np.sum(wkomegaI1))/self.nk
+
+            if self._dis_kk is not None:   # a sum over the stars
+                womegaI1 = np.sum(self._dis_wk * wkomegaI1)/self.nk
+            else:
+                womegaI1 = self.kd.sum(np.sum(wkomegaI1))/self.nk
 
             with self.time.clock("Omega_I"):
                 womegaI = self.calc_womegaI()
