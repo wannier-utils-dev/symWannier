@@ -22,7 +22,7 @@
   the overlaps of the full k-mesh in memory; what needs them builds them a block
   of k-points at a time. It disentangles on the full k-mesh when Omega_I from the
   irreducible k-points differs from that on the full mesh by more than
-  1e-8 Ang^2. prefix.json records `"disentanglement_ibz"`.
+  1e-8 Ang^2. prefix.json records `"disentanglement_ibz"` (#72).
 
 ### Changed
 
