@@ -260,6 +260,7 @@ class Wannierize:
             raise ValueError("minimizer must be 'sd', 'cg' or 'lbfgs', not {!r}".format(minimizer))
         self.minimizer = minimizer
         self.variational = variational
+        self.variational_ibz = None
         # the minimization stops when the gradient, root mean square over the
         # k-points of dOmega/dW(k) (A^2 per radian), falls below this
         self.grad_thr = 1e-4
@@ -405,6 +406,13 @@ class Wannierize:
         with self.time.clock("initial U"):
             self.init_Umat_and_Mmn()
             var = Variational(self)
+        if var.use_irr:
+            self.variational_ibz = bool(var.ibz)
+            if var.ibz:
+                _print("  spread and gradient evaluated from the irreducible k-points "
+                       "(starting spread: {:.1e} Ang^2 from that on the full k-mesh)".format(var.ibz_diff))
+            else:
+                _print("  spread and gradient evaluated on the full k-mesh")
         omega = self.calc_omega(self.mmn)
         _print("  initial centers and spreads")
         self.show_spreads()
@@ -417,13 +425,20 @@ class Wannierize:
         self.grad_norm = None
         prev = [omega]
 
-        def step(i, umat, grad_norm):
-            self.mmn = self.update_Mmn_by_Umat(self.mmn0, umat)
-            omega_i = self.calc_omega(self.mmn)
+        def step(i, umat, grad_norm, parts):
+            # with var.ibz the spread comes from the irreducible k-points and the
+            # full-mesh overlaps are formed only to print the spreads
+            show = self.num_print_cycles and i % self.num_print_cycles == 0
+            if parts is None or show:
+                self.mmn = self.update_Mmn_by_Umat(self.mmn0, umat)
+                # also sets the centres and spreads that show_spreads prints
+                omega_full = self.calc_omega(self.mmn)
+            omega_i = omega_full if parts is None else parts[0]
             self.grad_norm = grad_norm
-            self._print_iteration(i, omega_i, prev[0], grad_norm)
+            self._print_iteration(i, omega_i, prev[0], grad_norm,
+                                  parts=None if parts is None else parts[1:])
             prev[0] = omega_i
-            if self.num_print_cycles and i % self.num_print_cycles == 0:
+            if show:
                 _print("  centers and spreads at iteration {}".format(i))
                 self.show_spreads()
 
@@ -453,9 +468,10 @@ class Wannierize:
             _print("  {:6d}  {:5d}  {:16.10f}  {:16.10f}  {:9.2e}".format(iks, n, g0, mean, dev))
         _print("  Omega (star sum) = {:15.10f} Ang^2".format(omega))
 
-    def _print_iteration(self, i, omega, omega_prev, grad_norm):
-        """One row of the minimization table; the spread decomposed goes to prefix.json."""
-        omega_i, omega_d, omega_od = self.calc_omega_detail(self.mmn)
+    def _print_iteration(self, i, omega, omega_prev, grad_norm, parts=None):
+        """One row of the minimization table; the spread decomposed goes to prefix.json.
+        parts: (Omega_I, Omega_D, Omega_OD) if known, else from self.mmn."""
+        omega_i, omega_d, omega_od = self.calc_omega_detail(self.mmn) if parts is None else parts
         self._history.append((i, omega, omega_i, omega_d, omega_od, grad_norm))
         _print("  {:4d}  {:17.10f}  {:>10s}  {:>10s}  {:9.2f}".format(
             i, omega,
@@ -597,7 +613,9 @@ class Wannierize:
         In the minimization history, "gradient" is the RMS gradient at the start of
         the step that led to the iteration (null for iteration 0); with
         "variational" (-V) it is the norm of the gradient with respect to the real
-        parameters at the iteration (variational.py). "status" is
+        parameters at the iteration (variational.py), and "variational_ibz" says
+        whether -S -V evaluated the spread from the irreducible k-points (null
+        otherwise). "status" is
         "converged", "stalled", "not converged" or "not run" (num_iter = 0). In the
         disentanglement history, "delta" is the quantity the iteration stops on, not
         the change from the previous iteration; "converged" is null for
@@ -620,6 +638,7 @@ class Wannierize:
                                 "projectability" if self.projectability_disentangle else "energy windows"),
             "minimizer": "variational" if self.variational else self.minimizer,
             "variational": bool(self.variational),
+            "variational_ibz": self.variational_ibz,
             "num_iter": int(win.num_iter),
             "gradient_threshold": self.grad_thr,
             "conv_tol": float(win.conv_tol),

@@ -18,6 +18,63 @@ def _ranges(numbers):
     return ", ".join(str(a) if a == b else "%d-%d" % (a, b) for a, b in runs)
 
 
+def irr_link(sym, nnkp, bvec_equiv, ikf, ibf):
+    """The IBZ link from which the overlap of the full-mesh link (kf, bf) is built.
+
+    M(kf,bf) = C_f[ M(ki,bi) C_b[d(h, kb)] factor ] phase, where ki is the
+    irreducible k-point of kf = g1 ki, bi = g1^-1 bf, kb the irreducible k-point of
+    ki + bi, and h = g2^-1 g1^-1 g3 the operation of the little group of kb that
+    relates the two images of kf + bf (g2, g3 the operations that bring kb to
+    ki + bi and to kf + bf). C_f, C_b are complex conjugations for antiunitary
+    g1, g2.
+
+    Parameters
+    ----------
+    bvec_equiv : ndarray
+        ``sym.kpoint_equiv_info(nnkp.bvec_crys)``.
+
+    Returns
+    -------
+    dict
+        iki, ibi, ikbi (full index of ki + bi), ikbf (full index of kf + bf),
+        isym (h), factor (double-group sign), phase, conj_f, conj_b, conj_h.
+    """
+    kf = sym.full_kpoints[ikf]
+    bf = nnkp.bvec_crys[ibf]
+    # s[isym] . irr_k[iki] = full_k[ikf]
+    iki = sym.equiv[ikf]
+    isym1 = sym.equiv_sym[ikf]
+    ki = sym.irr_kpoints[iki]
+    ## s[isym] . bvec[ibi] ~= bvec[ bvec_equiv[ibf,isym1] ]  i.e. S.bi = bf
+    ibi = bvec_equiv[ibf, isym1]
+    bi = nnkp.bvec_crys[ibi]
+    ikbi = sym.search_ik_full(ki + bi)
+    ikbf = sym.search_ik_full(kf + bf)
+    isym2 = sym.equiv_sym[ikbi]
+    isym3 = sym.equiv_sym[ikbf]
+    # g[isym2]^-1 g[isym1]^-1 g[isym3] = s[isym,:,:], ft[isym,:,:] + tdiff
+    isym, factor, tdiff = sym.search_symop([[isym2, -1], [isym1, -1], [isym3, 1]])
+
+    # e^{-i b_i T}
+    #   from g0^-1 e^{-i b_f r} => e^{i b_i r} g0^-1 x e^{-i b_i T}
+    # e^{i (k_i+b_i) Tdiff}
+    #   from h = g0^-1(ki+bi) g0^-1(kf) g0(kf+bf)
+    kbi_eq = sym.irr_kpoints[sym.equiv[ikbi]]
+    arg1 = - np.dot(bi, sym.ft[isym1, :])
+    arg2 = - np.dot(kbi_eq, tdiff)
+    if sym.t_rev[isym2] == 1:
+        arg2 *= -1
+    if sym.t_rev[isym1] == 1:
+        arg1 *= -1
+        arg2 *= -1
+    if sym.t_rev[isym] == 1:
+        arg2 *= -1
+    phase = np.exp(2j*np.pi * (arg1 + arg2))
+    return dict(iki=iki, ibi=ibi, ikbi=ikbi, ikbf=ikbf, isym=isym, factor=factor,
+                phase=phase, conj_f=sym.t_rev[isym1] == 1, conj_b=sym.t_rev[isym2] == 1,
+                conj_h=sym.t_rev[isym] == 1)
+
+
 class Mmn:
     """Reader for mmn files (overlap matrices between neighboring k-points)."""
 
@@ -338,51 +395,23 @@ class Mmn:
                         self.kb2k[ikf,ibf] = self.sym.search_ik_full(kf + bf)
                     continue
                 il = ikf - self.kd.k0
-                # s[isym] . irr_k[iki] = full_k[ikf]
-                iki = self.sym.equiv[ikf]
-                isym1 = self.sym.equiv_sym[ikf]
-                ki = self.sym.irr_kpoints[iki]
-                for ibf, bf in enumerate(self.nnkp.bvec_crys):
-                    ## s[isym] . bvec[ibi] ~= bvec[ bvec_equiv[ibf,isym1] ]  i.e. S.bi = bf
-                    ibi = bvec_equiv[ibf,isym1]
-                    bi = self.nnkp.bvec_crys[ibi]
-                    ikbi = self.sym.search_ik_full(ki + bi)
-                    ikbf = self.sym.search_ik_full(kf + bf)
-                    isym2 = self.sym.equiv_sym[ikbi]
-                    isym3 = self.sym.equiv_sym[ikbf]
-                    # g[isym2]^-1 g[isym1]^-1 g[isym3] = s[isym,:,:], ft[isym,:,:] + tdiff
-                    isym, factor, tdiff = self.sym.search_symop( [[isym2, -1], [isym1, -1], [isym3, 1]] )
-
-                    ikbi_eq = self.sym.equiv[ ikbi ]
+                for ibf in range(self.nb):
+                    lk = irr_link(self.sym, self.nnkp, bvec_equiv, ikf, ibf)
+                    iki, ibi, isym = lk["iki"], lk["ibi"], lk["isym"]
+                    ikbi_eq = self.sym.equiv[lk["ikbi"]]
 
                     if np.sum(np.abs(self.sym.repmat[ikbi_eq,isym,:,:])) < 1e-5:
-                        print(ikbi)
+                        print(lk["ikbi"])
                         print(ikbi_eq)
 
-                    self.kb2k[ikf,ibf] = ikbf
-                    if self.sym.t_rev[isym2] == 1:
-                        mmn[il,ibf,:,:] = np.einsum("mn,np->mp", self.mmn[iki,ibi,:,:], np.conj(self.sym.repmat[ikbi_eq,isym,:,:]), optimize=True) * factor
+                    self.kb2k[ikf,ibf] = lk["ikbf"]
+                    if lk["conj_b"]:
+                        mmn[il,ibf,:,:] = np.einsum("mn,np->mp", self.mmn[iki,ibi,:,:], np.conj(self.sym.repmat[ikbi_eq,isym,:,:]), optimize=True) * lk["factor"]
                     else:
-                        mmn[il,ibf,:,:] = np.einsum("mn,np->mp", self.mmn[iki,ibi,:,:], self.sym.repmat[ikbi_eq,isym,:,:], optimize=True) * factor
-                    if self.sym.t_rev[isym1] == 1:
+                        mmn[il,ibf,:,:] = np.einsum("mn,np->mp", self.mmn[iki,ibi,:,:], self.sym.repmat[ikbi_eq,isym,:,:], optimize=True) * lk["factor"]
+                    if lk["conj_f"]:
                         mmn[il,ibf,:,:] = np.conj(mmn[il,ibf,:,:])
-
-                    # e^{-i b_i T} 
-                    #   from g0^-1 e^{-i b_f r} => e^{i b_i r} g0^-1 x e^{-i b_i T}
-                    # e^{i (k_i+b_i) Tdiff}
-                    #   from h = g0^-1(ki+bi) g0^-1(kf) g0(kf+bf)
-                    kbi_eq = self.sym.irr_kpoints[ikbi_eq]
-                    arg1 = - np.dot(bi, self.sym.ft[isym1,:])
-                    arg2 = - np.dot(kbi_eq, tdiff)
-                    if self.sym.t_rev[isym2] == 1:
-                        arg2 *= -1
-                    if self.sym.t_rev[isym1] == 1:
-                        arg1 *= -1
-                        arg2 *= -1
-                    if self.sym.t_rev[isym] == 1:
-                        arg2 *= -1
-                    phase = np.exp( 2j*np.pi* (arg1 + arg2) )
-                    mmn[il,ibf,:,:] *= phase
+                    mmn[il,ibf,:,:] *= lk["phase"]
 
             self.mmn = mmn
 

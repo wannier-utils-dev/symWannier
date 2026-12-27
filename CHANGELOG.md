@@ -12,6 +12,12 @@
   k-points are optimized, keeping the site symmetry, following J. Qiao,
   G. Cistaro and N. Marzari, arXiv:2612.38492 (2026). One MPI rank only; the
   default minimization is unchanged (#70).
+- `-S -V` evaluates the spread and its gradient from the irreducible k-points,
+  rebuilding the overlaps of the other k-points in the space of the Wannier
+  functions (Qiao, Cistaro and Marzari, arXiv:2612.38492, Eq. (S72)). It uses
+  the full k-mesh when the starting gauge is not symmetry adapted, and at points
+  where a diagonal overlap lies on the branch cut of its logarithm.
+  prefix.json records `"variational_ibz"` (#71).
 
 ### Changed
 

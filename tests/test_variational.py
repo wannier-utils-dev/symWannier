@@ -306,6 +306,8 @@ def test_cli_report_and_json(copy_inputs, tmp_path):
     assert "converged after" in log
     par = data["parameters"]
     assert par["variational"] is True and par["minimizer"] == "variational"
+    assert par["variational_ibz"] is True
+    assert "spread and gradient evaluated from the irreducible k-points" in log
     mini = data["minimization"]
     assert mini["status"] == "converged"
     assert [h["iteration"] for h in mini["history"]] == list(range(len(mini["history"])))
@@ -319,6 +321,7 @@ def test_default_json_says_not_variational(run_wannier):
     with open(workdir / wann.file_json) as fp:
         par = json.load(fp)["parameters"]
     assert par["variational"] is False and par["minimizer"] == "cg"
+    assert par["variational_ibz"] is None
 
 
 def test_subspace_kept_symmetric_with_an_inconsistent_top_band(setup_wann):
@@ -355,3 +358,110 @@ def test_a_run_without_a_step_is_not_converged(setup_wann, monkeypatch):
                                              message="ABNORMAL_TERMINATION_IN_LNSRCH")
     monkeypatch.setattr(scipy.optimize, "minimize", no_step)
     assert var.run(10) == ("stalled", 0)
+
+
+# the spread and its gradient from the irreducible k-points (R5_Sec.S6.3-S6.4)
+
+IBZ_MATERIALS = ["diamond", "graphene", "GaAs", "Fe_atom_proj"]
+
+
+@pytest.mark.parametrize("material", IBZ_MATERIALS)
+def test_ibz_spread_equals_full_mesh(setup_wann, material):
+    """For a symmetry-adapted gauge the spread, its parts and the parameter gradient
+    from the irreducible k-points equal those on the full k-mesh (GaAs and Fe have
+    antiunitary images; Fe has spinors and a frozen window)."""
+    wann = setup_wann(material, lsite_sym=True)
+    var = Variational(wann)
+    assert var.ibz and var.ibz_diff < Variational.ibz_thr
+    full = Variational(wann, ibz=False)
+    rng = np.random.default_rng(11)
+    for scale in [0.0, 0.05]:
+        p = rng.standard_normal(var.size)*scale
+        omega, grad = var.fun(p)
+        omega_f, grad_f = full.fun(p)
+        assert omega == pytest.approx(omega_f, abs=1e-8)
+        # the full-mesh gradient relies on the +-b pairing of the expanded overlaps,
+        # which GaAs and Fe satisfy to ~1e-7 only (see the finite-difference test)
+        assert np.max(np.abs(grad - grad_f)) < 1e-6 * max(1.0, np.max(np.abs(grad_f)))
+        u_irr, _ = var._irr_gauge_from_params(p)
+        _, _, parts = var.omega_and_grad_irr(u_irr)
+        mmn = wann.update_Mmn_by_Umat(wann.mmn0, var._expand(u_irr))
+        assert wann.calc_omega(mmn) == pytest.approx(omega, abs=1e-8)
+        assert np.allclose(parts, wann.calc_omega_detail(mmn), atol=1e-8)
+
+
+@pytest.mark.parametrize("material", ["diamond", "graphene", "GaAs"])
+def test_ibz_gradient_finite_difference(setup_wann, material):
+    """The gradient from the irreducible k-points against finite differences."""
+    wann = setup_wann(material, lsite_sym=True)
+    var = Variational(wann, ibz=True)
+    rng = np.random.default_rng(2)
+    # rounding dominates the central difference below h ~ 1e-5 (GaAs)
+    h = 1e-4
+    for p in [np.zeros(var.size), rng.standard_normal(var.size)*0.05]:
+        _, grad = var.fun(p)
+        for _ in range(6):
+            d = rng.standard_normal(var.size)
+            d /= np.linalg.norm(d)
+            num = (var.fun(p + h*d)[0] - var.fun(p - h*d)[0])/(2*h)
+            assert num == pytest.approx(grad @ d, abs=1e-9)
+
+
+def test_ibz_falls_back_for_a_non_symmetric_start(setup_wann, caplog):
+    """Ni: a multiplet cut by num_bands leaves the starting gauge not symmetry
+    adapted, so the irreducible k-points do not give the full-mesh spread and the
+    spread is evaluated on the full k-mesh."""
+    wann = setup_wann("Ni_atom_proj", lsite_sym=True)
+    with caplog.at_level("WARNING"):
+        var = Variational(wann)
+    assert not var.ibz and var.ibz_diff > Variational.ibz_thr
+    assert "evaluated on the full k-mesh" in caplog.text
+    with pytest.raises(ValueError):
+        Variational(wann, ibz=True, site_sym=False, use_irr=True)
+
+
+def test_ibz_and_full_mesh_runs_agree(setup_wann):
+    """Graphene -S -V (subspace and gauge): the same minimum either way."""
+    omegas = []
+    for ibz in [True, False]:
+        wann = setup_wann("graphene", lsite_sym=True)
+        var = Variational(wann, ibz=ibz)
+        status, _ = var.run(200)
+        assert status == "converged"
+        omegas.append(var.finalize())
+    assert omegas[0] == pytest.approx(omegas[1], abs=1e-7)
+
+
+def test_ibz_points_at_the_branch_cut_use_the_full_mesh(setup_wann):
+    """Fe: symmetry puts some M_nn on the branch cut of Im ln, where the rebuilt and
+    the full-mesh M_nn (equal to ~1e-8) can take different branches (Omega 2e-3
+    apart); such points are evaluated on the full k-mesh."""
+    wann = setup_wann("Fe_atom_proj", lsite_sym=True)
+    var = Variational(wann)
+    full = Variational(wann, ibz=False)
+    assert var.ibz
+    p = np.random.default_rng(3).standard_normal(var.size)*0.2
+    omega, grad = var.fun(p)
+    assert var.near_cut and var.n_near_cut == 1
+    omega_f, grad_f = full.fun(p)
+    assert omega == omega_f and np.array_equal(grad, grad_f)
+
+
+def test_ibz_spreads_printed_during_the_minimization(run_wannier, monkeypatch):
+    """With num_print_cycles the centres and spreads printed at an iteration are
+    those of that iteration, also when the spread comes from the irreducible k."""
+    seen = []
+    orig = Wannierize.show_spreads
+
+    def show(self):
+        if self._history:
+            seen.append((float(np.sum(self.spreads.real)), self._history[-1][1]))
+        return orig(self)
+    monkeypatch.setattr(Wannierize, "show_spreads", show)
+    wann, _ = run_wannier("diamond", lsite_sym=True, variational=True, num_iter=3,
+                          win_extra="num_print_cycles = 1")
+    assert wann.variational_ibz
+    printed = [s for s in seen[:-1]]
+    assert len(printed) >= 2
+    for spread_sum, omega in printed:
+        assert spread_sum == pytest.approx(omega, abs=1e-10)
