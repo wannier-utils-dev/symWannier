@@ -47,9 +47,13 @@ symwannier wannierize -S -V prefix
 ```
 With ```-S```, the independent variables are the matrices at the irreducible
 k-points only; the other k-points follow by symmetry, and the generators are
-projected onto the commutant of the little group, so that the Wannier functions
-stay symmetry adapted throughout. This follows the formulation of J. Qiao,
-G. Cistaro and N. Marzari, arXiv:2612.38492 (2026). The log also shows the spread
+projected onto the commutant of the little group, so that the steps do not break
+the symmetry. A small asymmetry of the starting point (e.g. from a cut multiplet,
+see below) is not removed by the steps; the final symmetrization removes it, as
+with the two-step ```-S```, and can change the spread slightly. The restriction
+to the irreducible k-points and the symmetry constraint follow J. Qiao,
+G. Cistaro and N. Marzari, arXiv:2612.38492 (2026); the spread itself is
+evaluated on the full k-mesh. The log also shows the spread
 as a sum over the stars of the irreducible k-points, before and after the
 minimization.
 
