@@ -323,3 +323,45 @@ def test_time_reversal_needs_the_conjugate(tmp_path, caplog):
     assert np.isclose(amn.check_symmetry_Gk(raw_j), dev, rtol=1e-6)
     amn._rotmat = np.einsum("ma,smn,nb->sab", np.conj(b.matrix), sym.rotmat, b.matrix)
     assert amn.check_symmetry_Gk(raw_j) > 1e-2
+
+
+@pytest.mark.parametrize("shift", [(0, 0, 0), (1, -1, 2)])
+def test_general_path_agrees_with_the_change_within_shells(tmp_path, shift):
+    """A BasisChange whose functions are given as parts {R: C} with their centres
+    takes its rotation matrices from those of the projections in real space (as
+    for functions on other centres). For the j basis of Sn (spinors, operations
+    with time reversal) moved by a lattice vector R this must give C^dagger D C
+    (C^* with time reversal) again, Amn as symmetric under G_k, and the same
+    minimization, with the centres moved by R."""
+    log = logging.getLogger("test_basis")
+    nnkp = Nnkp(os.path.join(INPUTS, "Sn.nnkp"), log=log)
+    sym = Sym(os.path.join(INPUTS, "Sn.isym"), nnkp, log=log)
+    _copy_sn(tmp_path)
+    (tmp_path / "j.basis").write_text("Sn : p : j\n")
+    b = B.read_basis(str(tmp_path / "j.basis"), nnkp, Win(str(tmp_path / "Sn"), log=log), log=log)
+    plain = Amn(os.path.join(INPUTS, "Sn.iamn"), nnkp, sym=sym, log=log)
+    local = Amn(os.path.join(INPUTS, "Sn.iamn"), nnkp, sym=sym, log=log, basis=b)
+    general = B.BasisChange(None, b.labels, b.spins, [], parts={shift: b.matrix},
+                            centers=plain.projection_centers + np.array(shift))
+    assert not general.local
+    amn = Amn(os.path.join(INPUTS, "Sn.iamn"), nnkp, sym=sym, log=log, basis=general)
+    assert np.abs(amn.rotmat() - local.rotmat()).max() < 1e-12
+    assert np.allclose(amn.projection_centers, plain.projection_centers + np.array(shift))
+    raw = Amn(os.path.join(INPUTS, "Sn.iamn"), nnkp, log=log).amn
+    raw_general = general.apply_amn(raw, sym.irr_kpoints)
+    raw_local = b.apply_amn(raw)
+    assert np.isclose(amn.check_symmetry_Gk(raw_general), local.check_symmetry_Gk(raw_local), rtol=1e-6)
+
+    results = []
+    for basis in (b, general):
+        cwd = os.getcwd()
+        try:
+            os.chdir(tmp_path)
+            w = Wannierize("Sn", lsite_sym=True, basis=basis, output_dir="out_{}".format(len(results)))
+            w.run()
+        finally:
+            os.chdir(cwd)
+        results.append((w.omega_parts, np.asarray(w.r.real, dtype=float)))
+    assert np.allclose(results[0][0], results[1][0], atol=1e-9)
+    A = np.asarray(nnkp.a, dtype=float)
+    assert np.allclose(results[1][1], results[0][1] + np.array(shift) @ A, atol=1e-6)

@@ -189,6 +189,62 @@ and Omega_I and the disentangled subspace do not change; Omega_D, Omega_OD and t
 centres and spreads of single functions do. With num_iter > 0 the minimization can
 mix the new functions again.
 
+### Functions at other centres (site lines, experimental)
+
+A line
+
+```
+centre [: shell] : site : num=N [: cutoff=A] [: window=lo,hi]
+```
+
+asks for N trial functions at centre and at every centre of its orbit, made of the
+projections of the run that lie within A Angstrom of it, also of other cells,
+w(r) = sum_(n,R) c_(n,R) g_n(r - R). The centre need not hold an atom: bond centres
+or empty Wyckoff positions take functions made of the orbitals of the atoms around
+them, from the IBZ files of an ordinary run with atomic projections (no further
+pw2wannier90.x run).
+
+```
+f=0.125,0.125,0.125 : site : num=1         # GaAs bond centres, from sp3 on As
+As : site : num=4                          # the As orbitals by symmetry: A1 + T2
+Ce : f : j-cubic                           # first the cubic j states,
+Ce : f : site : num=6 : window=17.5,18.0   # then 6 f functions for these bands
+```
+
+- cutoff: by default the nearest shell of projection centres (the atom's own
+  shells, at an atom). For a larger cutoff the choice for each smaller shell is
+  made first and taken as a starting point, so that the result does not get worse
+  as the cluster grows; it takes longer (diamond bond centres, 80 projections:
+  half a minute).
+- shell (s, p, d, f, l=0..3): only the projections of that l enter.
+- window: the target, the Bloch states with energies in [lo, hi] eV; all bands of
+  the file by default.
+
+The site group of the centre acts on the cluster through the rotation matrices of
+prefix.isym (antiunitarily for operations with time reversal, so that with
+spin-orbit coupling the double-group representations come out). The cluster is
+split numerically into its irreducible parts, and the functions are chosen a part
+at a time: the representation that adds most to the nuclear norm of the
+projections of the whole set (all centres of the orbit) on the target bands, each
+function normalized in all the bands of the file when the file has bands besides
+the target; copies of one representation (e.g. s and p along a bond) are combined
+for the smallest spread of the trial functions, computed from Mmn, which the band
+weights cannot decide. Every set of representations with N functions (up to 50
+sets) is built so, and the set of smallest spread is kept: at the tetrahedral
+interstitial of diamond, N = 4 gives s and p (A1 + T2), where the gain alone would
+take A1 + E + A1. N must be a sum of dimensions of the representations
+chosen, and num_wann of the win file the number of all new functions. Each chosen
+part is turned into the basis of a block of projections on the centre with the
+same matrices, if there is one, and labelled after it (```like j=5/2 Gamma8 +```:
+the same matrices, not necessarily the same state). The run lists the
+representations, the choice and the labels; Amn and the rotation matrices of the
+new functions follow, so that ```-S``` and ```--write-hr-irr``` work with them.
+
+Changes within shells of the same file apply first, and the site lines use the
+new projections. Site lines need ```symwannier wannierize -s``` or ```-S```;
+```symwannier expand``` refuses them (wannier90.x takes the centres of the win
+file), as does legacy-sort-ud.
+
 ## Irreducible blocks of H(R)
 
 The symmetry-adapted Wannier functions of ```-S``` transform into each other

@@ -40,6 +40,18 @@ wannier90's projections do; the spin stays quantized along z. A line
 puts all "up" functions (m_j > 0, or spin up) before all "down" ones, as the
 sort_ud keyword of a modified wannier90 3.x did, to reproduce its order.
 
+A line
+
+    centre [: shell] : site : num=N [: cutoff=A] [: window=lo,hi]
+
+asks for N functions at centre (an atom label, f= or c=, as above) and at every
+centre of its orbit, made of the projections (of the shell, if given) within A
+Angstrom of it (by default the nearest shell of projection centres), chosen by
+symmetry and by the Bloch states with energies in window (eV; all bands by
+default); see site_functions.py. Such lines need symwannier wannierize -s / -S.
+The changes within shells of the file apply first: the functions are then made of
+the new projections, and take their labels where they carry the same matrices.
+
 The |j, m_j> and cubic states are those of the modified pw2wannier90.x
 (jylm_wannier, l = -99 .. -87) with their phases, so that results can be compared
 with it: within a j, the states run m_j = j, -j, j-1, -(j-1), ... (mr = 1, 2, ...
@@ -301,34 +313,106 @@ def _read_matrix(path, n):
 
 
 class BasisChange:
-    """The change of basis C of all the projections, num_wann x num_wann, and how to
-    apply it. Read it with read_basis."""
+    """The change of basis of the projections and how to apply it. Read it with
+    read_basis.
 
-    def __init__(self, matrix, labels, spins, shells, sort_ud=False):
-        self.matrix = matrix          # g'_a = sum_n g_n C_na
+    In general a new function is a finite combination of the projections g_n of
+    the run, also of other cells R,
+
+        g'_a(r) = sum_(n,R) g_n(r - R) C_R[n, a],
+
+    given as parts = {R: C_R} (num_proj x num_wann). Then
+
+        A'(k) = sum_R exp(-2 pi i k.R) A(k) C_R
+
+    at every k, and the rotation matrices of the new functions follow from those of
+    the projections (apply_rotmat). A change within shells (--basis FILE) has the
+    single part R = 0 with C square and unitary: D'(g) = C^dagger D(g) C."""
+
+    def __init__(self, matrix, labels, spins, shells, sort_ud=False, parts=None, centers=None):
+        if parts is None:
+            parts = {(0, 0, 0): matrix}
+        self.parts = {tuple(int(x) for x in R): np.asarray(c, dtype=complex) for R, c in parts.items()}
+        self.matrix = self.parts.get((0, 0, 0)) if matrix is None else matrix  # g'_a = sum_n g_n C_na
         self.sort_ud = sort_ud        # columns reordered across shells (and sites)
         self.labels = labels          # of the new functions; None where unchanged
         self.spins = spins
         self.shells = shells          # (description, column indices) for the log
-        self.num_wann = matrix.shape[0]
+        self.new_centers = None if centers is None else np.asarray(centers, dtype=float)
+        first = next(iter(self.parts.values()))
+        self.num_proj, self.num_wann = first.shape
+        # within the cell and the centres: the rotation matrices are C^dagger D C
+        self.local = list(self.parts) == [(0, 0, 0)] and self.new_centers is None
+        self.sites = []               # site lines, to be built from Amn (site_functions)
 
-    def apply_amn(self, amn):
-        """A'(k) = A(k) C, for amn[k, band, n]."""
-        return np.einsum("kmn,na->kma", amn, self.matrix, optimize=True)
-
-    def apply_rotmat(self, rotmat, t_rev):
-        """D'(g) = C^dagger D(g) C, or C^dagger D(g) C^* for g with time reversal."""
-        c = self.matrix
-        ch = np.conj(c.T)
-        out = np.empty_like(rotmat)
-        for isym in range(rotmat.shape[0]):
-            out[isym] = ch @ rotmat[isym] @ (np.conj(c) if t_rev[isym] == 1 else c)
-        # entries that are zero by the block structure stay exactly zero; the others
-        # keep their rounding
+    def apply_amn(self, amn, kpoints=None):
+        """A'(k) = sum_R exp(-2 pi i k.R) A(k) C_R, for amn[k, band, n] at kpoints
+        (crystal)."""
+        out = 0
+        for R, c in self.parts.items():
+            a = np.einsum("kmn,na->kma", amn, c, optimize=True)
+            if R != (0, 0, 0):
+                a = a * np.exp(-2j * np.pi * (np.asarray(kpoints, dtype=float) @ np.array(R)))[:, None, None]
+            out = out + a
         return out
 
+    def apply_rotmat(self, rotmat, t_rev, sym=None, rshift=None):
+        """The rotation matrices of the new functions, D'(g)[isym, b, a]:
+        g g'_a = sum_b g'_b(r - L) D'_ba, L the lattice vector by which g takes the
+        centre of a to that of b. Within the cell and the centres this is
+        C^dagger D(g) C, or C^dagger D(g) C^* for g with time reversal; otherwise it is
+        found in real space from D(g) and the lattice shifts rshift of the
+        projections (Amn._lattice_shifts), which needs sym and the new centres."""
+        if self.local:
+            c = self.matrix
+            ch = np.conj(c.T)
+            out = np.empty_like(rotmat)
+            for isym in range(rotmat.shape[0]):
+                out[isym] = ch @ rotmat[isym] @ (np.conj(c) if t_rev[isym] == 1 else c)
+            # entries that are zero by the block structure stay exactly zero; the others
+            # keep their rounding
+            return out
+        funcs = self._functions()
+        norms = [sum(abs(v) ** 2 for v in f.values()) for f in funcs]
+        out = np.zeros([rotmat.shape[0], self.num_wann, self.num_wann], dtype=complex)
+        for isym in range(rotmat.shape[0]):
+            s = np.asarray(sym.s[isym])
+            for a, f in enumerate(funcs):
+                image = {}
+                for (n, R), v in f.items():
+                    v = np.conj(v) if t_rev[isym] == 1 else v
+                    R2 = tuple(int(x) for x in rshift[isym, n] + np.array(R) @ s)
+                    for m in np.nonzero(rotmat[isym, :, n])[0]:
+                        key = (m, R2)
+                        image[key] = image.get(key, 0) + rotmat[isym, m, n] * v
+                ga = sym.apply_r(isym, self.new_centers[a])
+                for b, h in enumerate(funcs):
+                    L = ga - self.new_centers[b]
+                    if not np.allclose(L, np.round(L), atol=1e-4):
+                        continue
+                    L = np.round(L).astype(int)
+                    out[isym, b, a] = sum(np.conj(v) * image.get((n, tuple(int(x) for x in np.array(R) + L)), 0)
+                                          for (n, R), v in h.items()) / norms[b]
+            dev = np.abs(out[isym].conj().T @ out[isym] - np.eye(self.num_wann)).max()
+            if dev > 1e-6:
+                raise ValueError("the new functions are not closed under symmetry operation {} "
+                                 "(deviation from unitarity {:.1e}): give a whole orbit of "
+                                 "centres".format(isym + 1, dev))
+        return out
+
+    def _functions(self):
+        """The new functions as {(n, R): coefficient}."""
+        funcs = [dict() for _ in range(self.num_wann)]
+        for R, c in self.parts.items():
+            for n, a in zip(*np.nonzero(np.abs(c) > 1e-14)):
+                funcs[a][(int(n), R)] = c[n, a]
+        return funcs
+
     def apply_centers(self, centers):
-        """The centre of each new function: that of the projections it is made of."""
+        """The centre of each new function: the one given, or that of the projections
+        it is made of."""
+        if self.new_centers is not None:
+            return self.new_centers.copy()
         if centers is None:
             return None
         out = np.empty_like(centers)
@@ -367,6 +451,7 @@ def read_basis(file_basis, nnkp, win=None, log=None):
     taken = set()
     sort_ud = False
     atoms = None
+    sites = []
     base = os.path.dirname(os.path.abspath(file_basis))
     with open(file_basis) as fp:
         lines = fp.readlines()
@@ -381,6 +466,9 @@ def read_basis(file_basis, nnkp, win=None, log=None):
             sort_ud = True
             continue
         fields = [f.strip() for f in text.split(":")]
+        if len(fields) >= 2 and all(fields) and "site" in [f.lower() for f in fields[1:3]]:
+            sites.append(_site_request(fields, where, nnkp, win, base))
+            continue
         if len(fields) < 3 or not all(fields):
             raise ValueError("{}: {!r} is not \"site : shell : transform\"".format(where, text))
         site, shell, options = fields[0], fields[1].lower(), fields[2:]
@@ -452,12 +540,19 @@ def read_basis(file_basis, nnkp, win=None, log=None):
             desc = "{} {} shell at ({}): {}".format(
                 name, "spdf"[l], ", ".join("{:.5f}".format(x) for x in pos), " : ".join(options))
             shells.append((desc, cols))
-    if not shells and not sort_ud:
+    if sites and sort_ud:
+        raise ValueError("{}: site lines do not combine with legacy-sort-ud".format(file_basis))
+    if not shells and not sort_ud and not sites:
         raise ValueError("{}: no shell to change".format(file_basis))
     for i, p in enumerate(proj):
         if labels[i] is None:
             labels[i] = "{} l={} mr={}{}".format("projection", p["l"], p["mr"],
                                                 "" if p["spin"] is None else (" up" if p["spin"] == 1 else " down"))
+    if sites:
+        # the changes within shells first; the site lines then combine the new projections
+        bc = BasisChange(matrix, labels, spins, shells)
+        bc.sites = sites
+        return bc
     if sort_ud and any(s is None for s in spins):
         raise ValueError("{}: legacy-sort-ud needs up or down for every function, which "
                          "matrix= does not give".format(file_basis))
@@ -470,6 +565,54 @@ def read_basis(file_basis, nnkp, win=None, log=None):
         shells = [(d, [int(inverse[c]) for c in cols]) for d, cols in shells]
         shells.append(("legacy-sort-ud: up first, then down", []))
     return BasisChange(matrix, labels, spins, shells, sort_ud=sort_ud)
+
+
+def _site_request(fields, where, nnkp, win, base):
+    """A line "centre [: shell] : site : num=N [: cutoff=A] [: window=lo,hi]": the
+    functions at centre made by site_functions.site_functions."""
+    site = fields[0]
+    shell = fields[1].lower() if fields[1].lower() != "site" else None
+    options = fields[3:] if shell is not None else fields[2:]
+    req = {"where": where, "name": site, "l": None, "num": None, "cutoff": None, "window": None}
+    if shell is not None:
+        if shell in _SHELLS:
+            req["l"] = _SHELLS[shell]
+        elif shell.startswith("l=") and shell[2:].strip() in ("0", "1", "2", "3"):
+            req["l"] = int(shell[2:])
+        else:
+            raise ValueError("{}: shell {!r} is not s, p, d, f or l=0..3".format(where, fields[1]))
+    for opt in options:
+        o = opt.lower()
+        try:
+            if o.startswith("num="):
+                req["num"] = int(o[4:])
+            elif o.startswith("cutoff="):
+                req["cutoff"] = float(o[7:])
+            elif o.startswith("window="):
+                lo, hi = (float(x) for x in o[7:].split(","))
+                req["window"] = (lo, hi)
+            else:
+                raise ValueError
+        except ValueError:
+            raise ValueError("{}: unknown or bad site option {!r} (num=, cutoff=, window=)"
+                             .format(where, opt)) from None
+    if req["num"] is None or req["num"] < 1:
+        raise ValueError("{}: a site line needs num=N (N >= 1)".format(where))
+    if site.lower().startswith("f="):
+        req["positions"] = [_vector(site[2:], where)]
+    elif site.lower().startswith("c="):
+        req["positions"] = [_vector(site[2:], where) @ np.linalg.inv(nnkp.a)]
+    else:
+        if win is None:
+            raise ValueError("{}: the atom label {!r} needs prefix.win".format(where, site))
+        symbols, frac, cart = win._read_atoms()
+        if frac is None:
+            frac = cart @ np.linalg.inv(nnkp.a) if len(symbols) else np.zeros([0, 3])
+        req["positions"] = [p for s_, p in zip(symbols, frac) if s_.lower() == site.lower()]
+        if not req["positions"]:
+            raise ValueError("{}: no atom {!r} in atoms_frac / atoms_cart of the win file"
+                             .format(where, site))
+    return req
 
 
 def _shell_columns(proj, pos, l, spinors, where, name):

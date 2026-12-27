@@ -93,6 +93,11 @@ def expand(prefix, progname, argv, log, dmn=False, spn=False, basis=None):
             basis_change = read_basis(basis, nnkp,
                                       Win(prefix, log=log) if os.path.exists(prefix + ".win") else None,
                                       log=log)
+            if basis_change.sites:
+                # wannier90.x takes the projection centres from the win file
+                raise ValueError("{}: site lines give trial functions on other centres, which "
+                                 "wannier90.x does not know of; use symwannier wannierize -s / -S "
+                                 "--basis".format(basis))
             if basis_change.sort_ud:
                 # wannier90.x takes the projection centres in the order of the win file
                 raise ValueError("{}: legacy-sort-ud reorders the projections, possibly across "

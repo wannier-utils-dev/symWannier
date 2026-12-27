@@ -80,11 +80,20 @@ class Amn():
 
         # the change of basis, before anything uses Amn or the rotation matrices
         if self.basis is not None:
-            if self.basis.num_wann != num_wann:
+            if self.basis.num_proj != num_wann:
                 raise ValueError("--basis: prefix.nnkp has {} projections, the Amn file {}"
-                                 .format(self.basis.num_wann, num_wann))
-            amn = self.basis.apply_amn(amn)
+                                 .format(self.basis.num_proj, num_wann))
+            if not self.basis.local and self.sym is not None:
+                # the new functions combine projections of other cells or centres: their
+                # rotation matrices come from those of the projections and their shifts
+                old = self.sym.rotmat
+                self._rotmat = self.basis.apply_rotmat(
+                    old, self.sym.t_rev, sym=self.sym,
+                    rshift=self._lattice_shifts(old, self.projection_centers))
+            kpoints = self.sym.irr_kpoints if self.sym is not None else self.nnkp.kpoints
+            amn = self.basis.apply_amn(amn, kpoints)
             self.projection_centers = self.basis.apply_centers(self.projection_centers)
+            self.num_wann = num_wann = self.basis.num_wann
             self.basis.log_summary(self.log)
 
         ####### simple case (without symmetry) #######
@@ -321,12 +330,17 @@ class Amn():
         """Return rotation matrices and lattice shifts for projecting Wannier centers."""
         pos = self.projection_centers
         Rmat = self.rotmat()   # Rotation matrix
+        Rshift = self._lattice_shifts(Rmat, pos)
+        self._report_lattice_shifts(Rshift, pos)
+        return Rmat, Rshift, pos
 
-        # calculate Rshift (Rotated Wannier center R - corresponding Wannier center)
-        Rshift = np.zeros([self.sym.nsym, self.num_wann, 3])
+    def _lattice_shifts(self, Rmat, pos):
+        """Rshift[isym, n]: g x_n - x_m for the projections m that g turns projection
+        n into (a lattice vector)."""
+        Rshift = np.zeros([self.sym.nsym, Rmat.shape[1], 3])
         for isym in range(self.sym.nsym):
             #assert np.allclose( np.einsum("ab,cb->ac", Rmat[isym], Rmat[isym]), np.eye(Rmat.shape[1]) )  # Rmat is orthogonal
-            for iw in range(self.num_wann):
+            for iw in range(Rmat.shape[1]):
                 rpos = pos[ np.logical_not(Rmat[isym,:,iw] == 0) ]
                 if len(rpos) == 0:
                     # pw2wannier90 omits rotation matrices below 1e-10
@@ -346,10 +360,7 @@ class Amn():
                              "prefix.isym or prefix.nnkp are not consistent with the "
                              "symmetry operations")
         # exact lattice vectors: prefix.nnkp has the centers to 5 decimals only
-        Rshift = np.round(Rshift)
-
-        self._report_lattice_shifts(Rshift, pos)
-        return Rmat, Rshift, pos
+        return np.round(Rshift)
 
     def _report_lattice_shifts(self, Rshift, pos):
         """Log (debug) how many symmetry operations move a projection to another

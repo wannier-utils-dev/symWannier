@@ -9,6 +9,13 @@
   combinations, other local axes, any unitary matrix. The win file keeps
   ordinary projections; Amn and the symmetry of the projections follow the
   change, also for `-S`, `--dmn` and `--write-hr-irr` (#68).
+- Experimental: "site" lines of `--basis` (`symwannier wannierize -s / -S`)
+  make trial functions at any centre, also without an atom (bond centres,
+  empty Wyckoff positions), from the projections of an ordinary run: the
+  cluster around the centre is split into the representations of its site
+  group (double group with spin-orbit coupling) and the functions are chosen
+  by the target bands and the spread. They combine with the changes within
+  shells, e.g. 6 f functions of Ce in the cubic j states (#69).
 
 ### Changed
 

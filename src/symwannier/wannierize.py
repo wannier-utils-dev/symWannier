@@ -204,13 +204,37 @@ class Wannierize:
         self.basis_file = basis
         basis_change = None
         if basis is not None:
-            from symwannier.basis import read_basis
-            basis_change = read_basis(basis, self.nnkp, self.win, log=self.log)
+            from symwannier.basis import BasisChange, read_basis
+            if isinstance(basis, BasisChange):
+                basis_change, self.basis_file = basis, "(given)"
+            else:
+                basis_change = read_basis(basis, self.nnkp, self.win, log=self.log)
+        with self.time.clock("read eig"):
+            self.eig = Eig(prefix+"." + ext + "eig", sym=self.sym, log=self.log)
+        if basis_change is not None and basis_change.sites:
+            # functions at other centres: chosen from Amn in the projections of the run
+            if self.sym is None:
+                raise ValueError("{}: site lines need the symmetry (-s or -S)".format(basis))
+            from symwannier.site_functions import build_sites, compose
+            with self.time.clock("site functions"):
+                # the changes within shells of the file first, if any
+                shells = basis_change if basis_change.shells else None
+                plain = Amn(prefix+"." + ext + "amn", nnkp=self.nnkp, sym=self.sym, log=self.log,
+                            basis=shells)
+                labels = list(basis_change.labels)
+                for i, p in enumerate(self.nnkp.proj):
+                    if labels[i] is None:
+                        labels[i] = "l={} mr={}".format(p["l"], p["mr"])
+                sites = build_sites(basis_change.sites, plain, self.eig.eig, log=self.log,
+                                    spread=self._trial_spread, labels=labels)
+                basis_change = sites if shells is None else compose(shells, sites)
+                del plain
         with self.time.clock("read amn"):
             self.amn = Amn(prefix+"." + ext + "amn", nnkp=self.nnkp, sym=self.sym, log=self.log,
                            basis=basis_change)
-        with self.time.clock("read eig"):
-            self.eig = Eig(prefix+"." + ext + "eig", sym=self.sym, log=self.log)
+        if self.amn.num_wann != self.num_wann:
+            raise ValueError("the trial functions number {}, but num_wann = {} in {}.win"
+                             .format(self.amn.num_wann, self.num_wann, prefix))
         self.log.debug(f"Loaded Amn: shape={self.amn.amn.shape}, Eig: shape={self.eig.eig.shape}")
 
         # the expansion cannot reproduce a band whose degenerate multiplet is cut by
@@ -673,6 +697,26 @@ class Wannierize:
                     self.Umat[:,n,n] = 1
                 self.mmn1 = self.mmn0
                 self.mmn = self.mmn1
+
+    def _trial_spread(self, cols, centres):
+        """Omega of the trial functions whose projections on the bands are cols
+        [nk, num_bands, nfunc] (the whole mesh), orthonormalized as Amn.Umat does
+        (U = A (A^dagger A)^(-1/2)), with guiding centres centres (crystal): how
+        site_functions compares combinations of the projections."""
+        a = self.kd.local(cols)
+        u, _, vh = np.linalg.svd(a, full_matrices=False)
+        umat = u @ vh
+        mnn = np.einsum("kbnn->kbn", self.update_Mmn_by_Umat(self.mmn0, umat), optimize=True)
+        # every rank takes the same branch: the collective sums follow
+        if self.kd.sum(float(mnn.size > 0 and np.min(np.abs(mnn)) < 1e-10)) > 0:
+            return np.inf
+        pred = - np.einsum("ba,na->bn", self.bvec, np.asarray(centres) @ self.nnkp.a, optimize=True)
+        imln = pred[None, :, :] + np.log(mnn * np.exp(-1j * pred)[None, :, :]).imag
+        r = -1 / self.nk * self.kd.sum(np.einsum("b,ba,kbn->na", self.wb, self.bvec, imln, optimize=True))
+        r2a = np.sum(self.wb) * self.nk - self.kd.sum(np.einsum("b,kbn->n", self.wb, np.abs(mnn) ** 2, optimize=True))
+        r2b = self.kd.sum(np.einsum("b,kbn->n", self.wb, imln ** 2, optimize=True))
+        r2 = (r2a + r2b).real / self.nk
+        return float(np.sum(r2 - np.sum(r.real ** 2, axis=1)))
 
     def _setup_guide_centres(self):
         """Set the centers that choose the branch of Im ln M_nn.
