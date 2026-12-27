@@ -78,7 +78,7 @@ def irr_link(sym, nnkp, bvec_equiv, ikf, ibf):
 class Mmn:
     """Reader for mmn files (overlap matrices between neighboring k-points)."""
 
-    def __init__(self, file_mmn, nnkp, sym=None, log=None, kd=None):
+    def __init__(self, file_mmn, nnkp, sym=None, log=None, kd=None, expand=True):
         """Load Mmn data and set up k-space neighbor mappings.
 
         Parameters
@@ -95,6 +95,10 @@ class Mmn:
             Distribution of the k-points over MPI ranks. self.mmn then holds only
             this rank's block [kd.k0, kd.k1) of the full mesh, while kb2k still
             covers the whole mesh. Without it every k-point is held.
+        expand : bool, optional
+            With sym: if False, self.mmn is not built (None) and only the data of
+            the irreducible k-points is kept; expand() gives the overlaps of any
+            k-points of the full mesh. Default True.
         """
         self.log = log or logging.getLogger(__name__)
         if not self.log.handlers:
@@ -102,6 +106,7 @@ class Mmn:
         self.nnkp = nnkp
         self.sym = sym
         self.kd = kd if kd is not None else KDist(nnkp.nk)
+        self.mmn_irr = None   # kept only with sym and expand=False
 
         # Determine if immn based on file extension
         ibz = file_mmn.endswith(".immn")
@@ -111,7 +116,7 @@ class Mmn:
         with fp:
             self._read_mmn(fp, ibz)
 
-        self._mmn_full_klist()
+        self._mmn_full_klist(expand)
 
     def check_bands(self, eig=None, thr=1e-4, window=None, used=None):
         """Find the bands the symmetry expansion cannot reproduce.
@@ -160,8 +165,14 @@ class Mmn:
         kb2k_loc = kd.local(self.kb2k)
         dev_loc = np.zeros([kd.nk_loc, self.num_bands, self.num_bands])
         for ib in range(self.nb):
-            back = kd.plan(kb2k_loc[:, ib]).fetch(self.mmn[:, opp[ib], :, :])
-            dev_loc = np.maximum(dev_loc, np.abs(self.mmn[:, ib, :, :] - np.conj(back).transpose(0,2,1)))
+            if self.mmn is None:   # not expanded (expand=False): one b at a time
+                ks = range(kd.k0, kd.k1)
+                fwd = self.expand(ks, [ib])[:, 0]
+                back = self.expand(kb2k_loc[:, ib], [opp[ib]])[:, 0]
+            else:
+                fwd = self.mmn[:, ib, :, :]
+                back = kd.plan(kb2k_loc[:, ib]).fetch(self.mmn[:, opp[ib], :, :])
+            dev_loc = np.maximum(dev_loc, np.abs(fwd - np.conj(back).transpose(0,2,1)))
 
         n_loc = np.full([kd.nk_loc], self.num_bands, dtype=int)
         for il in range(kd.nk_loc):
@@ -250,6 +261,44 @@ class Mmn:
         self.log.warning("%s", "\n".join(lines))
         return n_bands, e_max
 
+    def expand(self, iks, ibs=None):
+        """Overlaps of k-points of the full mesh, built from the irreducible ones.
+
+        Parameters
+        ----------
+        iks : sequence of int
+            Indices of the full mesh.
+        ibs : sequence of int, optional
+            Indices of the b-vectors. Default: all.
+
+        Returns
+        -------
+        ndarray, shape (len(iks), len(ibs), num_bands, num_bands)
+        """
+        if self.mmn_irr is None:
+            raise RuntimeError("expand() needs Mmn(..., expand=False)")
+        ibs = range(self.nb) if ibs is None else ibs
+        mmn = np.zeros([len(iks), len(ibs), self.num_bands, self.num_bands], dtype=complex)
+        for il, ikf in enumerate(iks):
+            for jb, ibf in enumerate(ibs):
+                lk = irr_link(self.sym, self.nnkp, self._bvec_equiv, ikf, ibf)
+                iki, ibi, isym = lk["iki"], lk["ibi"], lk["isym"]
+                ikbi_eq = self.sym.equiv[lk["ikbi"]]
+
+                if np.sum(np.abs(self.sym.repmat[ikbi_eq,isym,:,:])) < 1e-5:
+                    print(lk["ikbi"])
+                    print(ikbi_eq)
+
+                assert lk["ikbf"] == self.kb2k[ikf,ibf]
+                if lk["conj_b"]:
+                    mmn[il,jb,:,:] = np.einsum("mn,np->mp", self.mmn_irr[iki,ibi,:,:], np.conj(self.sym.repmat[ikbi_eq,isym,:,:]), optimize=True) * lk["factor"]
+                else:
+                    mmn[il,jb,:,:] = np.einsum("mn,np->mp", self.mmn_irr[iki,ibi,:,:], self.sym.repmat[ikbi_eq,isym,:,:], optimize=True) * lk["factor"]
+                if lk["conj_f"]:
+                    mmn[il,jb,:,:] = np.conj(mmn[il,jb,:,:])
+                mmn[il,jb,:,:] *= lk["phase"]
+        return mmn
+
     def write_mmn(self, file_mmn):
         """Write overlap matrices to file in wannier90 format."""
         if not self.kd.serial:
@@ -258,13 +307,15 @@ class Mmn:
             fp.write("Mmn created by mmn.py\n")
             fp.write("{} {} {}\n".format(self.num_bands, self.nk, self.nb))
             for ik, ib in itertools.product(range(self.nk), range(self.nb)):
+                if ib == 0:   # expand=False: one k-point at a time
+                    mmn_k = self.mmn[ik] if self.mmn is not None else self.expand([ik])[0]
                 k = self.sym.full_kpoints[ik]
                 b = self.nnkp.bvec_crys[ib]
                 ikb = self.kb2k[ik,ib]
                 g = k + b - self.sym.full_kpoints[ikb]
                 fp.write("{0}  {1}  {2[0]}  {2[1]}  {2[2]}\n".format(ik+1, ikb+1, np.round(g).astype("int")))
                 # loop order: m (column) outer, n (row) inner  ->  mmn[ik,ib].T.ravel()
-                mmn_kb = self.mmn[ik,ib,:,:].T.ravel()
+                mmn_kb = mmn_k[ib,:,:].T.ravel()
                 np.savetxt(fp, np.column_stack([mmn_kb.real, mmn_kb.imag]), fmt="%18.12f  %18.12f")
 
     def _read_mmn(self, fp, ibz):
@@ -327,7 +378,7 @@ class Mmn:
             data = flat.reshape(self.num_bands, self.num_bands, 2)
             self.mmn[ik-keep0,ib,:,:] = data[:,:,0].T + 1j * data[:,:,1].T
 
-    def _mmn_full_klist(self):
+    def _mmn_full_klist(self, expand=True):
         if self.sym is None:
             assert self.nks == self.nnkp.nk
         else:
@@ -386,34 +437,16 @@ class Mmn:
 
         ####### symmetrized case #######
         else:
-            mmn = np.zeros([self.kd.nk_loc, self.nb, self.num_bands, self.num_bands], dtype=complex)
-
-            bvec_equiv = self.sym.kpoint_equiv_info(self.nnkp.bvec_crys)
+            self.mmn_irr = self.mmn   # M(ki, b) of the irreducible k-points
+            self._bvec_equiv = self.sym.kpoint_equiv_info(self.nnkp.bvec_crys)
             for ikf, kf in enumerate(self.sym.full_kpoints):
-                if not self.kd.is_local(ikf):
-                    for ibf, bf in enumerate(self.nnkp.bvec_crys):
-                        self.kb2k[ikf,ibf] = self.sym.search_ik_full(kf + bf)
-                    continue
-                il = ikf - self.kd.k0
-                for ibf in range(self.nb):
-                    lk = irr_link(self.sym, self.nnkp, bvec_equiv, ikf, ibf)
-                    iki, ibi, isym = lk["iki"], lk["ibi"], lk["isym"]
-                    ikbi_eq = self.sym.equiv[lk["ikbi"]]
-
-                    if np.sum(np.abs(self.sym.repmat[ikbi_eq,isym,:,:])) < 1e-5:
-                        print(lk["ikbi"])
-                        print(ikbi_eq)
-
-                    self.kb2k[ikf,ibf] = lk["ikbf"]
-                    if lk["conj_b"]:
-                        mmn[il,ibf,:,:] = np.einsum("mn,np->mp", self.mmn[iki,ibi,:,:], np.conj(self.sym.repmat[ikbi_eq,isym,:,:]), optimize=True) * lk["factor"]
-                    else:
-                        mmn[il,ibf,:,:] = np.einsum("mn,np->mp", self.mmn[iki,ibi,:,:], self.sym.repmat[ikbi_eq,isym,:,:], optimize=True) * lk["factor"]
-                    if lk["conj_f"]:
-                        mmn[il,ibf,:,:] = np.conj(mmn[il,ibf,:,:])
-                    mmn[il,ibf,:,:] *= lk["phase"]
-
-            self.mmn = mmn
+                for ibf, bf in enumerate(self.nnkp.bvec_crys):
+                    self.kb2k[ikf,ibf] = self.sym.search_ik_full(kf + bf)
+            if expand:
+                self.mmn = self.expand(range(self.kd.k0, self.kd.k1))
+                self.mmn_irr = None
+            else:
+                self.mmn = None
 
         assert np.all( self.kb2k[:,:] >= 0 )  # check all kb2k is defined
 

@@ -67,6 +67,17 @@ evaluated on the full k-mesh instead (with a warning). The log says which one
 is used, and also shows the spread as a sum over the stars of the irreducible
 k-points, before and after the minimization.
 
+With ```-S -V``` the disentanglement that gives the starting subspace also works
+from the irreducible k-points: the Z matrix of a k-point is that of its
+irreducible k-point, and Omega_I is a sum over the stars. The overlaps of the
+full k-mesh, num_bands x num_bands for every link, are then not kept in memory;
+what still needs them on the full mesh (the checks against the full mesh, the
+spreads printed, the final U) builds them from the irreducible k-points a block
+of k-points at a time. If Omega_I from the irreducible k-points differs from
+that on the full k-mesh by more than 1e-8 Ang^2 (e.g. a degenerate multiplet cut
+by ```num_bands``` in the outer window), the disentanglement is repeated on the
+full k-mesh (with a warning), and so is anything that needs the overlaps there.
+
 The minimization stops when an L-BFGS-B run changes the spread by less than 1e-8
 Ang^2, or after ```num_iter``` iterations; ```--minimizer```, ```conv_tol``` and
 ```conv_window``` do not apply. With ```-S```, if the outer window holds bands
@@ -74,7 +85,8 @@ whose degenerate multiplet is cut by ```num_bands```, only the gauge is optimize
 (with a warning); lower ```dis_win_max``` or increase ```num_bands``` to optimize
 the subspace as well. ```-V``` runs on one MPI rank only. prefix.json records
 ```"variational": true```, and with ```-S``` ```"variational_ibz"``` says
-whether the spread was evaluated from the irreducible k-points.
+whether the spread was evaluated from the irreducible k-points, and
+```"disentanglement_ibz"``` whether the disentanglement was.
 
 ## Output
 

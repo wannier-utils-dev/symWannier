@@ -511,7 +511,7 @@ class Variational:
         self.link_start = np.concatenate([[0], np.cumsum(counts)[:-1]])
         self.wmat = wmat
         self.scal = scal
-        self.irr_mmn0 = np.ascontiguousarray(w.mmn0[self.iks2ik])
+        self.irr_mmn0 = np.ascontiguousarray(w.mmn0_at(self.iks2ik))
         self.irr_kb = np.ascontiguousarray(w.kb2k[self.iks2ik])
         self.log.info("variational: spread evaluated from %d irreducible k-points (%d links)",
                       self.nks, self.nks * nb)
@@ -554,9 +554,15 @@ class Variational:
             Contribution of each k-point, omega = sum_k gk / Nk.
         """
         w = self.w
-        mu = np.matmul(w.mmn0, Umat[w.kb2k[:, :], :, :])       # M0_kb U_k+b
-        mmn = np.matmul(_dag(Umat)[:, None, :, :], mu)          # R1_Eq.(61)
-        mnn = np.einsum("kbnn->kbn", mmn, optimize=True)
+        # one block if Wannierize holds mmn0; else M0 is built a block of k-points
+        # at a time, once for M_nn and once more for the gradient
+        blocks = w.mmn0_blocks()
+        mnn = np.zeros([self.nk, w.nb, self.nw], dtype=complex)
+        for ks in blocks:
+            m0 = w.mmn0 if w._mmn0 is not None else w.mmn0_at(range(ks.start, ks.stop))
+            mu = np.matmul(m0, Umat[w.kb2k[ks], :, :])               # M0_kb U_k+b
+            mmn = np.matmul(_dag(Umat[ks])[:, None, :, :], mu)       # R1_Eq.(61)
+            mnn[ks] = np.einsum("kbnn->kbn", mmn, optimize=True)
         w._assert_nonzero_mnn(mnn, "omega_and_grad")
         # on the branch of Wannierize.calc_omega (guiding centres); the gradient
         # does not depend on the branch
@@ -568,7 +574,13 @@ class Variational:
         omega = np.sum(gk)/self.nk
 
         coef = 4/self.nk * w.wb[None, :, None] * (-np.conj(mnn) - 1j*qn/mnn)
-        grad = np.einsum("kbn,kbmn->kmn", coef, mu, optimize=True)
+        if len(blocks) == 1:
+            grad = np.einsum("kbn,kbmn->kmn", coef, mu, optimize=True)
+            return omega, grad, gk
+        grad = np.zeros(Umat.shape, dtype=complex)
+        for ks in blocks:
+            mu = np.matmul(w.mmn0_at(range(ks.start, ks.stop)), Umat[w.kb2k[ks], :, :])
+            grad[ks] = np.einsum("kbn,kbmn->kmn", coef[ks], mu, optimize=True)
         return omega, grad, gk
 
     def omega_and_grad_irr(self, u_irr):
@@ -896,7 +908,7 @@ class Variational:
         else:
             w.Umat = np.matmul(vf, xf)
             umat = w.Umat
-        w.mmn = w.update_Mmn_by_Umat(w.mmn0, umat)
+        w.mmn = w.rotate_mmn0(umat)
         omega = w.calc_omega(w.mmn)
         if self.ibz:
             diff = abs(self.omega_and_grad_irr(np.matmul(v, x))[0] - omega)

@@ -248,6 +248,8 @@ def test_time_reversal_branch_of_expansion(setup_wann, material):
     with Amn.symmetrize_expand and the gradient with finite differences.
     """
     wann = setup_wann(material, lsite_sym=True)
+    # the overlaps follow the operations of the immn file: expand them first
+    wann.mmn0
     wann.sym.equiv_sym = _prefer_time_reversed_ops(wann.sym)
     var = Variational(wann)
     assert np.sum(var.conj_k) > 0
@@ -322,6 +324,7 @@ def test_default_json_says_not_variational(run_wannier):
         par = json.load(fp)["parameters"]
     assert par["variational"] is False and par["minimizer"] == "cg"
     assert par["variational_ibz"] is None
+    assert par["disentanglement_ibz"] is None
 
 
 def test_subspace_kept_symmetric_with_an_inconsistent_top_band(setup_wann):
@@ -465,3 +468,95 @@ def test_ibz_spreads_printed_during_the_minimization(run_wannier, monkeypatch):
     assert len(printed) >= 2
     for spread_sum, omega in printed:
         assert spread_sum == pytest.approx(omega, abs=1e-10)
+
+
+# -S -V without the overlaps of the full mesh in memory: the disentanglement from
+# the irreducible k-points, and the full-mesh overlaps built a block at a time
+
+def _run_dis(run_wannier, monkeypatch, material, irr):
+    """-S -V run; irr = False disentangles on the full k-mesh, as before."""
+    if not irr:
+        monkeypatch.setattr(Wannierize, "_setup_dis_irr", lambda self: None)
+    wann, workdir = run_wannier(material, lsite_sym=True, variational=True)
+    monkeypatch.undo()
+    return wann, workdir
+
+
+@pytest.mark.parametrize("material", ["graphene", "Sn", "Fe_atom_proj"])
+def test_disentanglement_from_the_irreducible_kpoints(run_wannier, monkeypatch, material):
+    """Omega_I and the final spread as on the full k-mesh, and the overlaps of the
+    full mesh are never held. Sn has a multiplet cut by num_bands in the outer
+    window, which leaves Omega_I 3e-9 from that on the full mesh; Fe has
+    time-reversed images and a frozen window that varies over the k-points."""
+    full, _ = _run_dis(run_wannier, monkeypatch, material, irr=False)
+    irr, workdir = _run_dis(run_wannier, monkeypatch, material, irr=True)
+    assert full.disentanglement_ibz is None and irr.disentanglement_ibz is True
+    assert irr._mmn0 is None
+    assert irr.dis_irr_diff < Wannierize.dis_irr_thr
+    assert irr._dis_history[-1][1] == pytest.approx(full._dis_history[-1][1], abs=1e-8)
+    assert np.sum(irr.spreads.real) == pytest.approx(np.sum(full.spreads.real), abs=1e-7)
+    with open(workdir / irr.file_json) as fp:
+        assert json.load(fp)["parameters"]["disentanglement_ibz"] is True
+
+
+def test_disentanglement_repeated_on_the_full_mesh(run_wannier, monkeypatch, caplog):
+    """Ni: a multiplet cut by num_bands puts Omega_I from the irreducible k-points
+    6e-5 away from that on the full mesh; the disentanglement is then repeated on
+    the full k-mesh and gives the result of the full mesh."""
+    full, _ = _run_dis(run_wannier, monkeypatch, "Ni_atom_proj", irr=False)
+    with caplog.at_level("WARNING"):
+        irr, _ = _run_dis(run_wannier, monkeypatch, "Ni_atom_proj", irr=True)
+    assert irr.disentanglement_ibz is False and irr.dis_irr_diff > Wannierize.dis_irr_thr
+    assert "the disentanglement is repeated on the full k-mesh" in caplog.text
+    assert irr._dis_history == full._dis_history
+    assert np.sum(irr.spreads.real) == pytest.approx(np.sum(full.spreads.real), abs=1e-12)
+
+
+@pytest.mark.parametrize("material", ["graphene", "Ni_atom_proj"])
+def test_mmn_expand_on_demand(test_data_dir, tmp_path, copy_inputs, material):
+    """Mmn(expand=False).expand gives the overlaps of Mmn() and check_bands the
+    same bands (Ni: multiplets cut by num_bands)."""
+    from symwannier.eig import Eig
+    from symwannier.mmn import Mmn
+    from symwannier.nnkp import Nnkp
+    from symwannier.sym import Sym
+    copy_inputs(material, tmp_path)
+    prefix = str(tmp_path / material)
+    nnkp = Nnkp(prefix + ".nnkp")
+    sym = Sym(file_sym=prefix + ".isym", nnkp=nnkp)
+    eig = Eig(prefix + ".ieig", sym=sym).eig
+    full = Mmn(prefix + ".immn", nnkp=nnkp, sym=sym)
+    lazy = Mmn(prefix + ".immn", nnkp=nnkp, sym=sym, expand=False)
+    assert lazy.mmn is None and full.mmn_irr is None
+    assert np.array_equal(lazy.kb2k, full.kb2k)
+    assert np.array_equal(lazy.expand(range(nnkp.nk)), full.mmn)
+    assert np.array_equal(lazy.expand([3, 1], [2]), full.mmn[[3, 1]][:, [2]])
+    n_full, e_full = full.check_bands(eig=eig)
+    n_lazy, e_lazy = lazy.check_bands(eig=eig)
+    assert np.array_equal(n_full, n_lazy) and e_full == e_lazy
+    with pytest.raises(RuntimeError):
+        full.expand([0])
+    lazy.write_mmn(str(tmp_path / "lazy.mmn"))
+    full.write_mmn(str(tmp_path / "full.mmn"))
+    assert (tmp_path / "lazy.mmn").read_text() == (tmp_path / "full.mmn").read_text()
+
+
+def test_blocks_of_the_full_mesh(setup_wann, monkeypatch):
+    """Without mmn0, the full-mesh spread, gradient and overlaps built a block of
+    k-points at a time equal those from mmn0."""
+    monkeypatch.setattr(Wannierize, "mmn0_block", 5)
+    wann = setup_wann("graphene", lsite_sym=True)
+    var = Variational(wann, ibz=False)
+    p = np.random.default_rng(5).standard_normal(var.size)*0.1
+    u = var._expand(var._irr_gauge_from_params(p)[0])
+    mmn0 = wann.mmn0
+    omega, grad, gk = var.omega_and_grad(u)
+    mmn = wann.rotate_mmn0(u)
+    wann.mmn0 = None
+    assert len(wann.mmn0_blocks()) > 1
+    omega_b, grad_b, gk_b = var.omega_and_grad(u)
+    assert omega_b == pytest.approx(omega, abs=1e-12)
+    assert np.allclose(grad_b, grad, atol=1e-12) and np.allclose(gk_b, gk, atol=1e-12)
+    assert np.allclose(wann.rotate_mmn0(u), mmn, atol=1e-13)
+    assert wann._mmn0 is None
+    assert np.array_equal(wann.mmn0, mmn0)
