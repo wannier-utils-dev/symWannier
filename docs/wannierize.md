@@ -53,10 +53,19 @@ see below) is not removed by the steps; the final symmetrization, the same as
 in the two-step ```-S```, reduces it but need not remove it, and can change the
 spread slightly. The restriction
 to the irreducible k-points and the symmetry constraint follow J. Qiao,
-G. Cistaro and N. Marzari, arXiv:2612.38492 (2026); the spread itself is
-evaluated on the full k-mesh. The log also shows the spread
-as a sum over the stars of the irreducible k-points, before and after the
-minimization.
+G. Cistaro and N. Marzari, arXiv:2612.38492 (2026). So does the evaluation of
+the spread and its gradient: the products with the bands are formed only on the
+links (k, b) of the irreducible k-points, and the overlaps of the other k-points
+are rebuilt from them in the space of the Wannier functions (their Eq. (S72)),
+which is exact for a symmetry-adapted gauge. A point at which a diagonal overlap
+lies on the branch cut of its logarithm (symmetry can put it there, and the
+rebuilt and the full-mesh values may then take different branches) is evaluated
+on the full k-mesh. If the starting gauge is not
+symmetry adapted (e.g. from a cut multiplet), so that this gives a spread
+different from that on the full k-mesh by more than 1e-8 Ang^2, the spread is
+evaluated on the full k-mesh instead (with a warning). The log says which one
+is used, and also shows the spread as a sum over the stars of the irreducible
+k-points, before and after the minimization.
 
 The minimization stops when an L-BFGS-B run changes the spread by less than 1e-8
 Ang^2, or after ```num_iter``` iterations; ```--minimizer```, ```conv_tol``` and
@@ -64,7 +73,8 @@ Ang^2, or after ```num_iter``` iterations; ```--minimizer```, ```conv_tol``` and
 whose degenerate multiplet is cut by ```num_bands```, only the gauge is optimized
 (with a warning); lower ```dis_win_max``` or increase ```num_bands``` to optimize
 the subspace as well. ```-V``` runs on one MPI rank only. prefix.json records
-```"variational": true```.
+```"variational": true```, and with ```-S``` ```"variational_ibz"``` says
+whether the spread was evaluated from the irreducible k-points.
 
 ## Output
 

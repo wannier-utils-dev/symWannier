@@ -12,7 +12,11 @@
  the spread is written as a sum over the stars of the irreducible k-points. The
  variational formulation restricted to the irreducible k-points and the symmetry
  constraint (the generators projected onto the commutant of the little group) follow
- the formulation of R5.
+ the formulation of R5. The spread and its gradient are then evaluated from the
+ irreducible k-points as in R5_Sec.S6.3-S6.4: the overlaps U^dagger M U are formed
+ only on the links (k_irr, b), and the diagonals on the full mesh are rebuilt from
+ them in the Wannier space (R5_Eq.(S72)), which is exact for a symmetry-adapted
+ gauge.
 
  Experimental. The k-points are not distributed over MPI ranks (Wannierize refuses
  variational=True with more than one rank).
@@ -27,6 +31,8 @@
 
 import numpy as np
 import scipy.optimize
+
+from symwannier.mmn import irr_link
 
 
 def _dag(a):
@@ -153,12 +159,29 @@ class Variational:
         together with the unitary part X.  If False, only X is optimized.
     log : logging.Logger, optional
         Logger to use; defaults to the logger of ``wann``.
+    ibz : bool, optional
+        If True the spread and its gradient are evaluated from the links of the
+        irreducible k-points (R5_Sec.S6.3); needs ``site_sym``. If False they are
+        evaluated on the full k-mesh. Default (None): from the irreducible
+        k-points with ``site_sym``, unless they do not give the full-mesh spread
+        of the starting gauge (see ``ibz_thr``), e.g. when the starting gauge is
+        not symmetry adapted.
     """
 
     # the minimization stops when an L-BFGS-B run changes Omega by less than this (Ang^2)
     omega_thr = 1e-8
+    # the evaluation from the irreducible k-points is exact for a symmetry-adapted
+    # gauge only; it is used when it gives the full-mesh spread of the starting
+    # gauge to this accuracy (Ang^2)
+    ibz_thr = 1e-8
+    # Im ln M_nn jumps by 2 pi at the branch cut; symmetry can put M_nn on it, where
+    # the rebuilt and the full-mesh M_nn (equal to ~1e-8) may fall on different
+    # sides. Points with an M_nn this close to the cut (rad) are evaluated on the
+    # full k-mesh, so that the objective is that of the full mesh.
+    cut_thr = 1e-6
 
-    def __init__(self, wann, use_irr=None, site_sym=None, optimize_subspace=True, log=None):
+    def __init__(self, wann, use_irr=None, site_sym=None, optimize_subspace=True, log=None,
+                 ibz=None):
         self.w = wann
         if wann.kd.size > 1:
             raise ValueError("the variational minimization does not distribute the k-points "
@@ -190,6 +213,7 @@ class Variational:
             self._init_expand()
         if self.site_sym:
             self._init_gk_projectors()
+        self._init_ibz(ibz)
 
         # the last parameters evaluated, with their gauge and gradient norm, so that
         # the accepted point of the line search need not be evaluated again
@@ -408,6 +432,90 @@ class Variational:
             self._disable_subspace()
             self.gk_dmat = None
 
+    def _init_ibz(self, ibz):
+        """Choose where the spread is evaluated and set up the links of the irr. k."""
+        if ibz and not self.site_sym:
+            raise ValueError("the evaluation from the irreducible k-points needs the "
+                             "site-symmetry constraint")
+        self.ibz = self.site_sym if ibz is None else bool(ibz)
+        self.ibz_diff = None
+        self.near_cut = False
+        self.n_near_cut = 0
+        if not self.ibz:
+            return
+        ident = self.tmat[self.iks2ik]
+        if np.any(self.conj_k[self.iks2ik]) or not np.allclose(ident, np.eye(self.nw)):
+            if ibz:
+                raise ValueError("the irreducible k-points are not their own images")
+            self.log.warning("the irreducible k-points are not their own images, so the "
+                             "spread is evaluated on the full k-mesh")
+            self.ibz = False
+            return
+        self._init_irr_links()
+        u0 = np.matmul(self.V0, self.X0)
+        self.ibz_diff = abs(self.omega_and_grad_irr(u0)[0] - self.omega_and_grad(self._expand(u0))[0])
+        self.log.info("variational: starting spread from the irreducible k-points - on the "
+                      "full mesh = %.1e Ang^2", self.ibz_diff)
+        if ibz is None and self.ibz_diff > self.ibz_thr:
+            self.log.warning(
+                "the spread from the irreducible k-points differs from that on the full "
+                "k-mesh by %.1e Ang^2 for the starting gauge (not symmetry adapted), so "
+                "the spread is evaluated on the full k-mesh", self.ibz_diff)
+            self.ibz = False
+
+    def _init_irr_links(self):
+        """Precompute the reconstruction of the full-mesh overlaps (R5_Eq.(S72)).
+
+        For a symmetry-adapted gauge, with M~ = U^dagger M U,
+
+            M~(kf,bf) = s C_f[ T(kf)^dagger M~(ki,bi) W(kf,bf) ],
+
+        where (ki,bi) is the link of the irreducible k-point from which M(kf,bf) is
+        built (``mmn.irr_link``), T the expansion matrices of ``_init_expand``, s the
+        double-group sign and phase of that construction, and
+
+            W = C_b[ T(ki+bi)^-1 C_h[T_h^-1 T(kf+bf)] ],
+
+        T_h the rotation matrix of the operation h at kb (with its phase), from the
+        condition U(kb) = d_h C_h[U(kb) T_h] of the little group.
+        """
+        w, sym = self.w, self.w.sym
+        nb, nw = w.nnkp.nb, self.nw
+        Rmat, Rshift, _ = w.amn.projection_sym_mat()
+        bvec_equiv = sym.kpoint_equiv_info(w.nnkp.bvec_crys)
+        tinv = np.linalg.inv(self.tmat)
+        link = np.zeros([self.nk, nb], dtype=int)
+        wmat = np.zeros([self.nk, nb, nw, nw], dtype=complex)
+        scal = np.zeros([self.nk, nb], dtype=complex)
+        for ikf in range(self.nk):
+            for ibf in range(nb):
+                lk = irr_link(sym, w.nnkp, bvec_equiv, ikf, ibf)
+                if lk["ikbf"] != w.kb2k[ikf, ibf]:
+                    raise ValueError("inconsistent k+b at k-point {}".format(ikf + 1))
+                kb = sym.irr_kpoints[sym.equiv[lk["ikbi"]]]
+                h = lk["isym"]
+                th = Rmat[h, :, :] * np.exp(-1j * 2*np.pi * np.einsum("a,na->n", kb, Rshift[h, :, :]))[None, :]
+                x = np.matmul(np.linalg.inv(th), self.tmat[lk["ikbf"]])
+                if lk["conj_h"]:
+                    x = np.conj(x)
+                x = np.matmul(tinv[lk["ikbi"]], x)
+                wmat[ikf, ibf] = np.conj(x) if lk["conj_b"] else x
+                scal[ikf, ibf] = (np.conj(lk["factor"]) if lk["conj_f"] else lk["factor"]) * lk["phase"]
+                link[ikf, ibf] = lk["iki"] * nb + lk["ibi"]
+        order = np.argsort(link.ravel(), kind="stable")
+        counts = np.bincount(link.ravel(), minlength=self.nks * nb)
+        if np.any(counts == 0):
+            raise ValueError("some links of the irreducible k-points are not used")
+        self.link = link
+        self.link_order = order
+        self.link_start = np.concatenate([[0], np.cumsum(counts)[:-1]])
+        self.wmat = wmat
+        self.scal = scal
+        self.irr_mmn0 = np.ascontiguousarray(w.mmn0[self.iks2ik])
+        self.irr_kb = np.ascontiguousarray(w.kb2k[self.iks2ik])
+        self.log.info("variational: spread evaluated from %d irreducible k-points (%d links)",
+                      self.nks, self.nks * nb)
+
     def _disable_subspace(self):
         """Optimize the unitary part only."""
         self.has_Y = False
@@ -462,6 +570,82 @@ class Variational:
         coef = 4/self.nk * w.wb[None, :, None] * (-np.conj(mnn) - 1j*qn/mnn)
         grad = np.einsum("kbn,kbmn->kmn", coef, mu, optimize=True)
         return omega, grad, gk
+
+    def omega_and_grad_irr(self, u_irr):
+        """Total spread and its gradient from the links of the irreducible k-points.
+
+        R5_Sec.S6.3-S6.4. The products with the bands are formed on the links
+        (ki, bi) only, M~(ki,bi) = U(ki)^dagger M0(ki,bi) U(ki+bi); the diagonals of
+        M~ on the full mesh follow from them by ``_init_irr_links``, and Omega is
+        then evaluated as in ``omega_and_grad``. The gradient with respect to the
+        diagonals is pulled back to the links (R5_Eq.(S75)) and then to the gauge
+        at both ends of each link (R5_Eq.(S76)). For a symmetry-adapted gauge the
+        spread equals that of ``omega_and_grad`` and the gradient equals its
+        ``_reduce``-d gradient after the projection onto the commutant.
+
+        Parameters
+        ----------
+        u_irr : ndarray, shape (nks, num_bands, num_wann)
+            Gauge matrices at the irreducible k-points.
+
+        Returns
+        -------
+        omega : float
+            Total spread.
+        grad : ndarray, shape (nks, num_bands, num_wann)
+            Gradient with respect to u_irr (convention of ``omega_and_grad``).
+        parts : tuple of float
+            (Omega_I, Omega_D, Omega_OD).
+        """
+        w = self.w
+        nks, nb, nw = self.nks, self.irr_kb.shape[1], self.nw
+        kb = self.irr_kb
+        ub = np.matmul(u_irr[self.equiv[kb]], self.tmat[kb])         # U(ki+bi)
+        cb = self.conj_k[kb]
+        ub[cb] = np.conj(ub[cb])
+        mu = np.matmul(self.irr_mmn0, ub)                            # M0 U(ki+bi)
+        mi = np.matmul(_dag(u_irr)[:, None, :, :], mu)               # M~(ki,bi)
+
+        # the diagonals on the full mesh, R5_Eq.(S73)
+        x = mi.reshape(nks*nb, nw, nw)[self.link]
+        ax = np.matmul(_dag(self.tmat)[:, None, :, :], x)
+        mnn = np.einsum("kbnm,kbmn->kbn", ax, self.wmat, optimize=True)
+        mnn[self.conj_k] = np.conj(mnn[self.conj_k])
+        mnn *= self.scal[:, :, None]
+
+        w._assert_nonzero_mnn(mnn, "omega_and_grad_irr")
+        imlnmnn = w._imln_mnn(mnn)
+        rel = imlnmnn
+        if w.guide_centres is not None:
+            rel = imlnmnn + np.einsum("ba,na->bn", w.bvec, w.guide_centres, optimize=True)[None, :, :]
+        self.near_cut = bool(np.any(np.pi - np.abs(rel) < self.cut_thr))
+        r = -1/self.nk * np.einsum("b,ba,kbn->na", w.wb, w.bvec, imlnmnn, optimize=True)
+        qn = imlnmnn + np.einsum("ba,na->bn", w.bvec, r, optimize=True)[None, :, :]
+        omega = np.einsum("b,kbn->", w.wb, 1 - np.abs(mnn)**2 + qn**2, optimize=True)/self.nk
+
+        # the three parts; |M~|_F^2 is the same at the nk/nks images of a link
+        fro = np.einsum("kbmn->kb", np.abs(mi)**2, optimize=True)
+        fro_sum = np.einsum("b,k,kb->", w.wb, self.star_size, fro, optimize=True)
+        omega_i = (np.sum(w.wb) * nw * self.nk - fro_sum)/self.nk
+        omega_od = (fro_sum - np.einsum("b,kbn->", w.wb, np.abs(mnn)**2, optimize=True))/self.nk
+        omega_d = np.einsum("b,kbn->", w.wb, qn**2, optimize=True)/self.nk
+
+        # d Omega = Re sum conj(g) d mnn with g = conj(coef)/2 (see omega_and_grad),
+        # pulled back to the links: d M~(ki,bi) gets T(kf) C_f[conj(s) g] W^dagger
+        coef = 4/self.nk * w.wb[None, :, None] * (-np.conj(mnn) - 1j*qn/mnn)
+        gy = np.conj(self.scal)[:, :, None] * np.conj(coef)/2
+        gy[self.conj_k] = np.conj(gy[self.conj_k])
+        gx = np.matmul(self.tmat[:, None, :, :] * gy[:, :, None, :], _dag(self.wmat))
+        gx = np.add.reduceat(gx.reshape(-1, nw, nw)[self.link_order], self.link_start, axis=0)
+        gx = gx.reshape(nks, nb, nw, nw)
+
+        # the gauge at both ends of the links, R5_Eq.(S76)
+        grad = np.einsum("kbmp,kbnp->kmn", mu, np.conj(gx), optimize=True)
+        gub = np.matmul(np.matmul(_dag(self.irr_mmn0), u_irr[:, None, :, :]), gx)
+        gub[cb] = np.conj(gub[cb])
+        gub = np.matmul(gub, _dag(self.tmat[kb]))
+        np.add.at(grad, self.equiv[kb], gub)
+        return omega, grad, (omega_i, omega_d, omega_od)
 
     def star_table(self, Umat):
         """Spread written as a sum over the stars of the irreducible k-points.
@@ -556,6 +740,11 @@ class Variational:
 
     def _gauge_from_params(self, p):
         """Build the full-BZ gauge and keep the intermediates for the gradient."""
+        u_irr, cache = self._irr_gauge_from_params(p)
+        return self._expand(u_irr), cache
+
+    def _irr_gauge_from_params(self, p):
+        """Build the gauge of the independent k-points (and the intermediates)."""
         px, py = self._split(p)
         ax = self._project_x(self.parX.unpack(px))
         qx = cayley(ax)
@@ -569,13 +758,19 @@ class Variational:
             ay, qy, v = None, None, self.V0
         u_irr = np.matmul(v, x)
         cache = dict(ax=ax, ay=ay, x=x, v=v)
-        return self._expand(u_irr), cache
+        return u_irr, cache
 
     def fun(self, p):
         """Objective and gradient for scipy.optimize.minimize (jac=True)."""
-        u, cache = self._gauge_from_params(p)
-        omega, grad, _ = self.omega_and_grad(u)
-        g_irr = self._reduce(grad)
+        u_irr, cache = self._irr_gauge_from_params(p)
+        if self.ibz:
+            omega, g_irr, parts = self.omega_and_grad_irr(u_irr)
+        if self.ibz and self.near_cut:
+            self.n_near_cut += 1
+        if not self.ibz or self.near_cut:
+            omega, grad, _ = self.omega_and_grad(self._expand(u_irr))
+            g_irr = self._reduce(grad)
+            parts = None
 
         # X = X0 cayley(Ax)
         gqx = np.matmul(_dag(self.X0), np.matmul(_dag(cache["v"]), g_irr))
@@ -588,7 +783,7 @@ class Variational:
             gqy = np.matmul(self._gather_rows(gv), _dag(self.V0n))
             gay = self._project_y(cayley_grad(cache["ay"], gqy))
             gp = np.concatenate([gp, self.parY.pack_grad(gay)])
-        self._last = (p.tobytes(), u, omega, np.linalg.norm(gp))
+        self._last = (p.tobytes(), u_irr, omega, np.linalg.norm(gp), parts)
         return omega, gp
 
     #
@@ -608,9 +803,11 @@ class Variational:
         num_iter : int
             Maximum total number of L-BFGS-B iterations.
         callback : callable, optional
-            Called after every iteration as callback(iteration, Umat, gradient):
-            the iteration from 1, the gauge on the full k-mesh and the norm of the
-            gradient with respect to the real parameters.
+            Called after every iteration as callback(iteration, Umat, gradient,
+            parts): the iteration from 1, the gauge on the full k-mesh, the norm of
+            the gradient with respect to the real parameters, and with ``ibz``
+            (Omega, Omega_I, Omega_D, Omega_OD) from the irreducible k-points
+            (None otherwise).
         ftol : float, optional
             Relative tolerance of L-BFGS-B (default: ``omega_thr`` * 1e-2).
         max_outer : int, optional
@@ -640,12 +837,12 @@ class Variational:
                 niter += 1
                 if callback is None:
                     return
-                if self._last is not None and self._last[0] == xk.tobytes():
-                    u, gnorm = self._last[1], self._last[3]
-                else:
-                    u = self._gauge_from_params(xk)[0]
-                    gnorm = np.linalg.norm(self.fun(xk)[1])
-                callback(niter, u, gnorm)
+                if self._last is None or self._last[0] != xk.tobytes():
+                    self.fun(xk)
+                _, u_irr, omega_k, gnorm, parts = self._last
+                if parts is not None:
+                    parts = (omega_k,) + tuple(parts)
+                callback(niter, self._expand(u_irr), gnorm, parts)
 
             res = scipy.optimize.minimize(
                 self.fun, p0, jac=True, method="L-BFGS-B", callback=step,
@@ -664,6 +861,9 @@ class Variational:
             if abs(omega - omega_prev) < self.omega_thr:
                 status = "converged"
                 break
+        if self.n_near_cut:
+            self.log.info("variational: %d evaluations with an M_nn at the branch cut of "
+                          "Im ln were done on the full k-mesh", self.n_near_cut)
         return status, niter
 
     def _anchor(self, p):
@@ -697,4 +897,12 @@ class Variational:
             w.Umat = np.matmul(vf, xf)
             umat = w.Umat
         w.mmn = w.update_Mmn_by_Umat(w.mmn0, umat)
-        return w.calc_omega(w.mmn)
+        omega = w.calc_omega(w.mmn)
+        if self.ibz:
+            diff = abs(self.omega_and_grad_irr(np.matmul(v, x))[0] - omega)
+            self.log.info("variational: final spread from the irreducible k-points - on the "
+                          "full mesh = %.1e Ang^2", diff)
+            if diff > self.ibz_thr:
+                self.log.warning("the final spread from the irreducible k-points differs from "
+                                 "that on the full k-mesh by %.1e Ang^2", diff)
+        return omega
