@@ -30,6 +30,37 @@ disentanglement stops when delta has been below ```dis_conv_tol``` (1e-10) for
 ```conv_window``` and ```dis_conv_window``` are those of wannier90; the gradient
 criterion is specific to symWannier.
 
+## Variational minimization (experimental)
+
+By default the spread is minimized in two steps, as in wannier90: the
+disentanglement chooses the subspace that minimizes Omega_I, and the gauge within
+it then minimizes Omega_D + Omega_OD. With ```-V``` (```--variational```) the total
+spread is minimized directly over the subspace and the gauge together, U(k) =
+V(k) X(k) with the frozen bands kept in V(k), following A. Damle, A. Levitt and
+L. Lin, Multiscale Model. Simul. 17, 167 (2019). The analytic gradient is used
+with L-BFGS-B (scipy) on a Cayley parametrization of the unitary matrices. The
+starting point is the result of the disentanglement and the projections, as in
+the two-step minimization.
+```
+symwannier wannierize -s -V prefix
+symwannier wannierize -S -V prefix
+```
+With ```-S```, the independent variables are the matrices at the irreducible
+k-points only; the other k-points follow by symmetry, and the generators are
+projected onto the commutant of the little group, so that the Wannier functions
+stay symmetry adapted throughout. This follows the formulation of J. Qiao,
+G. Cistaro and N. Marzari, arXiv:2612.38492 (2026). The log also shows the spread
+as a sum over the stars of the irreducible k-points, before and after the
+minimization.
+
+The minimization stops when an L-BFGS-B run changes the spread by less than 1e-8
+Ang^2, or after ```num_iter``` iterations; ```--minimizer```, ```conv_tol``` and
+```conv_window``` do not apply. With ```-S```, if the outer window holds bands
+whose degenerate multiplet is cut by ```num_bands```, only the gauge is optimized
+(with a warning); lower ```dis_win_max``` or increase ```num_bands``` to optimize
+the subspace as well. ```-V``` runs on one MPI rank only. prefix.json records
+```"variational": true```.
+
 ## Output
 
 The output files have wannier90's names and formats and are written to

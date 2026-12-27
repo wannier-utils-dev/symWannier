@@ -40,6 +40,7 @@ def run_wannier(copy_inputs, tmp_path):
         num_iter=None,
         dis_froz_proj: bool = False,
         win_extra: str = "",
+        variational: bool = False,
     ):
         copy_inputs(material, tmp_path, dis_froz_proj=dis_froz_proj)
         if win_extra:
@@ -52,6 +53,7 @@ def run_wannier(copy_inputs, tmp_path):
                 prefix=material,
                 lsym=lsym,
                 lsite_sym=lsite_sym,
+                variational=variational,
             )
             if num_iter is not None:
                 wann.win.num_iter = num_iter
