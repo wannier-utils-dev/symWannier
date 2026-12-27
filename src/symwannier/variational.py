@@ -40,6 +40,64 @@ def _dag(a):
     return np.conj(a).swapaxes(-1, -2)
 
 
+def _sparse_cols(a):
+    """The nonzero entries of the columns of a batch of matrices.
+
+    The symmetry matrices (rotations of the projections, representation matrices
+    of the bands) have a few nonzero entries in each column. Every nonzero entry
+    is kept, so products with them are exact.
+
+    Returns
+    -------
+    idx, val : ndarray, shape (..., c, n)
+        a[..., idx[..., r, j], j] = val[..., r, j] for the c entries of column j,
+        c the largest number of nonzero entries of a column; padded with val = 0.
+    cnt : ndarray[int], shape (..., n)
+        Number of nonzero entries of each column.
+    """
+    nz = a != 0
+    cnt = np.sum(nz, axis=-2)
+    c = max(int(np.max(cnt)), 1)
+    idx = np.argsort(~nz, axis=-2, kind="stable")[..., :c, :]
+    return idx, np.take_along_axis(a, idx, axis=-2), cnt
+
+
+def _sandwich(a, rows, conj, wght):
+    """sum_h wght_h D_h C_h[A] D_h^dagger with D_h sparse by rows.
+
+    Parameters
+    ----------
+    a : ndarray, shape (nk, n, n)
+    rows : tuple
+        ``_sparse_cols`` of D_h^T, (idx, val, cnt) of shapes (nk, nh, c, n) and
+        (nk, nh, n): row i of D_h has val[r, i] at column idx[r, i].
+    conj : ndarray[bool], shape (nk, nh)
+        C_h: complex conjugation (antiunitary operations).
+    wght : ndarray, shape (nk, nh)
+    """
+    idx, val, cnt = rows
+    nk, nh, c, n = idx.shape
+    k = np.arange(nk)[:, None, None]
+    # Y = D C[A]: row i of Y is sum_r val[r, i] C[A][idx[r, i], :]; the first
+    # entry of every row, then the few rows with more
+    y = a[k, idx[:, :, 0, :], :]
+    y[conj] = np.conj(y[conj])
+    y *= val[:, :, 0, :, None]
+    for r in range(1, c):
+        kk, hh, ii = np.nonzero(cnt > r)
+        g = a[kk, idx[kk, hh, r, ii], :]
+        cj = conj[kk, hh]
+        g[cj] = np.conj(g[cj])
+        y[kk, hh, ii, :] += val[kk, hh, r, ii, None] * g
+    # Z = Y D^dagger: column j of Z is sum_r conj(val[r, j]) Y[:, idx[r, j]]
+    h = np.arange(nh)[None, :, None]
+    z = y.swapaxes(-1, -2)[k, h, idx[:, :, 0, :], :].swapaxes(-1, -2) * np.conj(val[:, :, 0, None, :])
+    for r in range(1, c):
+        kk, hh, jj = np.nonzero(cnt > r)
+        z[kk, hh, :, jj] += np.conj(val[kk, hh, r, jj, None]) * y[kk, hh, :, idx[kk, hh, r, jj]]
+    return np.einsum("kh,khmn->kmn", wght, z, optimize=True)
+
+
 def cayley(a):
     """Cayley transform Q = (1 - A/2)^-1 (1 + A/2).
 
@@ -368,6 +426,10 @@ class Variational:
         self.gk_dmat = dmat
         self.gk_conj = gconj
         self.gk_wght = gwght
+        # the rows of S_h^dagger and of D_h, for _sandwich
+        idx, val, cnt = _sparse_cols(smat)
+        self.gk_srows = (idx, np.conj(val), cnt)
+        self.gk_drows = None if dmat is None else _sparse_cols(dmat.swapaxes(-1, -2))
         self._check_gk_projectors()
         if self.has_Y:
             self._check_y_projector()
@@ -502,17 +564,22 @@ class Variational:
                 wmat[ikf, ibf] = np.conj(x) if lk["conj_b"] else x
                 scal[ikf, ibf] = (np.conj(lk["factor"]) if lk["conj_f"] else lk["factor"]) * lk["phase"]
                 link[ikf, ibf] = lk["iki"] * nb + lk["ibi"]
-        order = np.argsort(link.ravel(), kind="stable")
         counts = np.bincount(link.ravel(), minlength=self.nks * nb)
         if np.any(counts == 0):
             raise ValueError("some links of the irreducible k-points are not used")
         self.link = link
-        self.link_order = order
-        self.link_start = np.concatenate([[0], np.cumsum(counts)[:-1]])
-        self.wmat = wmat
+        # T and W by their nonzero entries (block monomial: a few per column)
+        self.tcols = _sparse_cols(self.tmat)[:2]
+        self.wcols = _sparse_cols(wmat)[:2]
         self.scal = scal
         self.irr_mmn0 = np.ascontiguousarray(w.mmn0_at(self.iks2ik))
         self.irr_kb = np.ascontiguousarray(w.kb2k[self.iks2ik])
+        # the irreducible k-points of the ends k+b of the links, for the gradient
+        ends = self.equiv[self.irr_kb].ravel()
+        cnt = np.bincount(ends, minlength=self.nks)
+        self.kb_order = np.argsort(ends, kind="stable")
+        self.kb_present = np.flatnonzero(cnt)
+        self.kb_start = np.concatenate([[0], np.cumsum(cnt)[:-1]])[self.kb_present]
         self.log.info("variational: spread evaluated from %d irreducible k-points (%d links)",
                       self.nks, self.nks * nb)
 
@@ -618,15 +685,18 @@ class Variational:
         mu = np.matmul(self.irr_mmn0, ub)                            # M0 U(ki+bi)
         mi = np.matmul(_dag(u_irr)[:, None, :, :], mu)               # M~(ki,bi)
 
-        # the diagonals on the full mesh, R5_Eq.(S73)
-        x = mi.reshape(nks*nb, nw, nw)[self.link]
-        ax = np.matmul(_dag(self.tmat)[:, None, :, :], x)
-        mnn = np.einsum("kbnm,kbmn->kbn", ax, self.wmat, optimize=True)
+        # the diagonals on the full mesh, R5_Eq.(S73):
+        # (T^dagger M~ W)_nn = sum_ij conj(T[ti, n]) M~[ti, wj] W[wj, n]
+        ti, tv = self.tcols                     # (nk, ct, nw)
+        wi, wv = self.wcols                     # (nk, nb, cw, nw)
+        lk = self.link[:, :, None, None, None]
+        x = mi.reshape(nks*nb, nw, nw)[lk, ti[:, None, :, None, :], wi[:, :, None, :, :]]
+        mnn = np.einsum("kin,kbijn,kbjn->kbn", np.conj(tv), x, wv, optimize=True)
         mnn[self.conj_k] = np.conj(mnn[self.conj_k])
         mnn *= self.scal[:, :, None]
 
         w._assert_nonzero_mnn(mnn, "omega_and_grad_irr")
-        imlnmnn = w._imln_mnn(mnn)
+        imlnmnn = self._imln(mnn)
         rel = imlnmnn
         if w.guide_centres is not None:
             rel = imlnmnn + np.einsum("ba,na->bn", w.bvec, w.guide_centres, optimize=True)[None, :, :]
@@ -647,8 +717,13 @@ class Variational:
         coef = 4/self.nk * w.wb[None, :, None] * (-np.conj(mnn) - 1j*qn/mnn)
         gy = np.conj(self.scal)[:, :, None] * np.conj(coef)/2
         gy[self.conj_k] = np.conj(gy[self.conj_k])
-        gx = np.matmul(self.tmat[:, None, :, :] * gy[:, :, None, :], _dag(self.wmat))
-        gx = np.add.reduceat(gx.reshape(-1, nw, nw)[self.link_order], self.link_start, axis=0)
+        # T diag(gy) W^dagger has the entries T[ti, n] gy[n] conj(W[wj, n]) at (ti, wj)
+        val = np.einsum("kin,kbn,kbjn->kbijn", tv, gy, np.conj(wv), optimize=True)
+        pos = (lk * nw + ti[:, None, :, None, :]) * nw + wi[:, :, None, :, :]
+        pos = np.broadcast_to(pos, val.shape).ravel()
+        size = nks * nb * nw * nw
+        gx = (np.bincount(pos, weights=val.real.ravel(), minlength=size)
+              + 1j*np.bincount(pos, weights=val.imag.ravel(), minlength=size))
         gx = gx.reshape(nks, nb, nw, nw)
 
         # the gauge at both ends of the links, R5_Eq.(S76)
@@ -656,8 +731,18 @@ class Variational:
         gub = np.matmul(np.matmul(_dag(self.irr_mmn0), u_irr[:, None, :, :]), gx)
         gub[cb] = np.conj(gub[cb])
         gub = np.matmul(gub, _dag(self.tmat[kb]))
-        np.add.at(grad, self.equiv[kb], gub)
+        grad[self.kb_present] += np.add.reduceat(
+            gub.reshape(-1, *gub.shape[2:])[self.kb_order], self.kb_start, axis=0)
         return omega, grad, (omega_i, omega_d, omega_od)
+
+    def _imln(self, mnn):
+        """Wannierize._imln_mnn by the argument instead of the logarithm (faster;
+        equal to a few ulp)."""
+        w = self.w
+        if w.guide_centres is None:
+            return np.angle(mnn)
+        pred = - np.einsum("ba,na->bn", w.bvec, w.guide_centres, optimize=True)
+        return pred[np.newaxis,:,:] + np.angle(mnn * np.exp(-1j*pred)[np.newaxis,:,:])
 
     def star_table(self, Umat):
         """Spread written as a sum over the stars of the irreducible k-points.
@@ -713,26 +798,18 @@ class Variational:
         g = np.matmul(g, _dag(self.tmat))
         return np.add.reduceat(g[self.star_order], self.star_start, axis=0)
 
-    def _project_gk(self, a, smat, conj, wght):
-        """Average a generator over the little group (orthogonal projector)."""
-        ac = np.repeat(a[:, None, :, :], smat.shape[1], axis=1)
-        ac[conj] = np.conj(ac[conj])
-        out = np.matmul(np.matmul(_dag(smat), ac), smat)
-        return np.einsum("kh,khmn->kmn", wght, out, optimize=True)
-
     def _project_x(self, a):
+        """Average a generator over the little group (orthogonal projector):
+        A -> S_h^dagger C_h[A] S_h."""
         if not self.site_sym:
             return a
-        return self._project_gk(a, self.gk_smat, self.gk_conj, self.gk_wght)
+        return _sandwich(a, self.gk_srows, self.gk_conj, self.gk_wght)
 
     def _project_y(self, a):
         if not self.site_sym or self.gk_dmat is None:
             return a
         # the subspace rotation acts from the left: A -> D_h C[A] D_h^dagger
-        ac = np.repeat(a[:, None, :, :], self.gk_dmat.shape[1], axis=1)
-        ac[self.gk_conj] = np.conj(ac[self.gk_conj])
-        out = np.matmul(np.matmul(self.gk_dmat, ac), _dag(self.gk_dmat))
-        out = np.einsum("kh,khmn->kmn", self.gk_wght, out, optimize=True)
+        out = _sandwich(a, self.gk_drows, self.gk_conj, self.gk_wght)
         if self.parY.mask is not None:
             out = out * self.parY.mask
         return out

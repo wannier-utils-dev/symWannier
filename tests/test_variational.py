@@ -12,6 +12,8 @@ from symwannier.variational import (
     AntiHermParam,
     Variational,
     _dag,
+    _sandwich,
+    _sparse_cols,
     cayley,
     cayley_grad,
 )
@@ -560,3 +562,35 @@ def test_blocks_of_the_full_mesh(setup_wann, monkeypatch):
     assert np.allclose(wann.rotate_mmn0(u), mmn, atol=1e-13)
     assert wann._mmn0 is None
     assert np.array_equal(wann.mmn0, mmn0)
+
+
+# the symmetry matrices by their nonzero entries (block monomial)
+
+def test_sparse_products_equal_the_dense_ones():
+    """_sparse_cols and _sandwich: sum_h w_h D_h C_h[A] D_h^dagger as with dense
+    matrices, for D_h with one to three nonzero entries per row and conjugations."""
+    rng = np.random.default_rng(4)
+    nk, nh, n = 3, 4, 7
+    d = np.zeros([nk, nh, n, n], dtype=complex)
+    for k in range(nk):
+        for h in range(nh):
+            d[k, h, np.arange(n), rng.permutation(n)] = np.exp(1j*rng.uniform(0, 6, n))
+    d[0, 1, 2, :3] = rng.standard_normal(3)       # rows with 3 and 2 entries
+    d[2, 3, 5, [0, 6]] = 1e-9, 0.5
+    d[1, 0, :3, 4] = rng.standard_normal(3)       # a column with 3 entries
+    idx, val, cnt = _sparse_cols(d)
+    assert np.array_equal(cnt, np.sum(d != 0, axis=-2))
+    assert idx.shape == (nk, nh, np.max(cnt), n) and np.max(cnt) >= 3
+    assert np.max(np.sum(d != 0, axis=-1)) >= 3
+    rebuilt = np.zeros_like(d)
+    np.put_along_axis(rebuilt, idx, val, axis=-2)
+    assert np.array_equal(rebuilt, d)
+
+    a = rng.standard_normal([nk, n, n]) + 1j*rng.standard_normal([nk, n, n])
+    conj = rng.random([nk, nh]) < 0.5
+    wght = rng.random([nk, nh])
+    ac = np.repeat(a[:, None], nh, axis=1)
+    ac[conj] = np.conj(ac[conj])
+    dense = np.einsum("kh,khmn->kmn", wght, d @ ac @ _dag(d))
+    sparse = _sandwich(a, _sparse_cols(d.swapaxes(-1, -2)), conj, wght)
+    assert np.allclose(sparse, dense, rtol=0, atol=1e-13)
