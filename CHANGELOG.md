@@ -29,7 +29,7 @@
   counted twice), the same spread; Fe with SOC (10x10x10, `-S`) in half the
   time (51 s against 99 s), and down the long valley of the spread in a third of
   the iterations. With `-S` the steps are averaged over the little group. The
-  default stays `cayley`; prefix.json records `"variational_method"`.
+  default stays `cayley`; prefix.json records `"variational_method"` (#76).
 
 ### Changed
 
