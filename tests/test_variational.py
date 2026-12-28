@@ -326,6 +326,7 @@ def test_default_json_says_not_variational(run_wannier):
     with open(workdir / wann.file_json) as fp:
         par = json.load(fp)["parameters"]
     assert par["variational"] is False and par["minimizer"] == "cg"
+    assert par["variational_method"] is None
     assert par["variational_ibz"] is None
     assert par["disentanglement_ibz"] is None
 
@@ -816,3 +817,41 @@ def test_stiefel_and_cayley_runs_agree(setup_wann, material, lsite_sym):
                 proj = np.matmul(umat[k], _dag(umat[k]))[froz][:, froz]
                 assert np.allclose(proj, np.eye(np.sum(froz)), atol=1e-10)
     assert omegas[0] == pytest.approx(omegas[1], abs=1e-7)
+
+
+def test_cli_stiefel(copy_inputs, tmp_path):
+    """main(-S -V --variational-method stiefel): the report and prefix.json;
+    --variational-method needs -V."""
+    from symwannier.wannierize import main
+    copy_inputs("graphene", tmp_path)
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        with pytest.raises(SystemExit):
+            main(["-S", "--variational-method", "stiefel", "graphene"])
+        main(["-S", "-V", "--variational-method", "stiefel", "graphene"])
+    finally:
+        os.chdir(cwd)
+    out = tmp_path / "symwan_sa"
+    log = (out / "graphene.log").read_text()
+    data = json.loads((out / "graphene.json").read_text())
+    assert "Riemannian L-BFGS on the Stiefel manifold" in " ".join(log.split())
+    par = data["parameters"]
+    assert par["variational"] is True and par["variational_method"] == "stiefel"
+    assert par["variational_ibz"] is True
+    assert data["minimization"]["status"] in ("converged", "stalled")
+    assert data["spread"]["omega"] == pytest.approx(3.6560409501, abs=1e-7)
+
+
+def test_variational_method_is_checked():
+    with pytest.raises(ValueError, match="variational_method"):
+        Wannierize(prefix="none", variational=True, variational_method="qr")
+
+
+@pytest.mark.parametrize("material", ["diamond", "graphene"])
+def test_stiefel_spread_not_worse_than_two_step(run_wannier, material):
+    """The Stiefel minimization (-S -V) does not end above the two-step result."""
+    ref, _ = run_wannier(material, lsym=True, lsite_sym=True, num_iter=200)
+    var, _ = run_wannier(material, lsym=True, lsite_sym=True, num_iter=200,
+                         variational=True, variational_method="stiefel")
+    assert np.sum(var.spreads) <= np.sum(ref.spreads) + 1e-6

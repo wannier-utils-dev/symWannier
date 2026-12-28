@@ -78,15 +78,33 @@ that on the full k-mesh by more than 1e-8 Ang^2 (e.g. a degenerate multiplet cut
 by ```num_bands``` in the outer window), the disentanglement is repeated on the
 full k-mesh (with a warning), and so is anything that needs the overlaps there.
 
+With ```--variational-method stiefel``` the same spread is minimized by a
+Riemannian L-BFGS instead: X(k) moves on the unitary group and the part of V(k)
+outside the frozen bands on the complex Stiefel manifold (orthonormal
+rectangular matrices), as in the paper of Damle, Levitt and Lin. A step moves
+the gauge only along the tangent space, in which X and the span of V are not
+counted twice: num_wann^2 + 2m(num_free - m) real numbers per k-point (m =
+num_wann - num_froz) instead of the num_wann^2 + num_free^2 Cayley parameters.
+The retraction is the polar factor; with ```-S``` the tangent vectors are
+averaged over the little group, and the polar factor keeps the gauge symmetry
+adapted. The step is found by backtracking (Armijo condition). It reaches the
+same spread; for Fe with SOC (10x10x10, ```-S```) in about half the time, and
+it gets down the long, badly conditioned valley of the spread there in a third
+of the iterations. The default stays ```cayley```.
+```
+symwannier wannierize -S -V --variational-method stiefel prefix
+```
+
 The minimization stops when the spread has changed by less than 1e-8 Ang^2 over
 the last 10 iterations (or, earlier, when it changes by rounding only, L-BFGS-B
-takes no further step and the gradient is below 1e-8), or after ```num_iter```
+takes no further step and the gradient is below 1e-8; with ```stiefel```, when
+no step along the gradient lowers it), or after ```num_iter```
 iterations; ```--minimizer```, ```conv_tol``` and
 ```conv_window``` do not apply. With ```-S```, if the outer window holds bands
 whose degenerate multiplet is cut by ```num_bands```, only the gauge is optimized
 (with a warning); lower ```dis_win_max``` or increase ```num_bands``` to optimize
 the subspace as well. ```-V``` runs on one MPI rank only. prefix.json records
-```"variational": true```, and with ```-S``` ```"variational_ibz"``` says
+```"variational": true``` and ```"variational_method"```, and with ```-S``` ```"variational_ibz"``` says
 whether the spread was evaluated from the irreducible k-points, and
 ```"disentanglement_ibz"``` whether the disentanglement was.
 
