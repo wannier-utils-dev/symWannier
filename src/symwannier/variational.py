@@ -1133,13 +1133,32 @@ class StiefelVariational(Variational):
         return float(np.vdot(a, b).real)
 
     def _project_z(self, z):
-        """Average Z (rows: the free bands, padded) over the little group."""
+        """Average Z (rows: the free bands, padded) over the little group,
+        mean_h D_h C_h[Z] S_h, one operation at a time with the nonzero entries of
+        the rows of D_h and the columns of S_h (a few each)."""
         if not self.site_sym or self.gk_dmat is None:
             return z
-        zc = z[:, None, :, :].repeat(self.gk_dmat.shape[1], axis=1)
-        zc[self.gk_conj] = np.conj(zc[self.gk_conj])
-        return np.einsum("kh,khij,khjn,khnm->kim", self.gk_wght, self.gk_dmat, zc,
-                         self.gk_smat, optimize=True)
+        if getattr(self, "_zsparse", None) is None:
+            self._zsparse = (self.gk_drows[:2], _sparse_cols(self.gk_smat)[:2])
+        (di, dv), (si, sv) = self._zsparse
+        kk = np.arange(self.nkv)[:, None]
+        out = np.zeros_like(z)
+        for h in range(self.gk_wght.shape[1]):
+            wk = self.gk_wght[:, h]
+            if not np.any(wk):
+                continue
+            zc = np.where(self.gk_conj[:, h, None, None], np.conj(z), z)
+            # D_h C[Z]: row i is sum_r dv[r, i] C[Z][di[r, i], :]
+            y = dv[:, h, 0, :, None] * zc[kk, di[:, h, 0, :], :]
+            for r in range(1, di.shape[2]):
+                y += dv[:, h, r, :, None] * zc[kk, di[:, h, r, :], :]
+            # (D_h C[Z]) S_h: column j is sum_r sv[r, j] y[:, si[r, j]]
+            yt = y.swapaxes(1, 2)
+            yz = sv[:, h, 0, :, None] * yt[kk, si[:, h, 0, :], :]
+            for r in range(1, si.shape[2]):
+                yz += sv[:, h, r, :, None] * yt[kk, si[:, h, r, :], :]
+            out += wk[:, None, None] * yz.swapaxes(1, 2)
+        return out
 
     def _proj(self, v, x, t):
         """Project t (nkv, num_bands, num_wann) onto the (symmetry-adapted) tangent
@@ -1240,8 +1259,11 @@ class StiefelVariational(Variational):
                 self.stall_gnorm = np.sqrt(self._inner(g, g))
                 break
             niter += 1
-            s = self._proj(vn, xn, alpha*d)
-            yv = gn - self._proj(vn, xn, g)
+            if self.transport_memory:
+                s = self._proj(vn, xn, alpha*d)
+                yv = gn - self._proj(vn, xn, g)
+            else:
+                s, yv = alpha*d, gn - g
             sy = self._inner(s, yv)
             if self.transport_memory:
                 mem = [(self._proj(vn, xn, s0), self._proj(vn, xn, y0), r0) for s0, y0, r0 in mem]

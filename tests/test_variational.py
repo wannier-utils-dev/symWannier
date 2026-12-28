@@ -770,6 +770,9 @@ def test_stiefel_gradient_and_retraction(setup_wann, material, lsite_sym):
     Fe_atom_proj has the subspace frozen at one irreducible k-point (the top band of
     the window)."""
     var = StiefelVariational(setup_wann(material, lsite_sym=lsite_sym))
+    if material == "graphene":
+        # k-points with all Wannier functions frozen, and with free ones
+        assert np.any(var.nfroz == var.nw) and np.any(var.nfroz < var.nw)
     var.nfev = 0
     v, x = var.V0, var.X0
     omega, g, _, _ = var._fg(v, x)
@@ -894,3 +897,16 @@ def test_stiefel_without_symmetry(copy_inputs, tmp_path):
     finally:
         os.chdir(cwd)
     assert np.sum(wann.spreads) == pytest.approx(3.6560409501, abs=1e-6)
+
+
+@pytest.mark.parametrize("material", ["graphene", "Fe_atom_proj"])
+def test_stiefel_sparse_z_projection(setup_wann, material):
+    """_project_z by the nonzero entries equals the dense mean_h D_h C_h[Z] S_h."""
+    var = StiefelVariational(setup_wann(material, lsite_sym=True))
+    assert var.has_Y and var.gk_dmat is not None
+    rng = np.random.default_rng(6)
+    z = rng.standard_normal((var.nkv, var.nnmax, var.nw)) + 1j*rng.standard_normal((var.nkv, var.nnmax, var.nw))
+    zc = z[:, None].repeat(var.gk_dmat.shape[1], axis=1)
+    zc[var.gk_conj] = np.conj(zc[var.gk_conj])
+    dense = np.einsum("kh,khij,khjn,khnm->kim", var.gk_wght, var.gk_dmat, zc, var.gk_smat)
+    assert np.allclose(var._project_z(z), dense, atol=1e-12)
