@@ -927,7 +927,8 @@ class Variational:
         -------
         status : str
             "converged" (the reason in ``stop_reason``), "stalled" (an L-BFGS-B
-            run made no step), "not converged" or "not run" (num_iter = 0).
+            run made no step; the gradient norm there in ``stall_gnorm``),
+            "not converged" or "not run" (num_iter = 0).
         niter : int
             Number of iterations.
         """
@@ -937,6 +938,7 @@ class Variational:
         niter = 0
         status = "not converged" if num_iter > 0 else "not run"
         self.stop_reason = None
+        self.stall_gnorm = None    # gradient norm where a run made no step
         history = [omega]    # Omega at the start and after every iteration
 
         def window_converged():
@@ -988,7 +990,8 @@ class Variational:
             if nit == 0:
                 # Omega had stopped changing beyond rounding, no step lowers it, and
                 # the gradient is negligible: stationary to rounding
-                if ended_by_ftol and np.linalg.norm(self.fun(np.zeros(self.size))[1]) < self.omega_thr:
+                self.stall_gnorm = np.linalg.norm(self.fun(np.zeros(self.size))[1])
+                if ended_by_ftol and self.stall_gnorm < self.omega_thr:
                     status = "converged"
                     self.stop_reason = ("L-BFGS-B: Omega changed by rounding only, no step "
                                         "lowers it and the gradient is below {:.1e}".format(

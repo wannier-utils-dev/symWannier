@@ -474,7 +474,8 @@ class Wannierize:
         if self._min_status == "converged":
             _print("  converged after {} iterations: {}".format(n_done, var.stop_reason))
         elif self._min_status == "stalled":
-            _print("  stopped after {} iterations: L-BFGS-B made no step".format(n_done))
+            _print("  stopped after {} iterations: L-BFGS-B made no step (gradient {:.1e})".format(
+                n_done, var.stall_gnorm))
         elif self._min_status == "not converged":
             self.log.warning("the spread did not converge in num_iter = %d iterations",
                              self.win.num_iter)

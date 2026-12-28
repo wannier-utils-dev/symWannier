@@ -426,6 +426,7 @@ def test_a_run_ended_by_ftol_needs_a_next_run_without_a_step(setup_wann, monkeyp
         state = _scripted_runs(monkeypatch, var, [([5.0, 4.0, 3.0], True), ([], False)],
                                gnorm=gnorm)
         assert var.run(1000) == (expected, 3) and state["runs"] == 2
+        assert var.stall_gnorm == pytest.approx(gnorm)
         if expected == "converged":
             assert var.stop_reason.startswith("L-BFGS-B: Omega changed by rounding only")
     var = Variational(setup_wann("diamond"))
@@ -495,13 +496,16 @@ def test_ibz_falls_back_for_a_non_symmetric_start(setup_wann, caplog):
 
 
 def test_ibz_and_full_mesh_runs_agree(setup_wann):
-    """Graphene -S -V (subspace and gauge): the same minimum either way."""
+    """Graphene -S -V (subspace and gauge): the same minimum either way. How the
+    minimization stops depends on the SciPy version: with SciPy 1.15 L-BFGS-B makes
+    no further step once Omega is at rounding, with a gradient of 3e-8 ("stalled");
+    the stopping rule itself is tested with scripted runs above."""
     omegas = []
     for ibz in [True, False]:
         wann = setup_wann("graphene", lsite_sym=True)
         var = Variational(wann, ibz=ibz)
         status, _ = var.run(200)
-        assert status == "converged"
+        assert status in ("converged", "stalled")
         omegas.append(var.finalize())
     assert omegas[0] == pytest.approx(omegas[1], abs=1e-7)
 
