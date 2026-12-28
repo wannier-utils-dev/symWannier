@@ -7,6 +7,7 @@
 
 import numpy as np
 import itertools
+import operator
 import logging
 
 class BlockMatrices:
@@ -46,9 +47,18 @@ class BlockMatrices:
         blk = self.key // (nr*nc)
         return blk // nj, blk % nj, self.m, self.n, self.val
 
+    def _index(self, x, axis):
+        """A scalar index of an axis, as numpy takes it (negative from the end),
+        checked against the size of the axis."""
+        size = self.shape[axis]
+        x = operator.index(x)
+        if not -size <= x < size:
+            raise IndexError("index {} is out of bounds for axis {} with size {}".format(x, axis, size))
+        return x + size if x < 0 else x
+
     def _dense(self, i, j):
         nr, nc = self.shape[2:]
-        b = int(i)*self.shape[1] + int(j)
+        b = self._index(i, 0)*self.shape[1] + self._index(j, 1)
         lo, hi = self.ptr[b], self.ptr[b+1]
         a = np.zeros((nr, nc), dtype=complex)
         a[self.m[lo:hi], self.n[lo:hi]] = self.val[lo:hi]
@@ -61,7 +71,12 @@ class BlockMatrices:
         if np.ndim(j) == 0 and not isinstance(j, slice):
             a = self._dense(i, j)
             return a[rest] if rest else a
-        js = range(self.shape[1])[j] if isinstance(j, slice) else np.asarray(j).ravel()
+        if isinstance(j, slice):
+            js = range(self.shape[1])[j]
+        else:
+            js = np.asarray(j)
+            if js.ndim != 1:
+                raise IndexError("BlockMatrices takes one scalar, slice or 1-d index for axis 1")
         a = np.stack([self._dense(i, jj) for jj in js]) if len(js) else \
             np.zeros((0,) + self.shape[2:], dtype=complex)
         return a[(slice(None),) + rest] if rest else a
@@ -70,7 +85,8 @@ class BlockMatrices:
         if not (isinstance(key, tuple) and len(key) == 4 and all(np.ndim(x) == 0 for x in key)):
             raise IndexError("BlockMatrices sets single entries a[i, j, m, n] only")
         ni, nj, nr, nc = self.shape
-        k = ((int(key[0])*nj + int(key[1]))*nr + int(key[2]))*nc + int(key[3])
+        i, j, m, n = (self._index(x, ax) for ax, x in enumerate(key))
+        k = ((i*nj + j)*nr + m)*nc + n
         pos = np.searchsorted(self.key, k)
         if pos < len(self.key) and self.key[pos] == k:
             self.val[pos] = value

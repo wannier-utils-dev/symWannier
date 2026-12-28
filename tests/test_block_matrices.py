@@ -32,6 +32,18 @@ def test_block_matrices_index_like_a_dense_array():
     assert all(np.array_equal(a[k, s], dense[k, s]) for k in range(3) for s in range(4))
     with pytest.raises(IndexError):
         a[0]
+    # negative indices from the end of each axis, as numpy; out of range is an error
+    assert np.array_equal(a[1, -1], dense[1, -1])
+    assert np.array_equal(a[-1, np.int64(2), -1, :], dense[-1, 2, -1, :])
+    assert np.array_equal(a[0, [-1, 0]], dense[0, [-1, 0]])
+    a[1, -1, 0, 0] = 3.0
+    dense[1, -1, 0, 0] = 3.0
+    assert np.array_equal(a[1, 3], dense[1, 3]) and np.array_equal(a[0, 3], dense[0, 3])
+    for key in [(0, 4), (3, 0), (-4, 0), (0, [4])]:
+        with pytest.raises(IndexError):
+            a[key]
+    with pytest.raises(IndexError):
+        a[0, 4, 0, 0] = 1.0
 
 
 @pytest.mark.parametrize("material", ["graphene", "Sn", "Fe_atom_proj"])
