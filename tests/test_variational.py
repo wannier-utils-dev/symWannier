@@ -365,6 +365,63 @@ def test_a_run_without_a_step_is_not_converged(setup_wann, monkeypatch):
     assert var.run(10) == ("stalled", 0)
 
 
+def _scripted_runs(monkeypatch, var, runs):
+    """L-BFGS-B replaced by runs that visit the given Omega, one per iteration;
+    each run is (omegas, success). Returns the number of runs started."""
+    import scipy.optimize
+    state = {"omega": None, "runs": 0}
+
+    def fun(p):
+        var._last = (p.tobytes(), None, state["omega"], 0.0, None)
+        return state["omega"], np.zeros_like(p)
+    monkeypatch.setattr(var, "fun", fun)
+    monkeypatch.setattr(var, "_anchor", lambda p: None)
+    state["omega"] = runs[0][0][0] + 1.0       # the starting point
+    it = iter(runs)
+
+    def minimize(f, x0, callback=None, **kwargs):
+        omegas, success = next(it)
+        state["runs"] += 1
+        x = x0.copy()
+        for n, omega in enumerate(omegas):
+            x[0] += 1e-3
+            state["omega"] = omega
+            callback(x.copy())
+        return scipy.optimize.OptimizeResult(x=x, fun=state["omega"], nit=len(omegas),
+                                             success=success, message="scripted")
+    monkeypatch.setattr(scipy.optimize, "minimize", minimize)
+    return state
+
+
+def test_the_minimization_stops_when_omega_stops_decreasing(setup_wann, monkeypatch):
+    """Fe with SOC stopped 2e-6 Ang^2 too early: an L-BFGS-B run ended by one
+    iteration that lowered Omega little, and the next, short run changed Omega by
+    less than omega_thr. Now the decrease over the last conv_window iterations
+    decides, across runs."""
+    var = Variational(setup_wann("diamond"))
+    thr, w = var.omega_thr, var.conv_window
+    steady = list(10 - 1e-7*np.arange(30))                  # 1e-7 per iteration
+    run1 = steady + [steady[-1] - 1e-10]                     # one weak iteration ends it
+    run2 = [run1[-1] - 1e-9*(i+1) for i in range(3)]          # a short run: 3e-9 in all
+    more = [run2[-1] - 1e-7*(i+1) for i in range(20)]         # Omega goes on decreasing
+    flat = [more[-1] - 1e-10*(i+1) for i in range(30)]        # until it stops
+    state = _scripted_runs(monkeypatch, var, [(run1, False), (run2, False), (more + flat, False)])
+    status, niter = var.run(1000)
+    assert status == "converged" and state["runs"] == 3
+    # the first window of conv_window flat iterations with a decrease below omega_thr
+    assert niter == len(run1) + len(run2) + len(more) + w
+    assert var.stop_reason == "the change of Omega < {:.1e} Ang^2 over {} iterations".format(thr, w)
+
+
+def test_a_run_converged_to_rounding_is_converged(setup_wann, monkeypatch):
+    """A run that L-BFGS-B ends by its own test (Omega changes by rounding only)
+    is converged, even within the first conv_window iterations."""
+    var = Variational(setup_wann("diamond"))
+    state = _scripted_runs(monkeypatch, var, [([5.0, 4.0, 3.0], True)])
+    assert var.run(1000) == ("converged", 3)
+    assert state["runs"] == 1 and var.stop_reason == "L-BFGS-B: Omega changes by rounding only"
+
+
 # the spread and its gradient from the irreducible k-points (R5_Sec.S6.3-S6.4)
 
 IBZ_MATERIALS = ["diamond", "graphene", "GaAs", "Fe_atom_proj"]
