@@ -38,7 +38,7 @@
   of when one L-BFGS-B run changed it by less than 1e-8 Ang^2: a run ended by one
   iteration that lowered Omega little could stop the minimization where Omega
   was still decreasing (Fe with SOC, 10x10x10: 2.4e-6 Ang^2 above, now 9e-8;
-  178 -> 254 iterations). Results of `-V` change accordingly.
+  178 -> 254 iterations). Results of `-V` change accordingly (#75).
 
 ### Performance
 
