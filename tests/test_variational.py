@@ -10,6 +10,7 @@ import pytest
 from symwannier.wannierize import Wannierize
 from symwannier.variational import (
     AntiHermParam,
+    StiefelVariational,
     Variational,
     _dag,
     _sandwich,
@@ -751,3 +752,58 @@ def test_sparse_products_equal_the_dense_ones():
     dense = np.einsum("kh,khmn->kmn", wght, d @ ac @ _dag(d))
     sparse = _sandwich(a, _sparse_cols(d.swapaxes(-1, -2)), conj, wght)
     assert np.allclose(sparse, dense, rtol=0, atol=1e-13)
+
+
+# Riemannian L-BFGS on the Stiefel manifold (experimental)
+
+@pytest.mark.parametrize("material", ["diamond", "graphene", "GaAs"])
+def test_stiefel_gradient_and_retraction(setup_wann, material):
+    """The Riemannian gradient against finite differences along the retraction,
+    and the retraction stays on the manifold (X unitary, Y orthonormal). (Not Sn:
+    its outer window holds bands of a multiplet cut by num_bands at Gamma, where
+    the expanded M(k,b) is not M(k+b,-b)^dagger, so that no gradient formula
+    applies there; test_mmn_symmetry.py.)"""
+    var = StiefelVariational(setup_wann(material))
+    var.nfev = 0
+    x, ys = var.X0, var.Y
+    omega, g, u = var._fg(x, ys)
+    assert omega == pytest.approx(var.w.calc_omega(var.w.mmn), abs=1e-10)
+    rng = np.random.default_rng(4)
+    # rounding dominates the central difference below h ~ 1e-5
+    h = 1e-4
+    for _ in range(4):
+        t = [rng.standard_normal(a.shape) + 1j*rng.standard_normal(a.shape) for a in [x] + ys]
+        xi = var._proj(x, ys, t)
+        nrm = np.sqrt(var._inner(xi, xi))
+        xi = [c/nrm for c in xi]
+        fp = var._fg(*var._retract(x, ys, [h*c for c in xi]))[0]
+        fm = var._fg(*var._retract(x, ys, [-h*c for c in xi]))[0]
+        # the expanded M(k,b) is M(k+b,-b)^dagger to ~1e-7 only, which the gradient
+        # formula assumes (1e-8 off for GaAs; the Cayley gradient on the full mesh
+        # is off as much)
+        assert (fp - fm)/(2*h) == pytest.approx(var._inner(g, xi), abs=1e-7)
+        xn, yns = var._retract(x, ys, [0.3*c for c in xi])
+        assert np.allclose(np.matmul(_dag(xn), xn), np.eye(var.nw), atol=1e-12)
+        for y in yns:
+            assert np.allclose(np.matmul(_dag(y), y), np.eye(y.shape[2]), atol=1e-12)
+
+
+@pytest.mark.parametrize("material", ["graphene", "Sn", "GaAs"])
+def test_stiefel_and_cayley_runs_agree(setup_wann, material):
+    """Riemannian L-BFGS on the Stiefel manifold and L-BFGS-B on the Cayley
+    parameters reach the same spread on the full k-mesh; the gauge keeps the
+    frozen bands."""
+    omegas = []
+    for cls in [StiefelVariational, Variational]:
+        wann = setup_wann(material)
+        var = cls(wann) if cls is StiefelVariational else cls(wann, use_irr=False, site_sym=False)
+        status, _ = var.run(500)
+        assert status in ("converged", "stalled")
+        omegas.append(var.finalize())
+        if cls is StiefelVariational and wann.disentangle:
+            umat = np.matmul(wann.Umat_opt, wann.Umat)
+            for k in range(wann.nk):
+                froz = wann.index_froz[k]
+                proj = np.matmul(umat[k], _dag(umat[k]))[froz][:, froz]
+                assert np.allclose(proj, np.eye(np.sum(froz)), atol=1e-10)
+    assert omegas[0] == pytest.approx(omegas[1], abs=1e-7)

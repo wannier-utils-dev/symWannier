@@ -1046,3 +1046,194 @@ class Variational:
                 self.log.warning("the final spread from the irreducible k-points differs from "
                                  "that on the full k-mesh by %.1e Ang^2", diff)
         return omega
+
+
+def _skew(a):
+    return (a - _dag(a))/2
+
+
+def _sym(a):
+    return (a + _dag(a))/2
+
+
+def _qf(a):
+    """Q factor of the QR decomposition with a positive real diagonal of R (the
+    retraction onto the Stiefel manifold, or the unitary group)."""
+    q, r = np.linalg.qr(a)
+    d = np.einsum("...ii->...i", r)
+    d = np.where(np.abs(d) > 0, d/np.where(np.abs(d) > 0, np.abs(d), 1), 1)
+    return q * d[..., None, :]
+
+
+class StiefelVariational(Variational):
+    """Riemannian L-BFGS for the total spread on the full k-mesh (experimental).
+
+    The gauge is U(k) = V(k) X(k) with X(k) in U(num_wann) and V(k) = [F(k) | Y(k)]:
+    F the unit vectors of the frozen bands and Y(k) an orthonormal num_free x
+    (num_wann - num_froz) matrix on the free bands of the outer window, a point of
+    the complex Stiefel manifold (R4_Eq.(3.3)). Unlike the Cayley parameters of
+    ``Variational``, which rotate all free bands (num_free^2 real parameters), Y has
+    only the dimension of the manifold. The minimization is L-BFGS on the product
+    manifold: the Riemannian gradient is the projection of the Euclidean one onto
+    the tangent space, the retraction is the Q factor of a QR decomposition, and
+    tangent vectors are transported by projection. The step is found by
+    backtracking (Armijo condition).
+    """
+
+    maxcor = 20
+    c1 = 1e-4
+    max_backtrack = 40
+    # relative rounding allowance of the Armijo condition
+    round_tol = 1e-12
+
+    def __init__(self, wann, log=None):
+        super().__init__(wann, use_irr=False, site_sym=False, ibz=False, log=log)
+        self._init_stiefel()
+
+    def _init_stiefel(self):
+        """Group the k-points by (num_froz, num_free) and take Y from V0."""
+        w = self.w
+        if self.disentangle:
+            froz, free = w.index_froz, w.index_nfroz
+        else:
+            froz = np.zeros([self.nk, self.num_bands], dtype=bool)
+            froz[:, :self.nw] = True
+            free = np.zeros_like(froz)
+        nf, nn = np.sum(froz, axis=1), np.sum(free, axis=1)
+        self.groups = []
+        self.Y = []
+        for f, n in sorted(set(zip(nf.tolist(), nn.tolist()))):
+            ks = np.flatnonzero((nf == f) & (nn == n))
+            frows = np.array([np.flatnonzero(froz[k]) for k in ks], dtype=int).reshape(len(ks), f)
+            yrows = np.array([np.flatnonzero(free[k]) for k in ks], dtype=int).reshape(len(ks), n)
+            self.groups.append((ks, frows, yrows))
+            self.Y.append(self.V0[ks[:, None], yrows, f:])
+        v = self._v_from_y(self.Y)
+        diff = np.max(np.abs(v - self.V0))
+        if diff > 1e-8:
+            raise ValueError("the starting subspace is not of the form [frozen | free] "
+                             "(differs by {:.1e})".format(diff))
+        self.dim = self.nk*self.nw**2 + sum(
+            y.shape[0]*(2*y.shape[1]*y.shape[2] - y.shape[2]**2) for y in self.Y)
+        self.log.info("variational (Stiefel): manifold dimension %d (Cayley parameters: %d)",
+                      self.dim, self.size)
+
+    def _v_from_y(self, ys):
+        v = np.zeros([self.nk, self.num_bands, self.nw], dtype=complex)
+        for (ks, frows, yrows), y in zip(self.groups, ys):
+            f = frows.shape[1]
+            v[ks[:, None], frows, np.arange(f)[None, :]] = 1
+            v[ks[:, None], yrows, f:] = y
+        return v
+
+    # tangent vectors are lists [xi_X, xi_Y(group 0), xi_Y(group 1), ...]
+    @staticmethod
+    def _inner(a, b):
+        return sum(float(np.vdot(x, y).real) for x, y in zip(a, b))
+
+    @staticmethod
+    def _lin(a, alpha, b):
+        """a + alpha b"""
+        return [x + alpha*y for x, y in zip(a, b)]
+
+    def _proj(self, x, ys, t):
+        """Project t onto the tangent space at (X, Y)."""
+        out = [np.matmul(x, _skew(np.matmul(_dag(x), t[0])))]
+        for y, ty in zip(ys, t[1:]):
+            out.append(ty - np.matmul(y, _sym(np.matmul(_dag(y), ty))))
+        return out
+
+    def _retract(self, x, ys, t):
+        return _qf(x + t[0]), [_qf(y + ty) if y.size else y for y, ty in zip(ys, t[1:])]
+
+    def _fg(self, x, ys):
+        """Omega, the Riemannian gradient and the full-mesh gauge at (X, Y)."""
+        v = self._v_from_y(ys)
+        u = np.matmul(v, x)
+        omega, g, _ = self.omega_and_grad(u)
+        gx = np.matmul(_dag(v), g)
+        gys = []
+        for (ks, frows, yrows), y in zip(self.groups, ys):
+            f = frows.shape[1]
+            gys.append(np.matmul(g[ks[:, None], yrows, :], _dag(x[ks, f:, :])))
+        self.nfev += 1
+        return omega, self._proj(x, ys, [gx] + gys), u
+
+    def run(self, num_iter, callback=None, ftol=None, max_outer=None):
+        """Minimize the total spread by Riemannian L-BFGS.
+
+        Stops as ``Variational.run``: when Omega has decreased by less than
+        ``omega_thr`` over the last ``conv_window`` iterations; "stalled" when no
+        step along the steepest descent direction satisfies the Armijo condition
+        (the gradient norm there in ``stall_gnorm``).
+        """
+        self.nfev = 0
+        self.stop_reason = None
+        self.stall_gnorm = None
+        x, ys = self.X0, self.Y
+        omega, g, u = self._fg(x, ys)
+        history = [omega]
+        mem = []    # (s, y, rho), transported to the current point
+        status = "not converged" if num_iter > 0 else "not run"
+        niter = 0
+        while niter < num_iter:
+            # two-loop recursion
+            q = g
+            alphas = []
+            for s, yv, rho in reversed(mem):
+                a = rho*self._inner(s, q)
+                alphas.append(a)
+                q = self._lin(q, -a, yv)
+            if mem:
+                s, yv, _ = mem[-1]
+                q = [c*self._inner(s, yv)/self._inner(yv, yv) for c in q]
+            for (s, yv, rho), a in zip(mem, reversed(alphas)):
+                b = rho*self._inner(yv, q)
+                q = self._lin(q, a - b, s)
+            d = self._proj(x, ys, [-c for c in q])
+            gd = self._inner(g, d)
+            if not mem or gd >= 0:
+                mem = []
+                d = [-c for c in g]
+                gd = -self._inner(g, g)
+            # backtracking
+            alpha = 1.0
+            for _ in range(self.max_backtrack):
+                xn, yns = self._retract(x, ys, [alpha*c for c in d])
+                omega_n, gn, un = self._fg(xn, yns)
+                # with an allowance for rounding (as the approximate Wolfe condition of
+                # Hager and Zhang); the window ends the minimization there
+                if omega_n <= omega + self.c1*alpha*gd + self.round_tol*abs(omega):
+                    break
+                den = 2*(omega_n - omega - gd*alpha)
+                a_new = -gd*alpha**2/den if den > 0 else 0.5*alpha
+                alpha = min(max(a_new, 0.1*alpha), 0.5*alpha)
+            else:
+                if mem:
+                    mem = []
+                    continue
+                status = "stalled"
+                self.stall_gnorm = np.sqrt(self._inner(g, g))
+                break
+            niter += 1
+            s = self._proj(xn, yns, [alpha*c for c in d])
+            yv = self._lin(gn, -1.0, self._proj(xn, yns, g))
+            sy = self._inner(s, yv)
+            mem = [(self._proj(xn, yns, s0), self._proj(xn, yns, y0), r0) for s0, y0, r0 in mem]
+            if sy > 0:
+                mem.append((s, yv, 1/sy))
+                mem = mem[-self.maxcor:]
+            x, ys, omega, g, u = xn, yns, omega_n, gn, un
+            history.append(omega)
+            if callback is not None:
+                callback(niter, u, np.sqrt(self._inner(g, g)), None)
+            w = self.conv_window
+            if len(history) > w and history[-1-w] - history[-1] < self.omega_thr:
+                status = "converged"
+                self.stop_reason = "the change of Omega < {:.1e} Ang^2 over {} iterations".format(
+                    self.omega_thr, w)
+                break
+        self.X0, self.Y = x, ys
+        self.V0 = self._v_from_y(ys)
+        self.history = history
+        return status, niter
