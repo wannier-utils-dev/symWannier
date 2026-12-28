@@ -43,7 +43,7 @@
   blocks of at most 256 MB, and forms M0^dagger U without a copy of M0^dagger:
   Fe with SOC, 10x10x10, peak memory 0.76 GB -> 0.66 GB. The overlaps of the
   irreducible k-points no longer pass through the representation matrix of the
-  identity (the unit matrix to ~1e-15), so results change by rounding.
+  identity (the unit matrix to ~1e-15), so results change by rounding (#74).
 
 ## 2.0.0 (2026-12-20)
 
