@@ -61,6 +61,12 @@
   Fe with SOC, 10x10x10, peak memory 0.76 GB -> 0.66 GB. The overlaps of the
   irreducible k-points no longer pass through the representation matrix of the
   identity (the unit matrix to ~1e-15), so results change by rounding (#74).
+- `-S -V` keeps the little-group matrices (rotations of the projections and
+  representation matrices of the free bands) by their nonzero entries only,
+  built one irreducible k-point at a time: memory linear instead of quadratic
+  in the number of orbitals while each row and column has a few nonzero
+  entries (degenerate multiplets, orbital shells; estimated 5 GB -> 0.3 GB for
+  300 orbitals, 36 irreducible k-points, 48 operations). Results unchanged (#77).
 
 ## 2.0.0 (2026-12-20)
 
