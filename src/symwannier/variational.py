@@ -1077,7 +1077,8 @@ class StiefelVariational(Variational):
         dim = num_wann^2 + 2 m (num_free - m),  m = num_wann - num_froz,
 
     in which X and the span of Y are not counted twice. Tangent vectors are kept as
-    num_bands x num_wann matrices. With the site symmetry (-S) the variables are on
+    num_bands x num_wann matrices (the 2 maxcor stored ones too: 4 GB for 36
+    k-points, 600 bands and 300 Wannier functions). With the site symmetry (-S) the variables are on
     the irreducible k-points and the tangent vectors are projected onto the
     symmetry-adapted ones, Omega -> mean_h S_h^dagger C_h[Omega] S_h and
     Z -> mean_h D_h C_h[Z] S_h (the conditions of ``_init_gk_projectors``).
@@ -1180,11 +1181,12 @@ class StiefelVariational(Variational):
     #
     # driver
     #
-    def run(self, num_iter, callback=None, ftol=None, max_outer=None):
+    def run(self, num_iter, callback=None):
         """Minimize the total spread by Riemannian L-BFGS.
 
-        Stops as ``Variational.run``: when Omega has decreased by less than
-        ``omega_thr`` over the last ``conv_window`` iterations; "stalled" when no
+        Stops as ``Variational.run``: when Omega has changed by less than
+        ``omega_thr`` over the last ``conv_window`` iterations (the range of Omega
+        there, as a step may raise it within the rounding allowance); "stalled" when no
         step along the steepest descent direction satisfies the Armijo condition
         (the gradient norm there in ``stall_gnorm``). The callback is that of
         ``Variational.run``.
@@ -1252,7 +1254,7 @@ class StiefelVariational(Variational):
                 callback(niter, self._expand(u_irr), np.sqrt(self._inner(g, g)),
                          None if parts is None else (omega,) + tuple(parts))
             w = self.conv_window
-            if len(history) > w and history[-1-w] - history[-1] < self.omega_thr:
+            if len(history) > w and max(history[-1-w:]) - min(history[-1-w:]) < self.omega_thr:
                 status = "converged"
                 self.stop_reason = "the change of Omega < {:.1e} Ang^2 over {} iterations".format(
                     self.omega_thr, w)

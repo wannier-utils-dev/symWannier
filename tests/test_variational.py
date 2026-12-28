@@ -759,13 +759,16 @@ def test_sparse_products_equal_the_dense_ones():
 
 @pytest.mark.parametrize("material, lsite_sym", [("diamond", False), ("graphene", False),
                                                  ("GaAs", False), ("graphene", True),
-                                                 ("GaAs", True), ("Sb", True)])
+                                                 ("GaAs", True), ("Sb", True),
+                                                 ("Fe_atom_proj", True)])
 def test_stiefel_gradient_and_retraction(setup_wann, material, lsite_sym):
     """The Riemannian gradient against finite differences along the retraction; the
     retraction stays on the manifold (X unitary, V orthonormal with the frozen bands)
     and, with -S, symmetry adapted. (Not Sn: its outer window holds bands of a
     multiplet cut by num_bands at Gamma, where the expanded M(k,b) is not
-    M(k+b,-b)^dagger, so that no gradient formula applies there; test_mmn_symmetry.py.)"""
+    M(k+b,-b)^dagger, so that no gradient formula applies there; test_mmn_symmetry.py.)
+    Fe_atom_proj has the subspace frozen at one irreducible k-point (the top band of
+    the window)."""
     var = StiefelVariational(setup_wann(material, lsite_sym=lsite_sym))
     var.nfev = 0
     v, x = var.V0, var.X0
@@ -855,3 +858,39 @@ def test_stiefel_spread_not_worse_than_two_step(run_wannier, material):
     var, _ = run_wannier(material, lsym=True, lsite_sym=True, num_iter=200,
                          variational=True, variational_method="stiefel")
     assert np.sum(var.spreads) <= np.sum(ref.spreads) + 1e-6
+
+
+def test_stiefel_window_needs_omega_flat(setup_wann, monkeypatch):
+    """The Armijo condition allows a rise of Omega within rounding (round_tol
+    |Omega|); rises that add up to more than omega_thr over the window are not
+    convergence."""
+    var = StiefelVariational(setup_wann("diamond"))
+    omega0, rise = 1e4, 0.9e-8           # each rise within 1e-12 * 1e4
+    assert rise < var.round_tol*omega0 and var.conv_window*rise > var.omega_thr
+    calls = [0]
+
+    def fg(v, x):
+        calls[0] += 1
+        return omega0 + rise*(calls[0] - 1), np.zeros_like(np.matmul(v, x)), np.matmul(v, x), None
+    monkeypatch.setattr(var, "_fg", fg)
+    var.nfev = 0
+    assert var.run(30) == ("not converged", 30)
+
+
+def test_stiefel_without_symmetry(copy_inputs, tmp_path):
+    """The Stiefel minimization on plain (full-BZ) mmn/amn/eig files."""
+    from symwannier import expand_wannier_inputs
+
+    copy_inputs("graphene", tmp_path)
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        expand_wannier_inputs.main(["graphene"])
+        wann = Wannierize(prefix="graphene", lsym=False, variational=True,
+                          variational_method="stiefel")
+        assert wann.sym is None
+        wann.win.num_iter = 500
+        wann.run()
+    finally:
+        os.chdir(cwd)
+    assert np.sum(wann.spreads) == pytest.approx(3.6560409501, abs=1e-6)

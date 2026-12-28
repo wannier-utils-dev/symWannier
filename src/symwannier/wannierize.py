@@ -2547,7 +2547,8 @@ def main(argv=None, for_cli=False):
 
     args = parser.parse_args(argv)
     if args.variational and args.minimizer is not None:
-        parser.error("--minimizer does not apply to -V (variational), which uses L-BFGS-B")
+        parser.error("--minimizer does not apply to -V (variational), which has its own "
+                     "minimizer (--variational-method)")
     if args.variational_method is not None and not args.variational:
         parser.error("--variational-method needs -V")
     minimizer = args.minimizer if args.minimizer is not None else "cg"
