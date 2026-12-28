@@ -1046,3 +1046,246 @@ class Variational:
                 self.log.warning("the final spread from the irreducible k-points differs from "
                                  "that on the full k-mesh by %.1e Ang^2", diff)
         return omega
+
+
+
+def _skew(a):
+    return (a - _dag(a))/2
+
+
+def _polar(a):
+    """The unitary (isometric) factor of the polar decomposition, a (a^dagger a)^-1/2:
+    the retraction onto the unitary group and the Stiefel manifold. Unlike the Q
+    factor of QR it commutes with unitary transformations from either side, so a
+    symmetry-adapted gauge stays symmetry adapted."""
+    w, v = np.linalg.eigh(np.matmul(_dag(a), a))
+    return np.matmul(a, np.matmul(v / np.sqrt(w)[..., None, :], _dag(v)))
+
+
+class StiefelVariational(Variational):
+    """Riemannian L-BFGS for the total spread (experimental).
+
+    The gauge is U(k) = V(k) X(k) with X(k) in U(num_wann) and V(k) = [F(k) | Y(k)]:
+    F the unit vectors of the frozen bands and Y(k) orthonormal on the free bands of
+    the outer window, a point of the complex Stiefel manifold (R4_Eq.(3.3)). The
+    Cayley parameters of ``Variational`` rotate all free bands (num_free^2 real
+    numbers per k-point); here a step moves U only along the tangent space,
+
+        T_U = { U Omega + Z : Omega anti-Hermitian, Z = (1 - V V^dagger) Z on the
+                free bands, Z X_F^dagger = 0 (the frozen bands stay) },
+
+        dim = num_wann^2 + 2 m (num_free - m),  m = num_wann - num_froz,
+
+    in which X and the span of Y are not counted twice. Tangent vectors are kept as
+    num_bands x num_wann matrices (the 2 maxcor stored ones too: 4 GB for 36
+    k-points, 600 bands and 300 Wannier functions). With the site symmetry (-S) the variables are on
+    the irreducible k-points and the tangent vectors are projected onto the
+    symmetry-adapted ones, Omega -> mean_h S_h^dagger C_h[Omega] S_h and
+    Z -> mean_h D_h C_h[Z] S_h (the conditions of ``_init_gk_projectors``).
+
+    The minimization is L-BFGS on this manifold: the Riemannian gradient is the
+    projection of the Euclidean one, the retraction is the polar factor of
+    V + (1 - V V^dagger) xi X^dagger and of X + V^dagger xi. The stored pairs
+    (s, y) are kept as num_bands x num_wann matrices and only the direction of the
+    two-loop recursion is projected onto the tangent space (``transport_memory``
+    projects every pair at every step instead: as many iterations, 3-4 times the
+    time). The step is found by backtracking (Armijo condition, with an allowance
+    for rounding).
+    """
+
+    maxcor = 20
+    c1 = 1e-4
+    max_backtrack = 40
+    # relative rounding allowance of the Armijo condition
+    round_tol = 1e-12
+    # transport the stored pairs to every new point (else they are kept as they
+    # are, and only the direction is projected)
+    transport_memory = False
+
+    def __init__(self, wann, use_irr=None, site_sym=None, optimize_subspace=True, log=None,
+                 ibz=None):
+        super().__init__(wann, use_irr=use_irr, site_sym=site_sym,
+                         optimize_subspace=optimize_subspace, log=log, ibz=ibz)
+        if self.site_sym and not self.use_irr:
+            raise ValueError("the site symmetry needs the irreducible k-points")
+        if self.disentangle:
+            self.nfroz = np.asarray(self.w.ndimfroz)[self.kv2k]
+            self.win_rows = np.asarray(self.w.index_win)[self.kv2k]
+        else:
+            self.nfroz = np.zeros(self.nkv, dtype=int)
+            self.win_rows = np.ones([self.nkv, self.num_bands], dtype=bool)
+        # Wannier-space projector onto the directions that are not frozen bands
+        self._colmask = (np.arange(self.nw)[None, :] >= self.nfroz[:, None])
+        # the free rows that may move (the subspace may be frozen at some k)
+        self._zrows = None
+        if self.has_Y:
+            self._zrows = np.any(self.parY.mask, axis=2) if self.parY.mask is not None else self.yrmask
+        m = self.nw - self.nfroz
+        nfree = np.sum(self._zrows, axis=1) if self.has_Y else np.zeros(self.nkv, dtype=int)
+        self.dim = int(np.sum(self.nw**2 + np.where(nfree > 0, 2*m*(nfree - m), 0)))
+        self.log.info("variational (Stiefel): dimension %d (Cayley parameters: %d)%s",
+                      self.dim, self.size, ", before the symmetry projection" if self.site_sym else "")
+
+    #
+    # the tangent space
+    #
+    def _inner(self, a, b):
+        return float(np.vdot(a, b).real)
+
+    def _project_z(self, z):
+        """Average Z (rows: the free bands, padded) over the little group,
+        mean_h D_h C_h[Z] S_h, one operation at a time with the nonzero entries of
+        the rows of D_h and the columns of S_h (a few each)."""
+        if not self.site_sym or self.gk_dmat is None:
+            return z
+        if getattr(self, "_zsparse", None) is None:
+            self._zsparse = (self.gk_drows[:2], _sparse_cols(self.gk_smat)[:2])
+        (di, dv), (si, sv) = self._zsparse
+        kk = np.arange(self.nkv)[:, None]
+        out = np.zeros_like(z)
+        for h in range(self.gk_wght.shape[1]):
+            wk = self.gk_wght[:, h]
+            if not np.any(wk):
+                continue
+            zc = np.where(self.gk_conj[:, h, None, None], np.conj(z), z)
+            # D_h C[Z]: row i is sum_r dv[r, i] C[Z][di[r, i], :]
+            y = dv[:, h, 0, :, None] * zc[kk, di[:, h, 0, :], :]
+            for r in range(1, di.shape[2]):
+                y += dv[:, h, r, :, None] * zc[kk, di[:, h, r, :], :]
+            # (D_h C[Z]) S_h: column j is sum_r sv[r, j] y[:, si[r, j]]
+            yt = y.swapaxes(1, 2)
+            yz = sv[:, h, 0, :, None] * yt[kk, si[:, h, 0, :], :]
+            for r in range(1, si.shape[2]):
+                yz += sv[:, h, r, :, None] * yt[kk, si[:, h, r, :], :]
+            out += wk[:, None, None] * yz.swapaxes(1, 2)
+        return out
+
+    def _proj(self, v, x, t):
+        """Project t (nkv, num_bands, num_wann) onto the (symmetry-adapted) tangent
+        space at U = V X."""
+        u = np.matmul(v, x)
+        om = self._project_x(_skew(np.matmul(_dag(u), t)))
+        out = np.matmul(u, om)
+        if self.has_Y:
+            z = t - np.matmul(v, np.matmul(_dag(v), t))
+            xf = x * self._colmask[:, :, None]     # the rows of X of the free columns
+            z = np.matmul(z, np.matmul(_dag(xf), xf))
+            zn = self._gather_rows(z) * self._zrows[:, :, None]
+            zn = self._project_z(zn) * self._zrows[:, :, None]
+            out = out + self._scatter_rows(np.zeros_like(z), zn)
+        return out
+
+    def _retract(self, v, x, t):
+        x_new = _polar(x + np.matmul(_dag(v), t))
+        if not self.has_Y:
+            return v, x_new
+        eta = np.matmul(t - np.matmul(v, np.matmul(_dag(v), t)), _dag(x))
+        return _polar(v + eta), x_new
+
+    def _fg(self, v, x):
+        """Omega, the Riemannian gradient, the gauge and the parts at (V, X)."""
+        u_irr = np.matmul(v, x)
+        parts = None
+        if self.ibz:
+            omega, g_irr, parts = self.omega_and_grad_irr(u_irr)
+            if self.near_cut:
+                self.n_near_cut += 1
+        if not self.ibz or self.near_cut:
+            omega, grad, _ = self.omega_and_grad(self._expand(u_irr))
+            g_irr = self._reduce(grad)
+            parts = None
+        self.nfev += 1
+        return omega, self._proj(v, x, g_irr), u_irr, parts
+
+    #
+    # driver
+    #
+    def run(self, num_iter, callback=None):
+        """Minimize the total spread by Riemannian L-BFGS.
+
+        Stops as ``Variational.run``: when Omega has changed by less than
+        ``omega_thr`` over the last ``conv_window`` iterations (the range of Omega
+        there, as a step may raise it within the rounding allowance); "stalled" when no
+        step along the steepest descent direction satisfies the Armijo condition
+        (the gradient norm there in ``stall_gnorm``). The callback is that of
+        ``Variational.run``.
+        """
+        self.nfev = 0
+        self.stop_reason = None
+        self.stall_gnorm = None
+        v, x = self.V0, self.X0
+        omega, g, u_irr, parts = self._fg(v, x)
+        history = [omega]
+        mem = []    # (s, y, rho), transported to the current point
+        status = "not converged" if num_iter > 0 else "not run"
+        niter = 0
+        while niter < num_iter:
+            # two-loop recursion
+            q = g
+            alphas = []
+            for s, yv, rho in reversed(mem):
+                a = rho*self._inner(s, q)
+                alphas.append(a)
+                q = q - a*yv
+            if mem:
+                s, yv, _ = mem[-1]
+                q = q*(self._inner(s, yv)/self._inner(yv, yv))
+            for (s, yv, rho), a in zip(mem, reversed(alphas)):
+                b = rho*self._inner(yv, q)
+                q = q + (a - b)*s
+            d = self._proj(v, x, -q)
+            gd = self._inner(g, d)
+            if not mem or gd >= 0:
+                mem = []
+                d = -g
+                gd = -self._inner(g, g)
+            # backtracking
+            alpha = 1.0
+            for _ in range(self.max_backtrack):
+                vn, xn = self._retract(v, x, alpha*d)
+                omega_n, gn, un, parts_n = self._fg(vn, xn)
+                # with an allowance for rounding (as the approximate Wolfe condition of
+                # Hager and Zhang); the window ends the minimization there
+                if omega_n <= omega + self.c1*alpha*gd + self.round_tol*abs(omega):
+                    break
+                den = 2*(omega_n - omega - gd*alpha)
+                a_new = -gd*alpha**2/den if den > 0 else 0.5*alpha
+                alpha = min(max(a_new, 0.1*alpha), 0.5*alpha)
+            else:
+                if mem:
+                    mem = []
+                    continue
+                status = "stalled"
+                self.stall_gnorm = np.sqrt(self._inner(g, g))
+                break
+            niter += 1
+            if self.transport_memory:
+                s = self._proj(vn, xn, alpha*d)
+                yv = gn - self._proj(vn, xn, g)
+            else:
+                s, yv = alpha*d, gn - g
+            sy = self._inner(s, yv)
+            if self.transport_memory:
+                mem = [(self._proj(vn, xn, s0), self._proj(vn, xn, y0), r0) for s0, y0, r0 in mem]
+            if sy > 0:
+                mem.append((s, yv, 1/sy))
+                mem = mem[-self.maxcor:]
+            v, x, omega, g, u_irr, parts = vn, xn, omega_n, gn, un, parts_n
+            history.append(omega)
+            if callback is not None:
+                callback(niter, self._expand(u_irr), np.sqrt(self._inner(g, g)),
+                         None if parts is None else (omega,) + tuple(parts))
+            w = self.conv_window
+            if len(history) > w and max(history[-1-w:]) - min(history[-1-w:]) < self.omega_thr:
+                status = "converged"
+                self.stop_reason = "the change of Omega < {:.1e} Ang^2 over {} iterations".format(
+                    self.omega_thr, w)
+                break
+        self.V0, self.X0 = v, x
+        self.history = history
+        if self.has_Y:
+            self.V0n = self._gather_rows(self.V0)
+        if self.n_near_cut:
+            self.log.info("variational: %d evaluations with an M_nn at the branch cut of "
+                          "Im ln were done on the full k-mesh", self.n_near_cut)
+        return status, niter

@@ -23,6 +23,13 @@
   of k-points at a time. It disentangles on the full k-mesh when Omega_I from the
   irreducible k-points differs from that on the full mesh by more than
   1e-8 Ang^2. prefix.json records `"disentanglement_ibz"` (#72).
+- `-V --variational-method stiefel` minimizes by a Riemannian L-BFGS on the
+  unitary group and the Stiefel manifold of the subspace instead of L-BFGS-B on
+  Cayley parameters: fewer variables (X and the span of the subspace are not
+  counted twice), the same spread; Fe with SOC (10x10x10, `-S`) in half the
+  time (51 s against 99 s), and down the long valley of the spread in a third of
+  the iterations. With `-S` the steps are averaged over the little group. The
+  default stays `cayley`; prefix.json records `"variational_method"` (#76).
 
 ### Changed
 

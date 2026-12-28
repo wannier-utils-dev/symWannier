@@ -132,13 +132,18 @@ class Wannierize:
         not used. With lsite_sym the independent variables are the gauge matrices
         on the irreducible k-points, kept symmetry adapted (R5). See variational.py.
         Not with comm of more than one rank.
+    variational_method : str, optional
+        How the variational minimization moves on the gauge: "cayley" (default),
+        L-BFGS-B on Cayley parameters of the unitary matrices, or "stiefel",
+        Riemannian L-BFGS on the unitary group and the Stiefel manifold of the
+        subspace (variational.StiefelVariational).
     output_dir : str, optional
         Directory for prefix_hr.dat, prefix_tb.dat, prefix_u.mat and
         prefix_u_dis.mat, made when they are written. Default: symwan, or
         symwan_sa with lsite_sym, in the directory of prefix.
     """
 
-    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False, variational=False):
+    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False, variational=False, variational_method="cayley"):
         self.log = log or logging.getLogger(__name__)
         if not self.log.handlers:
             # Determine log level
@@ -149,6 +154,9 @@ class Wannierize:
             else:
                 level = log_level
             logging.basicConfig(level=level, handlers=[_ConsoleHandler()])
+        if variational_method not in ("cayley", "stiefel"):
+            raise ValueError("variational_method must be 'cayley' or 'stiefel', not {!r}".format(
+                variational_method))
         _section("Input")
         self.log.debug(f"Initializing Wannierize with prefix={prefix}, lsym={lsym}, lsite_sym={lsite_sym}")
         self.prefix = prefix
@@ -268,6 +276,7 @@ class Wannierize:
             raise ValueError("minimizer must be 'sd', 'cg' or 'lbfgs', not {!r}".format(minimizer))
         self.minimizer = minimizer
         self.variational = variational
+        self.variational_method = variational_method
         self.variational_ibz = None
         self.disentanglement_ibz = None
         # the minimization stops when the gradient, root mean square over the
@@ -426,12 +435,12 @@ class Wannierize:
         dis_extract is the starting point. With -S the spread is also shown as a
         sum over the stars of the irreducible k-points, before and after.
         """
-        from symwannier.variational import Variational
+        from symwannier.variational import StiefelVariational, Variational
         _section("Spread minimization (variational)")
         self.log.warning("the variational minimization (-V) is experimental")
         with self.time.clock("initial U"):
             self.init_Umat_and_Mmn()
-            var = Variational(self)
+            var = (StiefelVariational if self.variational_method == "stiefel" else Variational)(self)
         if var.use_irr:
             self.variational_ibz = bool(var.ibz)
             if var.ibz:
@@ -474,8 +483,9 @@ class Wannierize:
         if self._min_status == "converged":
             _print("  converged after {} iterations: {}".format(n_done, var.stop_reason))
         elif self._min_status == "stalled":
-            _print("  stopped after {} iterations: L-BFGS-B made no step (gradient {:.1e})".format(
-                n_done, var.stall_gnorm))
+            _print("  stopped after {} iterations: {} (gradient {:.1e})".format(
+                n_done, "no step lowers Omega" if self.variational_method == "stiefel"
+                else "L-BFGS-B made no step", var.stall_gnorm))
         elif self._min_status == "not converged":
             self.log.warning("the spread did not converge in num_iter = %d iterations",
                              self.win.num_iter)
@@ -547,8 +557,10 @@ class Wannierize:
             rows.append(("disentanglement", "none"))
         if self.variational:
             from symwannier.variational import Variational
+            how = ("Riemannian L-BFGS on the Stiefel manifold" if self.variational_method == "stiefel"
+                   else "L-BFGS-B on Cayley parameters")
             rows += [("minimizer", "variational, subspace and gauge together "
-                      "(L-BFGS-B, experimental; --minimizer not used)"),
+                      "({}, experimental; --minimizer not used)".format(how)),
                      ("num_iter", self.win.num_iter),
                      ("convergence", "the change of Omega < {:.1e} Ang^2 over {} iterations".format(
                          Variational.omega_thr, Variational.conv_window))]
@@ -639,7 +651,8 @@ class Wannierize:
         In the minimization history, "gradient" is the RMS gradient at the start of
         the step that led to the iteration (null for iteration 0); with
         "variational" (-V) it is the norm of the gradient with respect to the real
-        parameters at the iteration (variational.py), and "variational_ibz" says
+        parameters at the iteration (variational.py; with "variational_method"
+        "stiefel", of the Riemannian gradient), and "variational_ibz" says
         whether -S -V evaluated the spread from the irreducible k-points (null
         otherwise); "disentanglement_ibz" whether -S -V disentangled from the
         irreducible k-points (null without -S -V or disentanglement). "status" is
@@ -665,6 +678,7 @@ class Wannierize:
                                 "projectability" if self.projectability_disentangle else "energy windows"),
             "minimizer": "variational" if self.variational else self.minimizer,
             "variational": bool(self.variational),
+            "variational_method": self.variational_method if self.variational else None,
             "variational_ibz": self.variational_ibz,
             "disentanglement_ibz": self.disentanglement_ibz,
             "num_iter": int(win.num_iter),
@@ -2507,6 +2521,13 @@ def main(argv=None, for_cli=False):
     )
 
     parser.add_argument(
+        "--variational-method",
+        choices=["cayley", "stiefel"], default=None,
+        help="With -V: L-BFGS-B on Cayley parameters of the unitary matrices "
+             "(default), or Riemannian L-BFGS on the Stiefel manifold of the subspace"
+    )
+
+    parser.add_argument(
         "-o", "--output-dir",
         default=None, metavar="DIR",
         help="Output directory (default: symwan, or symwan_sa with -S, in the "
@@ -2526,7 +2547,10 @@ def main(argv=None, for_cli=False):
 
     args = parser.parse_args(argv)
     if args.variational and args.minimizer is not None:
-        parser.error("--minimizer does not apply to -V (variational), which uses L-BFGS-B")
+        parser.error("--minimizer does not apply to -V (variational), which has its own "
+                     "minimizer (--variational-method)")
+    if args.variational_method is not None and not args.variational:
+        parser.error("--variational-method needs -V")
     minimizer = args.minimizer if args.minimizer is not None else "cg"
 
     # under MPI only rank 0 prints
@@ -2570,7 +2594,7 @@ def main(argv=None, for_cli=False):
             for logger in loggers:
                 logger.addHandler(handler)
 
-        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr, variational=args.variational)
+        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr, variational=args.variational, variational_method=args.variational_method or "cayley")
         wann.run()
         if is_root:
             _report_end()

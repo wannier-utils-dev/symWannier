@@ -10,6 +10,7 @@ import pytest
 from symwannier.wannierize import Wannierize
 from symwannier.variational import (
     AntiHermParam,
+    StiefelVariational,
     Variational,
     _dag,
     _sandwich,
@@ -325,6 +326,7 @@ def test_default_json_says_not_variational(run_wannier):
     with open(workdir / wann.file_json) as fp:
         par = json.load(fp)["parameters"]
     assert par["variational"] is False and par["minimizer"] == "cg"
+    assert par["variational_method"] is None
     assert par["variational_ibz"] is None
     assert par["disentanglement_ibz"] is None
 
@@ -751,3 +753,160 @@ def test_sparse_products_equal_the_dense_ones():
     dense = np.einsum("kh,khmn->kmn", wght, d @ ac @ _dag(d))
     sparse = _sandwich(a, _sparse_cols(d.swapaxes(-1, -2)), conj, wght)
     assert np.allclose(sparse, dense, rtol=0, atol=1e-13)
+
+
+# Riemannian L-BFGS on the Stiefel manifold (experimental)
+
+@pytest.mark.parametrize("material, lsite_sym", [("diamond", False), ("graphene", False),
+                                                 ("GaAs", False), ("graphene", True),
+                                                 ("GaAs", True), ("Sb", True),
+                                                 ("Fe_atom_proj", True)])
+def test_stiefel_gradient_and_retraction(setup_wann, material, lsite_sym):
+    """The Riemannian gradient against finite differences along the retraction; the
+    retraction stays on the manifold (X unitary, V orthonormal with the frozen bands)
+    and, with -S, symmetry adapted. (Not Sn: its outer window holds bands of a
+    multiplet cut by num_bands at Gamma, where the expanded M(k,b) is not
+    M(k+b,-b)^dagger, so that no gradient formula applies there; test_mmn_symmetry.py.)
+    Fe_atom_proj has the subspace frozen at one irreducible k-point (the top band of
+    the window)."""
+    var = StiefelVariational(setup_wann(material, lsite_sym=lsite_sym))
+    if material == "graphene":
+        # k-points with all Wannier functions frozen, and with free ones
+        assert np.any(var.nfroz == var.nw) and np.any(var.nfroz < var.nw)
+    var.nfev = 0
+    v, x = var.V0, var.X0
+    omega, g, _, _ = var._fg(v, x)
+    rng = np.random.default_rng(4)
+    # rounding dominates the central difference below h ~ 1e-5
+    h = 1e-4
+    for _ in range(3):
+        t = rng.standard_normal(v.shape) + 1j*rng.standard_normal(v.shape)
+        xi = var._proj(v, x, t)
+        xi /= np.sqrt(var._inner(xi, xi))
+        # a projector (to the accuracy of the representation matrices, ~1e-10)
+        assert np.allclose(var._proj(v, x, xi), xi, atol=1e-8)
+        fp = var._fg(*var._retract(v, x, h*xi))[0]
+        fm = var._fg(*var._retract(v, x, -h*xi))[0]
+        # the expanded M(k,b) is M(k+b,-b)^dagger to ~1e-7 only, which the gradient
+        # formula on the full mesh assumes (1e-8 off for GaAs; the Cayley gradient
+        # is off as much)
+        assert (fp - fm)/(2*h) == pytest.approx(var._inner(g, xi), abs=1e-7 if not var.ibz else 1e-9)
+        vn, xn = var._retract(v, x, 0.3*xi)
+        assert np.allclose(np.matmul(_dag(xn), xn), np.eye(var.nw), atol=1e-12)
+        assert np.allclose(np.matmul(_dag(vn), vn), np.eye(var.nw), atol=1e-12)
+        assert np.allclose(vn[var.V0 == 1], 1, atol=1e-12)   # the frozen columns
+        if lsite_sym:
+            # no more than the starting gauge breaks it (Sb: 1e-3, a multiplet cut by
+            # num_bands)
+            sym_res = lambda u: np.max(np.abs(var.w.amn._symmetrize_Gk_internal(u) - u))
+            res0 = sym_res(np.matmul(v, x))
+            assert sym_res(np.matmul(vn, xn)) < max(10*res0, 1e-8)
+
+
+@pytest.mark.parametrize("material, lsite_sym", [("graphene", False), ("Sn", False),
+                                                 ("GaAs", False), ("graphene", True),
+                                                 ("GaAs", True), ("Sb", True)])
+def test_stiefel_and_cayley_runs_agree(setup_wann, material, lsite_sym):
+    """Riemannian L-BFGS on the Stiefel manifold and L-BFGS-B on the Cayley
+    parameters reach the same spread; the gauge keeps the frozen bands."""
+    omegas = []
+    for cls in [StiefelVariational, Variational]:
+        wann = setup_wann(material, lsite_sym=lsite_sym)
+        var = cls(wann)
+        status, _ = var.run(500)
+        assert status in ("converged", "stalled")
+        omegas.append(var.finalize())
+        if cls is StiefelVariational and wann.disentangle:
+            umat = np.matmul(wann.Umat_opt, wann.Umat)
+            for k in range(wann.nk):
+                froz = wann.index_froz[k]
+                proj = np.matmul(umat[k], _dag(umat[k]))[froz][:, froz]
+                assert np.allclose(proj, np.eye(np.sum(froz)), atol=1e-10)
+    assert omegas[0] == pytest.approx(omegas[1], abs=1e-7)
+
+
+def test_cli_stiefel(copy_inputs, tmp_path):
+    """main(-S -V --variational-method stiefel): the report and prefix.json;
+    --variational-method needs -V."""
+    from symwannier.wannierize import main
+    copy_inputs("graphene", tmp_path)
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        with pytest.raises(SystemExit):
+            main(["-S", "--variational-method", "stiefel", "graphene"])
+        main(["-S", "-V", "--variational-method", "stiefel", "graphene"])
+    finally:
+        os.chdir(cwd)
+    out = tmp_path / "symwan_sa"
+    log = (out / "graphene.log").read_text()
+    data = json.loads((out / "graphene.json").read_text())
+    assert "Riemannian L-BFGS on the Stiefel manifold" in " ".join(log.split())
+    par = data["parameters"]
+    assert par["variational"] is True and par["variational_method"] == "stiefel"
+    assert par["variational_ibz"] is True
+    assert data["minimization"]["status"] in ("converged", "stalled")
+    assert data["spread"]["omega"] == pytest.approx(3.6560409501, abs=1e-7)
+
+
+def test_variational_method_is_checked():
+    with pytest.raises(ValueError, match="variational_method"):
+        Wannierize(prefix="none", variational=True, variational_method="qr")
+
+
+@pytest.mark.parametrize("material", ["diamond", "graphene"])
+def test_stiefel_spread_not_worse_than_two_step(run_wannier, material):
+    """The Stiefel minimization (-S -V) does not end above the two-step result."""
+    ref, _ = run_wannier(material, lsym=True, lsite_sym=True, num_iter=200)
+    var, _ = run_wannier(material, lsym=True, lsite_sym=True, num_iter=200,
+                         variational=True, variational_method="stiefel")
+    assert np.sum(var.spreads) <= np.sum(ref.spreads) + 1e-6
+
+
+def test_stiefel_window_needs_omega_flat(setup_wann, monkeypatch):
+    """The Armijo condition allows a rise of Omega within rounding (round_tol
+    |Omega|); rises that add up to more than omega_thr over the window are not
+    convergence."""
+    var = StiefelVariational(setup_wann("diamond"))
+    omega0, rise = 1e4, 0.9e-8           # each rise within 1e-12 * 1e4
+    assert rise < var.round_tol*omega0 and var.conv_window*rise > var.omega_thr
+    calls = [0]
+
+    def fg(v, x):
+        calls[0] += 1
+        return omega0 + rise*(calls[0] - 1), np.zeros_like(np.matmul(v, x)), np.matmul(v, x), None
+    monkeypatch.setattr(var, "_fg", fg)
+    var.nfev = 0
+    assert var.run(30) == ("not converged", 30)
+
+
+def test_stiefel_without_symmetry(copy_inputs, tmp_path):
+    """The Stiefel minimization on plain (full-BZ) mmn/amn/eig files."""
+    from symwannier import expand_wannier_inputs
+
+    copy_inputs("graphene", tmp_path)
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        expand_wannier_inputs.main(["graphene"])
+        wann = Wannierize(prefix="graphene", lsym=False, variational=True,
+                          variational_method="stiefel")
+        assert wann.sym is None
+        wann.win.num_iter = 500
+        wann.run()
+    finally:
+        os.chdir(cwd)
+    assert np.sum(wann.spreads) == pytest.approx(3.6560409501, abs=1e-6)
+
+
+@pytest.mark.parametrize("material", ["graphene", "Fe_atom_proj"])
+def test_stiefel_sparse_z_projection(setup_wann, material):
+    """_project_z by the nonzero entries equals the dense mean_h D_h C_h[Z] S_h."""
+    var = StiefelVariational(setup_wann(material, lsite_sym=True))
+    assert var.has_Y and var.gk_dmat is not None
+    rng = np.random.default_rng(6)
+    z = rng.standard_normal((var.nkv, var.nnmax, var.nw)) + 1j*rng.standard_normal((var.nkv, var.nnmax, var.nw))
+    zc = z[:, None].repeat(var.gk_dmat.shape[1], axis=1)
+    zc[var.gk_conj] = np.conj(zc[var.gk_conj])
+    dense = np.einsum("kh,khij,khjn,khnm->kim", var.gk_wght, var.gk_dmat, zc, var.gk_smat)
+    assert np.allclose(var._project_z(z), dense, atol=1e-12)
