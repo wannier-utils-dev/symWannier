@@ -142,6 +142,14 @@ def cayley_grad(a, gq):
     return 0.5 * np.matmul(np.linalg.solve(_dag(p), gq), _dag(eye + q))
 
 
+class _Converged(Exception):
+    """Ends an L-BFGS-B run from its callback (at the parameters x)."""
+
+    def __init__(self, x, omega):
+        super().__init__()
+        self.x, self.omega = x, omega
+
+
 class AntiHermParam:
     """Map a batch of anti-Hermitian matrices to a real parameter vector.
 
@@ -226,8 +234,13 @@ class Variational:
         not symmetry adapted.
     """
 
-    # the minimization stops when an L-BFGS-B run changes Omega by less than this (Ang^2)
+    # the minimization stops when Omega has decreased by less than omega_thr (Ang^2)
+    # over the last conv_window iterations
     omega_thr = 1e-8
+    conv_window = 10
+    # relative tolerance of an L-BFGS-B run: small, so that a run is not ended by
+    # one iteration that lowers Omega little where the spread is badly conditioned
+    ftol = 1e-14
     # the evaluation from the irreducible k-points is exact for a symmetry-adapted
     # gauge only; it is used when it gives the full-mesh spread of the starting
     # gauge to this accuracy (Ang^2)
@@ -886,8 +899,14 @@ class Variational:
         The parameters are the anti-Hermitian generators A of the unitary part and
         (with disentanglement) of the subspace rotation, taken with respect to the
         current gauge.  After each L-BFGS-B run the base point is moved to the
-        current gauge and the generators are reset to zero; the minimization stops
-        when a run changes Omega by less than ``omega_thr``.
+        current gauge and the generators are reset to zero. The minimization stops
+        when Omega has decreased by less than ``omega_thr`` over the last
+        ``conv_window`` iterations, or when a run that L-BFGS-B ended by its own
+        test (the last relative decrease below ``ftol``) is followed by one that
+        makes no step, with a gradient (norm over the real parameters) below
+        ``omega_thr``. (Stopping when one run changed Omega little let
+        the minimization stop where Omega was still decreasing: in Fe with SOC, a
+        run ended by one weak iteration stopped 2e-6 Ang^2 above where it went on.)
 
         Parameters
         ----------
@@ -900,15 +919,16 @@ class Variational:
             (Omega, Omega_I, Omega_D, Omega_OD) from the irreducible k-points
             (None otherwise).
         ftol : float, optional
-            Relative tolerance of L-BFGS-B (default: ``omega_thr`` * 1e-2).
+            Relative tolerance of L-BFGS-B (default: ``ftol``).
         max_outer : int, optional
             Maximum number of re-anchoring cycles.
 
         Returns
         -------
         status : str
-            "converged", "stalled" (an L-BFGS-B run made no step), "not converged"
-            or "not run" (num_iter = 0).
+            "converged" (the reason in ``stop_reason``), "stalled" (an L-BFGS-B
+            run made no step; the gradient norm there in ``stall_gnorm``),
+            "not converged" or "not run" (num_iter = 0).
         niter : int
             Number of iterations.
         """
@@ -917,41 +937,70 @@ class Variational:
         self.log.debug("variational: %d real parameters", self.size)
         niter = 0
         status = "not converged" if num_iter > 0 else "not run"
+        self.stop_reason = None
+        self.stall_gnorm = None    # gradient norm where a run made no step
+        history = [omega]    # Omega at the start and after every iteration
+
+        def window_converged():
+            w = self.conv_window
+            return len(history) > w and history[-1-w] - history[-1] < self.omega_thr
+
+        # the previous run ended by L-BFGS-B's own test (the last relative decrease
+        # of Omega below ftol); with a next run that makes no step, converged
+        ended_by_ftol = False
         for iout in range(max_outer):
-            omega_prev = omega
             maxiter = num_iter - niter
             if maxiter <= 0:
                 break
+            steps = [0]    # of this run
 
             def step(xk):
                 nonlocal niter
                 niter += 1
-                if callback is None:
-                    return
+                steps[0] += 1
                 if self._last is None or self._last[0] != xk.tobytes():
                     self.fun(xk)
                 _, u_irr, omega_k, gnorm, parts = self._last
-                if parts is not None:
-                    parts = (omega_k,) + tuple(parts)
-                callback(niter, self._expand(u_irr), gnorm, parts)
+                history.append(omega_k)
+                if callback is not None:
+                    if parts is not None:
+                        parts = (omega_k,) + tuple(parts)
+                    callback(niter, self._expand(u_irr), gnorm, parts)
+                if window_converged():
+                    raise _Converged(xk.copy(), omega_k)
 
-            res = scipy.optimize.minimize(
-                self.fun, p0, jac=True, method="L-BFGS-B", callback=step,
-                options={"maxiter": maxiter,
-                         "ftol": self.omega_thr*1e-2 if ftol is None else ftol,
-                         "gtol": 0.0, "maxcor": 20},
-            )
-            omega = res.fun
-            self._anchor(res.x)
+            try:
+                res = scipy.optimize.minimize(
+                    self.fun, p0, jac=True, method="L-BFGS-B", callback=step,
+                    options={"maxiter": maxiter,
+                             "ftol": self.ftol if ftol is None else ftol,
+                             "gtol": 0.0, "maxcor": 20},
+                )
+                x, omega, nit, success, message = res.x, res.fun, res.nit, res.success, res.message
+            except _Converged as stop:
+                x, omega, nit, success, message = stop.x, stop.omega, steps[0], False, "window"
+            self._anchor(x)
             self.log.debug("variational: outer %d: omega=%.10f nit=%d %s",
-                           iout+1, omega, res.nit, res.message)
-            # a run that made no step (e.g. a failed line search) has not converged
-            if res.nit == 0:
-                status = "stalled"
-                break
-            if abs(omega - omega_prev) < self.omega_thr:
+                           iout+1, omega, nit, message)
+            if window_converged():
                 status = "converged"
+                self.stop_reason = "the change of Omega < {:.1e} Ang^2 over {} iterations".format(
+                    self.omega_thr, self.conv_window)
                 break
+            if nit == 0:
+                # Omega had stopped changing beyond rounding, no step lowers it, and
+                # the gradient is negligible: stationary to rounding
+                self.stall_gnorm = np.linalg.norm(self.fun(np.zeros(self.size))[1])
+                if ended_by_ftol and self.stall_gnorm < self.omega_thr:
+                    status = "converged"
+                    self.stop_reason = ("L-BFGS-B: Omega changed by rounding only, no step "
+                                        "lowers it and the gradient is below {:.1e}".format(
+                                            self.omega_thr))
+                # a run that made no step (e.g. a failed line search) has not converged
+                else:
+                    status = "stalled"
+                break
+            ended_by_ftol = bool(success)
         if self.n_near_cut:
             self.log.info("variational: %d evaluations with an M_nn at the branch cut of "
                           "Im ln were done on the full k-mesh", self.n_near_cut)

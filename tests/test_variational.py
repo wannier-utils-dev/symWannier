@@ -365,6 +365,76 @@ def test_a_run_without_a_step_is_not_converged(setup_wann, monkeypatch):
     assert var.run(10) == ("stalled", 0)
 
 
+def _scripted_runs(monkeypatch, var, runs, gnorm=0.0):
+    """L-BFGS-B replaced by runs that visit the given Omega, one per iteration;
+    each run is (omegas, success); the gradient has the norm gnorm. Returns the
+    number of runs started."""
+    import scipy.optimize
+    state = {"omega": None, "runs": 0}
+
+    def fun(p):
+        g = np.zeros_like(p)
+        g[0] = gnorm
+        var._last = (p.tobytes(), None, state["omega"], gnorm, None)
+        return state["omega"], g
+    monkeypatch.setattr(var, "fun", fun)
+    monkeypatch.setattr(var, "_anchor", lambda p: None)
+    state["omega"] = runs[0][0][0] + 1.0       # the starting point
+    it = iter(runs)
+
+    def minimize(f, x0, callback=None, **kwargs):
+        omegas, success = next(it)
+        state["runs"] += 1
+        x = x0.copy()
+        for n, omega in enumerate(omegas):
+            x[0] += 1e-3
+            state["omega"] = omega
+            callback(x.copy())
+        return scipy.optimize.OptimizeResult(x=x, fun=state["omega"], nit=len(omegas),
+                                             success=success, message="scripted")
+    monkeypatch.setattr(scipy.optimize, "minimize", minimize)
+    return state
+
+
+def test_the_minimization_stops_when_omega_stops_decreasing(setup_wann, monkeypatch):
+    """Fe with SOC stopped 2e-6 Ang^2 too early: an L-BFGS-B run ended by one
+    iteration that lowered Omega little, and the next, short run changed Omega by
+    less than omega_thr. Now the decrease over the last conv_window iterations
+    decides, across runs."""
+    var = Variational(setup_wann("diamond"))
+    thr, w = var.omega_thr, var.conv_window
+    steady = list(10 - 1e-7*np.arange(30))                  # 1e-7 per iteration
+    run1 = steady + [steady[-1] - 1e-10]                     # one weak iteration ends it
+    run2 = [run1[-1] - 1e-9*(i+1) for i in range(3)]          # a short run: 3e-9 in all
+    more = [run2[-1] - 1e-7*(i+1) for i in range(20)]         # Omega goes on decreasing
+    flat = [more[-1] - 1e-10*(i+1) for i in range(30)]        # until it stops
+    state = _scripted_runs(monkeypatch, var, [(run1, False), (run2, False), (more + flat, False)])
+    status, niter = var.run(1000)
+    assert status == "converged" and state["runs"] == 3
+    # the first window of conv_window flat iterations with a decrease below omega_thr
+    assert niter == len(run1) + len(run2) + len(more) + w
+    assert var.stop_reason == "the change of Omega < {:.1e} Ang^2 over {} iterations".format(thr, w)
+
+
+def test_a_run_ended_by_ftol_needs_a_next_run_without_a_step(setup_wann, monkeypatch):
+    """L-BFGS-B's own test (the last relative decrease below ftol) does not by
+    itself mean converged: Omega may go on decreasing from there. A next run that
+    makes no step does (as in diamond, at rounding level within conv_window
+    iterations)."""
+    for gnorm, expected in [(0.0, "converged"), (1e-6, "stalled")]:
+        var = Variational(setup_wann("diamond"))
+        state = _scripted_runs(monkeypatch, var, [([5.0, 4.0, 3.0], True), ([], False)],
+                               gnorm=gnorm)
+        assert var.run(1000) == (expected, 3) and state["runs"] == 2
+        assert var.stall_gnorm == pytest.approx(gnorm)
+        if expected == "converged":
+            assert var.stop_reason.startswith("L-BFGS-B: Omega changed by rounding only")
+    var = Variational(setup_wann("diamond"))
+    more = [3.0 - 0.1*(i+1) for i in range(5)]
+    state = _scripted_runs(monkeypatch, var, [([5.0, 4.0, 3.0], True), (more, False), ([], False)])
+    assert var.run(1000) == ("stalled", 8) and state["runs"] == 3
+
+
 # the spread and its gradient from the irreducible k-points (R5_Sec.S6.3-S6.4)
 
 IBZ_MATERIALS = ["diamond", "graphene", "GaAs", "Fe_atom_proj"]
@@ -426,13 +496,16 @@ def test_ibz_falls_back_for_a_non_symmetric_start(setup_wann, caplog):
 
 
 def test_ibz_and_full_mesh_runs_agree(setup_wann):
-    """Graphene -S -V (subspace and gauge): the same minimum either way."""
+    """Graphene -S -V (subspace and gauge): the same minimum either way. How the
+    minimization stops depends on the SciPy version: with SciPy 1.15 L-BFGS-B makes
+    no further step once Omega is at rounding, with a gradient of 3e-8 ("stalled");
+    the stopping rule itself is tested with scripted runs above."""
     omegas = []
     for ibz in [True, False]:
         wann = setup_wann("graphene", lsite_sym=True)
         var = Variational(wann, ibz=ibz)
         status, _ = var.run(200)
-        assert status == "converged"
+        assert status in ("converged", "stalled")
         omegas.append(var.finalize())
     assert omegas[0] == pytest.approx(omegas[1], abs=1e-7)
 

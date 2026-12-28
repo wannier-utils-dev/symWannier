@@ -472,10 +472,10 @@ class Wannierize:
             self._min_status, n_done = var.run(self.win.num_iter, callback=step)
             omega = var.finalize()
         if self._min_status == "converged":
-            _print("  converged after {} iterations: an L-BFGS-B run changed Omega by less "
-                   "than {:.1e} Ang^2".format(n_done, var.omega_thr))
+            _print("  converged after {} iterations: {}".format(n_done, var.stop_reason))
         elif self._min_status == "stalled":
-            _print("  stopped after {} iterations: L-BFGS-B made no step".format(n_done))
+            _print("  stopped after {} iterations: L-BFGS-B made no step (gradient {:.1e})".format(
+                n_done, var.stall_gnorm))
         elif self._min_status == "not converged":
             self.log.warning("the spread did not converge in num_iter = %d iterations",
                              self.win.num_iter)
@@ -550,8 +550,8 @@ class Wannierize:
             rows += [("minimizer", "variational, subspace and gauge together "
                       "(L-BFGS-B, experimental; --minimizer not used)"),
                      ("num_iter", self.win.num_iter),
-                     ("convergence", "an L-BFGS-B run changes Omega by < {:.1e} Ang^2".format(
-                         Variational.omega_thr))]
+                     ("convergence", "the change of Omega < {:.1e} Ang^2 over {} iterations".format(
+                         Variational.omega_thr, Variational.conv_window))]
         else:
             rows += [("minimizer", self.minimizer),
                      ("num_iter", self.win.num_iter),
