@@ -33,7 +33,8 @@
 ### Fixed
 
 - `-V` stops when Omega has decreased by less than 1e-8 Ang^2 over the last 10
-  iterations (or when it changes by rounding only and no step lowers it), instead
+  iterations (or when it changes by rounding only, L-BFGS-B takes no further step
+  and the gradient is below 1e-8), instead
   of when one L-BFGS-B run changed it by less than 1e-8 Ang^2: a run ended by one
   iteration that lowered Omega little could stop the minimization where Omega
   was still decreasing (Fe with SOC, 10x10x10: 2.4e-6 Ang^2 above, now 9e-8;

@@ -365,15 +365,18 @@ def test_a_run_without_a_step_is_not_converged(setup_wann, monkeypatch):
     assert var.run(10) == ("stalled", 0)
 
 
-def _scripted_runs(monkeypatch, var, runs):
+def _scripted_runs(monkeypatch, var, runs, gnorm=0.0):
     """L-BFGS-B replaced by runs that visit the given Omega, one per iteration;
-    each run is (omegas, success). Returns the number of runs started."""
+    each run is (omegas, success); the gradient has the norm gnorm. Returns the
+    number of runs started."""
     import scipy.optimize
     state = {"omega": None, "runs": 0}
 
     def fun(p):
-        var._last = (p.tobytes(), None, state["omega"], 0.0, None)
-        return state["omega"], np.zeros_like(p)
+        g = np.zeros_like(p)
+        g[0] = gnorm
+        var._last = (p.tobytes(), None, state["omega"], gnorm, None)
+        return state["omega"], g
     monkeypatch.setattr(var, "fun", fun)
     monkeypatch.setattr(var, "_anchor", lambda p: None)
     state["omega"] = runs[0][0][0] + 1.0       # the starting point
@@ -418,10 +421,13 @@ def test_a_run_ended_by_ftol_needs_a_next_run_without_a_step(setup_wann, monkeyp
     itself mean converged: Omega may go on decreasing from there. A next run that
     makes no step does (as in diamond, at rounding level within conv_window
     iterations)."""
-    var = Variational(setup_wann("diamond"))
-    state = _scripted_runs(monkeypatch, var, [([5.0, 4.0, 3.0], True), ([], False)])
-    assert var.run(1000) == ("converged", 3) and state["runs"] == 2
-    assert var.stop_reason.startswith("L-BFGS-B: Omega changed by rounding only")
+    for gnorm, expected in [(0.0, "converged"), (1e-6, "stalled")]:
+        var = Variational(setup_wann("diamond"))
+        state = _scripted_runs(monkeypatch, var, [([5.0, 4.0, 3.0], True), ([], False)],
+                               gnorm=gnorm)
+        assert var.run(1000) == (expected, 3) and state["runs"] == 2
+        if expected == "converged":
+            assert var.stop_reason.startswith("L-BFGS-B: Omega changed by rounding only")
     var = Variational(setup_wann("diamond"))
     more = [3.0 - 0.1*(i+1) for i in range(5)]
     state = _scripted_runs(monkeypatch, var, [([5.0, 4.0, 3.0], True), (more, False), ([], False)])

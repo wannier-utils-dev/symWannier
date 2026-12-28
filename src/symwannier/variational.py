@@ -903,7 +903,8 @@ class Variational:
         when Omega has decreased by less than ``omega_thr`` over the last
         ``conv_window`` iterations, or when a run that L-BFGS-B ended by its own
         test (the last relative decrease below ``ftol``) is followed by one that
-        makes no step. (Stopping when one run changed Omega little let
+        makes no step, with a gradient (norm over the real parameters) below
+        ``omega_thr``. (Stopping when one run changed Omega little let
         the minimization stop where Omega was still decreasing: in Fe with SOC, a
         run ended by one weak iteration stopped 2e-6 Ang^2 above where it went on.)
 
@@ -985,11 +986,13 @@ class Variational:
                     self.omega_thr, self.conv_window)
                 break
             if nit == 0:
-                # Omega had stopped changing beyond rounding, and no step lowers it
-                if ended_by_ftol:
+                # Omega had stopped changing beyond rounding, no step lowers it, and
+                # the gradient is negligible: stationary to rounding
+                if ended_by_ftol and np.linalg.norm(self.fun(np.zeros(self.size))[1]) < self.omega_thr:
                     status = "converged"
-                    self.stop_reason = ("L-BFGS-B: Omega changed by rounding only, and no "
-                                        "step from there lowers it")
+                    self.stop_reason = ("L-BFGS-B: Omega changed by rounding only, no step "
+                                        "lowers it and the gradient is below {:.1e}".format(
+                                            self.omega_thr))
                 # a run that made no step (e.g. a failed line search) has not converged
                 else:
                     status = "stalled"
