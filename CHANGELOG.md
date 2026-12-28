@@ -72,7 +72,7 @@
   instead of a dense nks x nsym x nbnd^2 array (Fe with SOC, 10x10x10: 55 MB,
   0.4% nonzero; about 10 GB for 600 bands, 36 irreducible k-points and 48
   operations). Indexing `repmat[ik, isym]` still gives the dense matrix.
-  Results unchanged.
+  Results unchanged (#78).
 
 ## 2.0.0 (2026-12-20)
 
