@@ -299,6 +299,32 @@ class Mmn:
                 mmn[il,jb,:,:] *= lk["phase"]
         return mmn
 
+    # the representation matrix of the identity is the unit matrix to this
+    ident_thr = 1e-10
+
+    def irr_overlaps(self):
+        """Overlaps of the irreducible k-points, in the order of sym.iks2ik.
+
+        The data read, without a copy, when every link of an irreducible k-point is
+        built from itself by the identity, whose representation matrix is the unit
+        matrix to ident_thr (as expand() would, but without the product with it);
+        else expand(sym.iks2ik).
+        """
+        if self.mmn_irr is None:
+            raise RuntimeError("irr_overlaps() needs Mmn(..., expand=False)")
+        sym = self.sym
+        for iks, ikf in enumerate(sym.iks2ik):
+            for ibf in range(self.nb):
+                lk = irr_link(sym, self.nnkp, self._bvec_equiv, ikf, ibf)
+                h = lk["isym"]
+                d = sym.repmat[sym.equiv[lk["ikbi"]], h]
+                if not (lk["iki"] == iks and lk["ibi"] == ibf and not lk["conj_f"]
+                        and lk["factor"] == 1 and lk["phase"] == 1
+                        and np.array_equal(sym.s[h], np.eye(3)) and sym.t_rev[h] == 0
+                        and np.max(np.abs(d - np.eye(d.shape[0]))) <= self.ident_thr):
+                    return self.expand(sym.iks2ik)
+        return self.mmn_irr
+
     def write_mmn(self, file_mmn):
         """Write overlap matrices to file in wannier90 format."""
         if not self.kd.serial:
