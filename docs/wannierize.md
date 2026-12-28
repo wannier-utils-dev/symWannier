@@ -79,7 +79,8 @@ by ```num_bands``` in the outer window), the disentanglement is repeated on the
 full k-mesh (with a warning), and so is anything that needs the overlaps there.
 
 The minimization stops when the spread has changed by less than 1e-8 Ang^2 over
-the last 10 iterations, or after ```num_iter``` iterations; ```--minimizer```, ```conv_tol``` and
+the last 10 iterations (or, earlier, when it changes by rounding only and no step
+lowers it), or after ```num_iter``` iterations; ```--minimizer```, ```conv_tol``` and
 ```conv_window``` do not apply. With ```-S```, if the outer window holds bands
 whose degenerate multiplet is cut by ```num_bands```, only the gauge is optimized
 (with a warning); lower ```dis_win_max``` or increase ```num_bands``` to optimize

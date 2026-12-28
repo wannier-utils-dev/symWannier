@@ -901,7 +901,9 @@ class Variational:
         current gauge.  After each L-BFGS-B run the base point is moved to the
         current gauge and the generators are reset to zero. The minimization stops
         when Omega has decreased by less than ``omega_thr`` over the last
-        ``conv_window`` iterations. (Stopping when one run changed Omega little let
+        ``conv_window`` iterations, or when a run that L-BFGS-B ended by its own
+        test (the last relative decrease below ``ftol``) is followed by one that
+        makes no step. (Stopping when one run changed Omega little let
         the minimization stop where Omega was still decreasing: in Fe with SOC, a
         run ended by one weak iteration stopped 2e-6 Ang^2 above where it went on.)
 
@@ -940,14 +942,19 @@ class Variational:
             w = self.conv_window
             return len(history) > w and history[-1-w] - history[-1] < self.omega_thr
 
+        # the previous run ended by L-BFGS-B's own test (the last relative decrease
+        # of Omega below ftol); with a next run that makes no step, converged
+        ended_by_ftol = False
         for iout in range(max_outer):
             maxiter = num_iter - niter
             if maxiter <= 0:
                 break
+            steps = [0]    # of this run
 
             def step(xk):
                 nonlocal niter
                 niter += 1
+                steps[0] += 1
                 if self._last is None or self._last[0] != xk.tobytes():
                     self.fun(xk)
                 _, u_irr, omega_k, gnorm, parts = self._last
@@ -968,7 +975,7 @@ class Variational:
                 )
                 x, omega, nit, success, message = res.x, res.fun, res.nit, res.success, res.message
             except _Converged as stop:
-                x, omega, nit, success, message = stop.x, stop.omega, 1, False, "window"
+                x, omega, nit, success, message = stop.x, stop.omega, steps[0], False, "window"
             self._anchor(x)
             self.log.debug("variational: outer %d: omega=%.10f nit=%d %s",
                            iout+1, omega, nit, message)
@@ -977,15 +984,17 @@ class Variational:
                 self.stop_reason = "the change of Omega < {:.1e} Ang^2 over {} iterations".format(
                     self.omega_thr, self.conv_window)
                 break
-            # L-BFGS-B's own test: Omega no longer changes beyond rounding (ftol)
-            if success:
-                status = "converged"
-                self.stop_reason = "L-BFGS-B: Omega changes by rounding only"
-                break
-            # a run that made no step (e.g. a failed line search) has not converged
             if nit == 0:
-                status = "stalled"
+                # Omega had stopped changing beyond rounding, and no step lowers it
+                if ended_by_ftol:
+                    status = "converged"
+                    self.stop_reason = ("L-BFGS-B: Omega changed by rounding only, and no "
+                                        "step from there lowers it")
+                # a run that made no step (e.g. a failed line search) has not converged
+                else:
+                    status = "stalled"
                 break
+            ended_by_ftol = bool(success)
         if self.n_near_cut:
             self.log.info("variational: %d evaluations with an M_nn at the branch cut of "
                           "Im ln were done on the full k-mesh", self.n_near_cut)

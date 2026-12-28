@@ -413,13 +413,19 @@ def test_the_minimization_stops_when_omega_stops_decreasing(setup_wann, monkeypa
     assert var.stop_reason == "the change of Omega < {:.1e} Ang^2 over {} iterations".format(thr, w)
 
 
-def test_a_run_converged_to_rounding_is_converged(setup_wann, monkeypatch):
-    """A run that L-BFGS-B ends by its own test (Omega changes by rounding only)
-    is converged, even within the first conv_window iterations."""
+def test_a_run_ended_by_ftol_needs_a_next_run_without_a_step(setup_wann, monkeypatch):
+    """L-BFGS-B's own test (the last relative decrease below ftol) does not by
+    itself mean converged: Omega may go on decreasing from there. A next run that
+    makes no step does (as in diamond, at rounding level within conv_window
+    iterations)."""
     var = Variational(setup_wann("diamond"))
-    state = _scripted_runs(monkeypatch, var, [([5.0, 4.0, 3.0], True)])
-    assert var.run(1000) == ("converged", 3)
-    assert state["runs"] == 1 and var.stop_reason == "L-BFGS-B: Omega changes by rounding only"
+    state = _scripted_runs(monkeypatch, var, [([5.0, 4.0, 3.0], True), ([], False)])
+    assert var.run(1000) == ("converged", 3) and state["runs"] == 2
+    assert var.stop_reason.startswith("L-BFGS-B: Omega changed by rounding only")
+    var = Variational(setup_wann("diamond"))
+    more = [3.0 - 0.1*(i+1) for i in range(5)]
+    state = _scripted_runs(monkeypatch, var, [([5.0, 4.0, 3.0], True), (more, False), ([], False)])
+    assert var.run(1000) == ("stalled", 8) and state["runs"] == 3
 
 
 # the spread and its gradient from the irreducible k-points (R5_Sec.S6.3-S6.4)
