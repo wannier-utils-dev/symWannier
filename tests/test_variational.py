@@ -903,10 +903,31 @@ def test_stiefel_without_symmetry(copy_inputs, tmp_path):
 def test_stiefel_sparse_z_projection(setup_wann, material):
     """_project_z by the nonzero entries equals the dense mean_h D_h C_h[Z] S_h."""
     var = StiefelVariational(setup_wann(material, lsite_sym=True))
-    assert var.has_Y and var.gk_dmat is not None
+    assert var.has_Y and var.gk_drows is not None
+    smat, dmat = var.gk_dense()
     rng = np.random.default_rng(6)
     z = rng.standard_normal((var.nkv, var.nnmax, var.nw)) + 1j*rng.standard_normal((var.nkv, var.nnmax, var.nw))
-    zc = z[:, None].repeat(var.gk_dmat.shape[1], axis=1)
+    zc = z[:, None].repeat(dmat.shape[1], axis=1)
     zc[var.gk_conj] = np.conj(zc[var.gk_conj])
-    dense = np.einsum("kh,khij,khjn,khnm->kim", var.gk_wght, var.gk_dmat, zc, var.gk_smat)
+    dense = np.einsum("kh,khij,khjn,khnm->kim", var.gk_wght, dmat, zc, smat)
     assert np.allclose(var._project_z(z), dense, atol=1e-12)
+
+
+@pytest.mark.parametrize("material", ["graphene", "Fe_atom_proj"])
+def test_little_group_matrices_by_nonzero_entries(setup_wann, material):
+    """S_h and D_h kept by their nonzero entries give back the matrices from the
+    rotations of the projections and the representation matrices of the bands."""
+    wann = setup_wann(material, lsite_sym=True)
+    var = Variational(wann)
+    smat, dmat = var.gk_dense()
+    sym = wann.sym
+    Rmat, Rshift, _ = wann.amn.projection_sym_mat()
+    for iks in range(var.nkv):
+        k = sym.irr_kpoints[iks]
+        for ih, isym in enumerate(sym.little_group(iks)):
+            t = Rmat[isym] * np.exp(-2j*np.pi*np.einsum("a,na->n", k, Rshift[isym]))[None, :]
+            assert np.allclose(smat[iks, ih], np.conj(t) if sym.t_rev[isym] == 1 else t, atol=1e-14)
+            if dmat is not None:
+                rows = var.yrows[iks, var.yrmask[iks]]
+                d = sym.repmat[iks, isym][np.ix_(rows, rows)]
+                assert np.allclose(dmat[iks, ih, :len(rows), :len(rows)], d, atol=1e-14)

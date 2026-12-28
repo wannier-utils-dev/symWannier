@@ -62,6 +62,25 @@ def _sparse_cols(a):
     return idx, np.take_along_axis(a, idx, axis=-2), cnt
 
 
+def _stack_sparse(parts):
+    """Stack ``_sparse_cols`` of single k-points, padded to the largest number of
+    entries of a column (val = 0, cnt unchanged)."""
+    c = max(p[0].shape[-2] for p in parts)
+    idx = np.zeros((len(parts),) + parts[0][0].shape[:-2] + (c, parts[0][0].shape[-1]), dtype=int)
+    val = np.zeros(idx.shape, dtype=complex)
+    for k, (i, v, _) in enumerate(parts):
+        idx[k, ..., :i.shape[-2], :] = i
+        val[k, ..., :i.shape[-2], :] = v
+    return idx, val, np.stack([p[2] for p in parts])
+
+
+def _unitarity_error(a):
+    """Largest |a^dagger a - 1| over a batch of square matrices (0 for none)."""
+    if len(a) == 0:
+        return 0.0
+    return float(np.max(np.abs(np.matmul(_dag(a), a) - np.eye(a.shape[-1]))))
+
+
 def _sandwich(a, rows, conj, wght):
     """sum_h wght_h D_h C_h[A] D_h^dagger with D_h sparse by rows.
 
@@ -412,40 +431,59 @@ class Variational:
         self.log.debug("variational: little group size %d - %d",
                       min(len(h) for h in gk), nhmax)
 
-        smat = np.zeros([self.nkv, nhmax, self.nw, self.nw], dtype=complex)
         gconj = np.zeros([self.nkv, nhmax], dtype=bool)
         gwght = np.zeros([self.nkv, nhmax])
-        dmat = None
-        if self.has_Y:
-            dmat = np.zeros([self.nkv, nhmax, self.nnmax, self.nnmax], dtype=complex)
+        # S_h and D_h are kept by their nonzero entries only (a few per row and
+        # column): dense, nkv x nhmax x (num_wann^2 + num_free^2) of them would take
+        # GBs for hundreds of orbitals. They are built one k-point at a time.
+        scols, dcols = [], []
+        self.gk_s_err = self.gk_d_err = 0.0
         for iks in range(self.nkv):
             k = sym.irr_kpoints[iks, :]
             hlist = gk[iks]
             gwght[iks, :len(hlist)] = 1.0/len(hlist)
-            smat[iks, :, :, :] = np.eye(self.nw)
-            if dmat is not None:
-                dmat[iks, :, :, :] = np.eye(self.nnmax)
+            sk = np.repeat(np.eye(self.nw, dtype=complex)[None], nhmax, axis=0)
+            dk = np.repeat(np.eye(self.nnmax, dtype=complex)[None], nhmax, axis=0) if self.has_Y else None
             for ih, isym in enumerate(hlist):
                 phase2 = np.einsum("a,na->n", k, Rshift[isym, :, :], optimize=True)
                 t = Rmat[isym, :, :] * np.exp(-1j * 2*np.pi * phase2)[None, :]
                 trev = (sym.t_rev[isym] == 1)
                 gconj[iks, ih] = trev
-                smat[iks, ih, :, :] = np.conj(t) if trev else t
-                if dmat is not None:
+                sk[ih] = np.conj(t) if trev else t
+                if dk is not None:
                     rows = self.yrows[iks, self.yrmask[iks]]
-                    d = sym.repmat[iks, isym][np.ix_(rows, rows)]
-                    dmat[iks, ih, :len(rows), :len(rows)] = d
-        self.gk_smat = smat
-        self.gk_dmat = dmat
+                    dk[ih, :len(rows), :len(rows)] = sym.repmat[iks, isym][np.ix_(rows, rows)]
+            n = len(hlist)
+            self.gk_s_err = max(self.gk_s_err, _unitarity_error(sk[:n]))
+            scols.append(_sparse_cols(sk))
+            if dk is not None:
+                self.gk_d_err = max(self.gk_d_err, _unitarity_error(dk[:n]))
+                dcols.append(_sparse_cols(dk.swapaxes(-1, -2)))
         self.gk_conj = gconj
         self.gk_wght = gwght
-        # the rows of S_h^dagger and of D_h, for _sandwich
-        idx, val, cnt = _sparse_cols(smat)
+        # the columns of S_h (S_h^dagger by rows, for _sandwich) and the rows of D_h
+        idx, val, cnt = _stack_sparse(scols)
+        self.gk_scols = (idx, val)
         self.gk_srows = (idx, np.conj(val), cnt)
-        self.gk_drows = None if dmat is None else _sparse_cols(dmat.swapaxes(-1, -2))
+        self.gk_drows = _stack_sparse(dcols) if self.has_Y else None
         self._check_gk_projectors()
         if self.has_Y:
             self._check_y_projector()
+
+    def gk_dense(self):
+        """The little-group matrices S_h and D_h (None without the subspace) as dense
+        arrays of shape (nkv, nhmax, n, n), from their nonzero entries (for tests)."""
+        def dense(cols, n):
+            idx, val = cols[:2]
+            a = np.zeros(idx.shape[:-2] + (n, n), dtype=complex)
+            kk, hh, rr, jj = np.indices(idx.shape)
+            np.add.at(a, (kk, hh, idx, jj), val)
+            return a
+        smat = dense(self.gk_scols, self.nw)
+        dmat = None
+        if self.gk_drows is not None:
+            dmat = dense(self.gk_drows, self.nnmax).swapaxes(-1, -2)
+        return smat, dmat
 
     def _check_y_projector(self, thr=1e-8):
         """Freeze the subspace at the irreducible k-points where the average over G_k
@@ -473,7 +511,7 @@ class Variational:
         self.parY.mask = self.parY.mask & ~bad[:, None, None]
         if not np.any(self.parY.mask):
             self._disable_subspace()
-            self.gk_dmat = None
+            self.gk_drows = None
 
     def _check_gk_projectors(self, thr=1e-6):
         """Check that the little-group representations used by the projectors are unitary.
@@ -483,17 +521,14 @@ class Variational:
         outer window contains bands whose degenerate multiplet is cut by ``num_bands``.
         In that case the subspace rotation cannot be symmetrized and is switched off.
         """
-        valid = self.gk_wght > 0
-        s = self.gk_smat[valid]
-        err = np.max(np.abs(np.matmul(_dag(s), s) - np.eye(self.nw)))
+        err = self.gk_s_err
         self.log.debug("variational: little-group rotation matrices: unitarity error = %.3e", err)
         if err > thr:
             self.log.warning("little-group rotation matrices are not unitary (error = %.3e); "
                              "the symmetry projection may be inaccurate", err)
-        if self.gk_dmat is None:
+        if self.gk_drows is None:
             return
-        d = self.gk_dmat[valid]
-        err_d = np.max(np.abs(np.matmul(_dag(d), d) - np.eye(self.nnmax)))
+        err_d = self.gk_d_err
         self.log.debug("variational: little-group representation matrices in the free window: "
                       "unitarity error = %.3e", err_d)
         if err_d > thr:
@@ -505,7 +540,7 @@ class Variational:
                 "only the unitary part is. Lower dis_win_max (or increase num_bands) to "
                 "optimize the subspace as well.", err_d)
             self._disable_subspace()
-            self.gk_dmat = None
+            self.gk_drows = None
 
     def _init_ibz(self, ibz):
         """Choose where the spread is evaluated and set up the links of the irr. k."""
@@ -821,7 +856,7 @@ class Variational:
         return _sandwich(a, self.gk_srows, self.gk_conj, self.gk_wght)
 
     def _project_y(self, a):
-        if not self.site_sym or self.gk_dmat is None:
+        if not self.site_sym or self.gk_drows is None:
             return a
         # the subspace rotation acts from the left: A -> D_h C[A] D_h^dagger
         out = _sandwich(a, self.gk_drows, self.gk_conj, self.gk_wght)
@@ -1136,11 +1171,10 @@ class StiefelVariational(Variational):
         """Average Z (rows: the free bands, padded) over the little group,
         mean_h D_h C_h[Z] S_h, one operation at a time with the nonzero entries of
         the rows of D_h and the columns of S_h (a few each)."""
-        if not self.site_sym or self.gk_dmat is None:
+        if not self.site_sym or self.gk_drows is None:
             return z
-        if getattr(self, "_zsparse", None) is None:
-            self._zsparse = (self.gk_drows[:2], _sparse_cols(self.gk_smat)[:2])
-        (di, dv), (si, sv) = self._zsparse
+        di, dv = self.gk_drows[:2]
+        si, sv = self.gk_scols
         kk = np.arange(self.nkv)[:, None]
         out = np.zeros_like(z)
         for h in range(self.gk_wght.shape[1]):
