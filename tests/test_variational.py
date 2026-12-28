@@ -564,6 +564,70 @@ def test_blocks_of_the_full_mesh(setup_wann, monkeypatch):
     assert np.array_equal(wann.mmn0, mmn0)
 
 
+def test_blocks_by_bytes(setup_wann, monkeypatch):
+    """The blocks of the full mesh hold at most mmn0_block_bytes of overlaps (at
+    least one k-point each)."""
+    wann = setup_wann("graphene", lsite_sym=True)
+    wann.mmn0 = None
+    per_k = wann.nb * wann.num_bands**2 * 16
+    for limit, n in [(3*per_k, 3), (3*per_k - 1, 2), (1, 1), (10**12, Wannierize.mmn0_block)]:
+        monkeypatch.setattr(Wannierize, "mmn0_block_bytes", limit)
+        blocks = wann.mmn0_blocks()
+        assert [b.stop - b.start for b in blocks[:-1]] == [n] * (len(blocks) - 1)
+        assert blocks[0].start == 0 and blocks[-1].stop == wann.nk
+        assert all(b.stop == c.start for b, c in zip(blocks, blocks[1:]))
+
+
+@pytest.mark.parametrize("material", ["graphene", "Fe_atom_proj"])
+def test_one_copy_of_the_irreducible_overlaps(run_wannier, monkeypatch, material):
+    """-S -V: the disentanglement and the minimization use the overlaps read, not
+    copies; they equal the expanded ones to rounding (the representation matrix
+    of the identity); the iterations of the disentanglement free M0 U_opt."""
+    created = []
+    orig = Variational.__init__
+
+    def init(self, *args, **kwargs):
+        orig(self, *args, **kwargs)
+        created.append(self)
+    monkeypatch.setattr(Variational, "__init__", init)
+    wann, _ = run_wannier(material, lsite_sym=True, variational=True)
+    monkeypatch.undo()
+    reader = wann._mmn_reader
+    assert wann._mmn0 is None and wann.mmn0U is None
+    assert created[0].irr_mmn0 is reader.mmn_irr and wann._mmn0_irr is reader.mmn_irr
+    assert reader.irr_overlaps() is reader.mmn_irr
+    assert np.allclose(reader.expand(wann.sym.iks2ik), reader.mmn_irr, rtol=0, atol=1e-13)
+
+
+def test_irreducible_overlaps_expanded_if_not_their_own(test_data_dir, tmp_path, copy_inputs,
+                                                         monkeypatch):
+    """Mmn.irr_overlaps expands when a link of an irreducible k-point is not built
+    from itself by the identity (here: a phase)."""
+    from symwannier import mmn as mmn_module
+    from symwannier.nnkp import Nnkp
+    from symwannier.sym import Sym
+    copy_inputs("graphene", tmp_path)
+    prefix = str(tmp_path / "graphene")
+    nnkp = Nnkp(prefix + ".nnkp")
+    sym = Sym(file_sym=prefix + ".isym", nnkp=nnkp)
+    lazy = mmn_module.Mmn(prefix + ".immn", nnkp=nnkp, sym=sym, expand=False)
+    assert lazy.irr_overlaps() is lazy.mmn_irr
+    orig = mmn_module.irr_link
+
+    def link(sym_, nnkp_, bvec_equiv, ikf, ibf):
+        lk = orig(sym_, nnkp_, bvec_equiv, ikf, ibf)
+        if ikf == sym_.iks2ik[-1] and ibf == 1:
+            lk["phase"] = -lk["phase"]
+        return lk
+    monkeypatch.setattr(mmn_module, "irr_link", link)
+    m = lazy.irr_overlaps()
+    assert m is not lazy.mmn_irr
+    assert np.array_equal(m, lazy.expand(sym.iks2ik))
+    assert np.allclose(m[-1, 1], -lazy.mmn_irr[-1, 1], atol=1e-13)
+    with pytest.raises(RuntimeError):
+        mmn_module.Mmn(prefix + ".immn", nnkp=nnkp, sym=sym).irr_overlaps()
+
+
 # the symmetry matrices by their nonzero entries (block monomial)
 
 def test_sparse_products_equal_the_dense_ones():

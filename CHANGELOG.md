@@ -37,6 +37,13 @@
   from their nonzero entries: Fe with SOC, 10x10x10, minimization 102 s -> 71 s,
   peak memory 0.95 GB -> 0.77 GB; the spread and its gradient change by
   rounding only (#73).
+- `-S -V` keeps one copy of the overlaps of the irreducible k-points (the data
+  read, shared by the disentanglement and the minimization, instead of three),
+  frees M0 U_opt after the disentanglement, builds the full-mesh overlaps in
+  blocks of at most 256 MB, and forms M0^dagger U without a copy of M0^dagger:
+  Fe with SOC, 10x10x10, peak memory 0.76 GB -> 0.66 GB. The overlaps of the
+  irreducible k-points no longer pass through the representation matrix of the
+  identity (the unit matrix to ~1e-15), so results change by rounding.
 
 ## 2.0.0 (2026-12-20)
 

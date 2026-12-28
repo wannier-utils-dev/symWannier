@@ -321,6 +321,8 @@ class Wannierize:
                         self.dis_project()
                     with self.time.clock("iterations"):
                         self.dis_extract()
+            # M0 U_opt(k+b) of the iterations is not used after them
+            self.mmn0U = None
 
         # minimize omega_tot, show the final spreads and write hr.dat; the final
         # U and its spreads are timed as the last part of the minimization
@@ -764,16 +766,27 @@ class Wannierize:
             return self._mmn0[iks]
         return self._mmn_reader.expand(iks)
 
-    # k-points per block when the full-mesh overlaps are built without mmn0
+    def mmn0_irr(self):
+        """M0(k,b) of the irreducible k-points (sym.iks2ik); with -S -V the data
+        read (Mmn.irr_overlaps), shared, not a copy: not to be changed in place."""
+        if self._mmn0 is not None:
+            return self._mmn0[self.sym.iks2ik]
+        return self._mmn_reader.irr_overlaps()
+
+    # k-points per block when the full-mesh overlaps are built without mmn0; at
+    # most mmn0_block_bytes of overlaps per block
     mmn0_block = 64
+    mmn0_block_bytes = 2**28
 
     def mmn0_blocks(self):
         """The k-points in blocks for which M0 is formed at once: one block if
-        mmn0 is held, else blocks of mmn0_block k-points (serial only)."""
+        mmn0 is held, else blocks of at most mmn0_block k-points and
+        mmn0_block_bytes (serial only)."""
         if self._mmn0 is not None:
             return [slice(0, self.kd.nk_loc)]
-        return [slice(k0, min(k0 + self.mmn0_block, self.nk))
-                for k0 in range(0, self.nk, self.mmn0_block)]
+        per_k = self.nb * self.num_bands**2 * np.dtype(complex).itemsize
+        n = max(1, min(self.mmn0_block, self.mmn0_block_bytes // per_k))
+        return [slice(k0, min(k0 + n, self.nk)) for k0 in range(0, self.nk, n)]
 
     def rotate_mmn0(self, Umat):
         """U(k)^dagger M0(k,b) U(k+b), as update_Mmn_by_Umat(self.mmn0, Umat), but
@@ -1309,7 +1322,7 @@ class Wannierize:
         self._dis_kk = sym.iks2ik
         self._dis_wk = np.bincount(sym.equiv, minlength=sym.nks).astype(float)
         self._dis_conj = sym.t_rev[sym.equiv_sym] == 1
-        self._mmn0_irr = self.mmn0_at(self._dis_kk)
+        self._mmn0_irr = self.mmn0_irr()
         _print("  disentanglement from the {} irreducible k-points".format(sym.nks))
 
     # Omega_I from the irreducible k-points and on the full mesh agree to this (Ang^2)

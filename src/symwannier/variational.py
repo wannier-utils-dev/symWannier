@@ -572,7 +572,7 @@ class Variational:
         self.tcols = _sparse_cols(self.tmat)[:2]
         self.wcols = _sparse_cols(wmat)[:2]
         self.scal = scal
-        self.irr_mmn0 = np.ascontiguousarray(w.mmn0_at(self.iks2ik))
+        self.irr_mmn0 = np.ascontiguousarray(w.mmn0_irr())   # shared with w, not a copy
         self.irr_kb = np.ascontiguousarray(w.kb2k[self.iks2ik])
         # the irreducible k-points of the ends k+b of the links, for the gradient
         ends = self.equiv[self.irr_kb].ravel()
@@ -683,7 +683,8 @@ class Variational:
         cb = self.conj_k[kb]
         ub[cb] = np.conj(ub[cb])
         mu = np.matmul(self.irr_mmn0, ub)                            # M0 U(ki+bi)
-        mi = np.matmul(_dag(u_irr)[:, None, :, :], mu)               # M~(ki,bi)
+        ud = np.ascontiguousarray(_dag(u_irr))[:, None, :, :]        # contiguous for BLAS
+        mi = np.matmul(ud, mu)                                       # M~(ki,bi)
 
         # the diagonals on the full mesh, R5_Eq.(S73):
         # (T^dagger M~ W)_nn = sum_ij conj(T[ti, n]) M~[ti, wj] W[wj, n]
@@ -728,7 +729,8 @@ class Variational:
 
         # the gauge at both ends of the links, R5_Eq.(S76)
         grad = np.einsum("kbmp,kbnp->kmn", mu, np.conj(gx), optimize=True)
-        gub = np.matmul(np.matmul(_dag(self.irr_mmn0), u_irr[:, None, :, :]), gx)
+        # M0^dagger U gx = (gx^dagger U^dagger M0)^dagger: no copy of M0^dagger
+        gub = _dag(np.matmul(np.matmul(_dag(gx), ud), self.irr_mmn0))
         gub[cb] = np.conj(gub[cb])
         gub = np.matmul(gub, _dag(self.tmat[kb]))
         grad[self.kb_present] += np.add.reduceat(
