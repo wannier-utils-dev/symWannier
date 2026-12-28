@@ -599,6 +599,21 @@ def test_one_copy_of_the_irreducible_overlaps(run_wannier, monkeypatch, material
     assert np.allclose(reader.expand(wann.sym.iks2ik), reader.mmn_irr, rtol=0, atol=1e-13)
 
 
+@pytest.mark.parametrize("variational", [False, True])
+def test_omega_i_after_the_run(run_wannier, variational):
+    """calc_womegaI after run(), which frees M0 U_opt: Omega_I of the subspace,
+    that of the last iteration of the disentanglement without -V."""
+    wann, _ = run_wannier("graphene", lsite_sym=True, variational=variational)
+    assert wann.mmn0U is None
+    omega_i = wann.calc_womegaI()
+    if not variational:
+        assert omega_i == pytest.approx(wann._dis_history[-1][1], abs=1e-12)
+    m = wann.rotate_mmn0(wann.Umat_opt)
+    full = wann.num_wann * np.sum(wann.wb) - np.einsum(
+        "b,kbmn,kbmn->", wann.wb, m, np.conj(m)).real/wann.nk
+    assert omega_i == pytest.approx(full, abs=1e-8)
+
+
 def test_irreducible_overlaps_expanded_if_not_their_own(test_data_dir, tmp_path, copy_inputs,
                                                          monkeypatch):
     """Mmn.irr_overlaps expands when a link of an irreducible k-point is not built
@@ -624,6 +639,11 @@ def test_irreducible_overlaps_expanded_if_not_their_own(test_data_dir, tmp_path,
     assert m is not lazy.mmn_irr
     assert np.array_equal(m, lazy.expand(sym.iks2ik))
     assert np.allclose(m[-1, 1], -lazy.mmn_irr[-1, 1], atol=1e-13)
+    monkeypatch.undo()
+    # a representation matrix of the identity that is not the unit matrix
+    sym.repmat[sym.equiv[lazy.kb2k[sym.iks2ik[0], 0]], 0, 0, 0] *= -1
+    m = lazy.irr_overlaps()
+    assert m is not lazy.mmn_irr and np.array_equal(m, lazy.expand(sym.iks2ik))
     with pytest.raises(RuntimeError):
         mmn_module.Mmn(prefix + ".immn", nnkp=nnkp, sym=sym).irr_overlaps()
 

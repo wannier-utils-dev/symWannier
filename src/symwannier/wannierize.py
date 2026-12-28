@@ -322,6 +322,7 @@ class Wannierize:
                     with self.time.clock("iterations"):
                         self.dis_extract()
             # M0 U_opt(k+b) of the iterations is not used after them
+            # (calc_womegaI forms it again)
             self.mmn0U = None
 
         # minimize omega_tot, show the final spreads and write hr.dat; the final
@@ -1423,6 +1424,8 @@ class Wannierize:
         return zmat_froz, zmat_nfroz
 
     def calc_womegaI(self):
+        if self.mmn0U is None:   # freed after the disentanglement
+            self.update_mmn0U()
         if self._dis_kk is not None:   # a sum over the stars
             mmn = np.matmul(np.conj(self.Umat_opt[self._dis_kk]).swapaxes(1, 2)[:, None, :, :], self.mmn0U)
             return self.num_wann * np.sum(self.wb) - np.einsum(
