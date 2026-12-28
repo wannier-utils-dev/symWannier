@@ -44,6 +44,11 @@ def test_block_matrices_index_like_a_dense_array():
             a[key]
     with pytest.raises(IndexError):
         a[0, 4, 0, 0] = 1.0
+    # a boolean mask of the second axis selects as in numpy
+    mask = np.array([False, True, False, True])
+    assert np.array_equal(a[2, mask], dense[2, mask])
+    with pytest.raises(IndexError):
+        a[2, mask[:3]]
 
 
 @pytest.mark.parametrize("material", ["graphene", "Sn", "Fe_atom_proj"])

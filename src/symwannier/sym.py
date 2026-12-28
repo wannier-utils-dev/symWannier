@@ -77,6 +77,11 @@ class BlockMatrices:
             js = np.asarray(j)
             if js.ndim != 1:
                 raise IndexError("BlockMatrices takes one scalar, slice or 1-d index for axis 1")
+            if js.dtype == bool:
+                if len(js) != self.shape[1]:
+                    raise IndexError("boolean index of length {} for axis 1 with size {}".format(
+                        len(js), self.shape[1]))
+                js = np.flatnonzero(js)
         a = np.stack([self._dense(i, jj) for jj in js]) if len(js) else \
             np.zeros((0,) + self.shape[2:], dtype=complex)
         return a[(slice(None),) + rest] if rest else a
