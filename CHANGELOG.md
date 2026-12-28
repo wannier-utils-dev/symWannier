@@ -61,6 +61,12 @@
   Fe with SOC, 10x10x10, peak memory 0.76 GB -> 0.66 GB. The overlaps of the
   irreducible k-points no longer pass through the representation matrix of the
   identity (the unit matrix to ~1e-15), so results change by rounding (#74).
+- The representation matrices of the bands read from prefix.isym
+  (`Sym.repmat`) are kept by their nonzero entries (`sym.BlockMatrices`),
+  instead of a dense nks x nsym x nbnd^2 array (Fe with SOC, 10x10x10: 55 MB,
+  0.4% nonzero; about 10 GB for 600 bands, 36 irreducible k-points and 48
+  operations). Indexing `repmat[ik, isym]` still gives the dense matrix.
+  Results unchanged.
 
 ## 2.0.0 (2026-12-20)
 
