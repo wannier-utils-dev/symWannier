@@ -27,8 +27,9 @@ def test_atom_proj_ibz_wannierize(
     spinors,
     expected_total_spread,
 ):
-    """Expand QE atom_proj IBZ data and reproduce the reference spread."""
-    wann, workdir = run_wannier(material, lsym=True)
+    """Expand QE atom_proj IBZ data and reproduce the reference spread (of all the
+    bands: Ni_atom_proj has a multiplet cut by num_bands)."""
+    wann, workdir = run_wannier(material, lsym=True, keep_cut_bands=True)
 
     assert wann.num_bands == num_bands
     assert wann.num_wann == num_wann

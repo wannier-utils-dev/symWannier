@@ -33,6 +33,17 @@
 
 ### Changed
 
+- `wannierize -s` and `-S` with disentanglement leave out of the outer window the
+  highest bands at the k-points where `num_bands` cuts their degenerate multiplet
+  (or where they are not closed under the little group for another reason), and
+  list them in the log: they cannot be symmetrized and broke the symmetry of the
+  disentangled subspace. **Results change where there are such bands**: Omega of
+  the test inputs with `-S` by +4e-5 (Sb) and +0.009 Ang^2 (Ni), and with `-S -V`,
+  which can now optimize the subspace there, by -0.22 (Sb) and -0.018 Ang^2 (Ni);
+  the final U of Ni is symmetric to 2e-10 instead of 4e-3. They are kept, with a
+  warning, where one is frozen or fewer than `num_wann` bands would be left.
+  `--keep-cut-bands` gives the previous behaviour. prefix.json records
+  `"num_bands_left_out"`.
 - `symwannier nnkp`, `expand` and `expand-hr` report as `wannierize` does:
   the version, the command line, sections, the files written, and for
   `expand` the time of each step (#67).

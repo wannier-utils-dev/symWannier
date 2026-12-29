@@ -1,5 +1,6 @@
 """prefix_hr_irr.h5 (experimental, HDF5): H(R) of -S by its irreducible blocks, and
 symwannier expand-hr, which writes prefix_hr.dat from it."""
+import json
 import os
 import sys
 
@@ -90,15 +91,27 @@ def test_hr_irr_needs_site_symmetry(tmp_path, copy_inputs):
 
 def test_hr_irr_refuses_a_hamiltonian_that_is_not_symmetric(tmp_path, copy_inputs):
     """Ni_atom_proj has a degenerate multiplet cut by num_bands inside the outer
-    window, which leaves H(R) symmetric to 1e-4 eV only: its blocks cannot give it
+    window, which (kept) leaves H(R) symmetric to 1e-4 eV only: its blocks cannot give it
     back, so prefix_hr_irr.h5 is not written, and the error comes after the other
     files are."""
     with pytest.raises(hr_irr.NotSymmetricError, match="below 86.1212 eV are reproduced by the symmetry expansion: set dis_win_max below this value"):
-        _run(tmp_path, copy_inputs, "Ni_atom_proj", ["-S", "--write-hr-irr"])
+        _run(tmp_path, copy_inputs, "Ni_atom_proj", ["-S", "--write-hr-irr", "--keep-cut-bands"])
     out = tmp_path / "symwan_sa"
     assert not (out / "Ni_atom_proj_hr_irr.h5").exists()
     for name in ["hr.dat", "tb.dat", "wsvec.dat"]:
         assert (out / f"Ni_atom_proj_{name}").exists()
+
+
+def test_hr_irr_of_ni_without_the_cut_bands(tmp_path, copy_inputs, capsys):
+    """By default the cut bands are left out of the outer window at the k-points
+    where they are cut: H(R) of the same inputs is symmetric."""
+    out = _run(tmp_path, copy_inputs, "Ni_atom_proj", ["-S", "--write-hr-irr"])
+    assert (tmp_path / "symwan_sa" / "Ni_atom_proj_hr_irr.h5").exists()
+    out = capsys.readouterr().out
+    dev = float(out.split("Ni_atom_proj_hr_irr.h5: ")[1].split("max deviation ")[1].split()[0])
+    assert dev < 1e-8
+    data = json.loads((tmp_path / "symwan_sa" / "Ni_atom_proj.json").read_text())
+    assert data["parameters"]["num_bands_left_out"] > 0
 
 
 def test_hr_irr_of_ni_with_the_outer_window_the_error_names(tmp_path, copy_inputs, capsys):

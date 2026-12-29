@@ -28,7 +28,7 @@ import traceback
 import logging
 
 from symwannier.win import Win
-from symwannier.mmn import Mmn
+from symwannier.mmn import Mmn, _ranges
 from symwannier.amn import Amn
 from symwannier.sym import Sym
 from symwannier.eig import Eig
@@ -137,13 +137,17 @@ class Wannierize:
         L-BFGS-B on Cayley parameters of the unitary matrices, or "stiefel",
         Riemannian L-BFGS on the unitary group and the Stiefel manifold of the
         subspace (variational.StiefelVariational).
+    keep_cut_bands : bool, optional
+        Keep the bands of multiplets cut by num_bands in the outer window instead
+        of leaving them out where they are cut (drop_incomplete_bands). Default:
+        False.
     output_dir : str, optional
         Directory for prefix_hr.dat, prefix_tb.dat, prefix_u.mat and
         prefix_u_dis.mat, made when they are written. Default: symwan, or
         symwan_sa with lsite_sym, in the directory of prefix.
     """
 
-    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False, variational=False, variational_method="cayley"):
+    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False, variational=False, variational_method="cayley", keep_cut_bands=False):
         self.log = log or logging.getLogger(__name__)
         if not self.log.handlers:
             # Determine log level
@@ -277,6 +281,8 @@ class Wannierize:
         self.minimizer = minimizer
         self.variational = variational
         self.variational_method = variational_method
+        self.keep_cut_bands = keep_cut_bands
+        self._dropped_bands = None      # set by drop_incomplete_bands
         self.variational_ibz = None
         self.disentanglement_ibz = None
         # the minimization stops when the gradient, root mean square over the
@@ -311,6 +317,8 @@ class Wannierize:
                         self.dis_window_projectability()
                     else:
                         self.dis_window()
+                    if not self.keep_cut_bands:
+                        self.drop_incomplete_bands()
                     self.check_unreproduced_bands()
                     self._setup_dis_irr()
                 with self.time.clock("projection"):
@@ -344,6 +352,60 @@ class Wannierize:
                 self.wannierization()
             self.post_process()
 
+    def drop_incomplete_bands(self):
+        """Take the bands not closed under the symmetry out of the outer window.
+
+        num_bands can cut a degenerate multiplet at some k-points. The highest bands
+        there (Sym.incomplete_bands) cannot be symmetrized, and the overlaps with
+        them are not symmetric. They are taken out of the outer window at those
+        k-points only, so that the bands used are closed under the symmetry at every
+        k-point. Not where one of them is frozen, or where fewer than num_wann
+        bands would be left: these stay, with a warning.
+
+        Needs dis_window() or dis_window_projectability().
+        """
+        self._dropped_bands = None
+        sym = self.sym
+        if sym is None or sym.nbnd != self.num_bands:
+            return
+        drop = sym.incomplete_bands[sym.equiv] & self.index_win
+        if not np.any(drop):
+            return
+        frozen = np.any(drop & self.index_froz, axis=1)
+        few = np.sum(self.index_win & ~drop, axis=1) < self.num_wann
+        for name, keep in (("they are in the frozen window", frozen),
+                           ("fewer than num_wann = {} bands would be left".format(self.num_wann),
+                            few & ~frozen)):
+            stars = np.unique(sym.equiv[keep])
+            if len(stars):
+                self.log.warning(
+                    "num_bands = %d cuts degenerate multiplets in the outer window at "
+                    "irreducible k-points %s; the bands are kept, as %s, and the result is "
+                    "not exactly symmetric. Increase num_bands",
+                    self.num_bands, _ranges(stars + 1), name)
+                drop[np.isin(sym.equiv, stars)] = False
+        if not np.any(drop):
+            return
+        self._dropped_bands = drop
+        self.index_win = self.index_win & ~drop
+        self.index_nfroz = self.index_win & ~self.index_froz
+        self.len_nfroz = np.sum(self.index_nfroz, axis=1)
+        self.ndimwin = np.sum(self.index_win, axis=1)
+
+        irr = drop[sym.iks2ik]
+        lines = ["bands left out of the outer window at %d irreducible k-points (%d of the "
+                 "full mesh), where num_bands = %d cuts degenerate multiplets:"
+                 % (np.sum(np.any(irr, axis=1)), np.sum(np.any(drop, axis=1)), self.num_bands),
+                 "    %6s  %-28s  %10s  %s" % ("irr. k", "k (crystal)", "min weight", "bands")]
+        for iks in np.flatnonzero(np.any(irr, axis=1)):
+            bands = np.flatnonzero(irr[iks])
+            lines.append("    %6d  (%8.5f,%8.5f,%8.5f)  %10.4f  %s" % (
+                (iks + 1,) + tuple(sym.irr_kpoints[iks])
+                + (np.min(sym.incomplete_norm[iks, bands]), _ranges(bands + 1))))
+        lines.append("    (min weight: smallest squared norm of the band under G_k; 1 for a "
+                     "complete multiplet)")
+        self.log.info("%s", "\n".join(lines))
+
     def check_unreproduced_bands(self):
         """Report the bands the symmetry expansion does not reproduce (Mmn.check_bands).
 
@@ -355,15 +417,17 @@ class Wannierize:
         self._band_ceiling = None   # every band below it reproduced (Mmn.check_bands)
         if mmn is None:
             return
-        window, used = None, None
+        window, used, dropped = None, None, None
         if self.disentangle:
+            dropped = self._dropped_bands
             if not hasattr(self, "index_win"):
                 raise RuntimeError("check_unreproduced_bands needs the outer window: "
                                    "call dis_window() or dis_window_projectability() first")
             window = (self.win.dis_win_min,
                       self.win.dis_win_max if self.win.has_dis_win_max else None)
             used = self.index_win
-        _, self._band_ceiling = mmn.check_bands(eig=self.eig.eig, window=window, used=used)
+        _, self._band_ceiling = mmn.check_bands(eig=self.eig.eig, window=window, used=used,
+                                                 dropped=dropped)
 
     def wannierization(self):
         """
@@ -655,7 +719,9 @@ class Wannierize:
         "stiefel", of the Riemannian gradient), and "variational_ibz" says
         whether -S -V evaluated the spread from the irreducible k-points (null
         otherwise); "disentanglement_ibz" whether -S -V disentangled from the
-        irreducible k-points (null without -S -V or disentanglement). "status" is
+        irreducible k-points (null without -S -V or disentanglement).
+        "num_bands_left_out" counts the Bloch states of the full mesh left out of the
+        outer window by drop_incomplete_bands. "status" is
         "converged", "stalled", "not converged" or "not run" (num_iter = 0). In the
         disentanglement history, "delta" is the quantity the iteration stops on, not
         the change from the previous iteration; "converged" is null for
@@ -681,6 +747,9 @@ class Wannierize:
             "variational_method": self.variational_method if self.variational else None,
             "variational_ibz": self.variational_ibz,
             "disentanglement_ibz": self.disentanglement_ibz,
+            "num_bands_left_out": (None if not self.disentangle or self.sym is None else
+                                   0 if self._dropped_bands is None else
+                                   int(np.sum(self._dropped_bands))),
             "num_iter": int(win.num_iter),
             "gradient_threshold": self.grad_thr,
             "conv_tol": float(win.conv_tol),
@@ -2528,6 +2597,14 @@ def main(argv=None, for_cli=False):
     )
 
     parser.add_argument(
+        "--keep-cut-bands",
+        action="store_true",
+        help="With -s or -S: keep the bands of degenerate multiplets cut by num_bands "
+             "in the outer window. By default they are left out at the k-points where "
+             "they are cut, as they break the symmetry"
+    )
+
+    parser.add_argument(
         "-o", "--output-dir",
         default=None, metavar="DIR",
         help="Output directory (default: symwan, or symwan_sa with -S, in the "
@@ -2594,7 +2671,7 @@ def main(argv=None, for_cli=False):
             for logger in loggers:
                 logger.addHandler(handler)
 
-        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr, variational=args.variational, variational_method=args.variational_method or "cayley")
+        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr, variational=args.variational, variational_method=args.variational_method or "cayley", keep_cut_bands=args.keep_cut_bands)
         wann.run()
         if is_root:
             _report_end()

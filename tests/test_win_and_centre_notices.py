@@ -265,7 +265,8 @@ def _run_sb(copy_inputs, tmp_path, name, line=None):
         # L-BFGS: the test compares with the converged value, which conjugate
         # gradients, the default, approach to 2e-4 in the 200 iterations of the win
         # file (13.155809, as wannier90 does) and reach in 374
-        wann = Wannierize(prefix="Sb", lsym=True, log_level="ERROR", minimizer="lbfgs")
+        wann = Wannierize(prefix="Sb", lsym=True, log_level="ERROR", minimizer="lbfgs",
+                          keep_cut_bands=True)      # all bands, as wannier90
         wann.run()
     finally:
         os.chdir(cwd)

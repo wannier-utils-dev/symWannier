@@ -123,6 +123,8 @@ class Sym:
         self._symop_cache = {}
         self._read_sym_file(file_sym)
         self._kpoint_grid(nnkp)
+        self._find_incomplete_bands()
+        self._repmat_rescale()
         self.check_repmat()
         self.uspin_T = np.array([ [0, 1], [-1, 0] ])  # -i sigma_y
         self.uspin_T_inv = np.array([ [0, -1], [1, 0] ])  # (-i sigma_y)^-1
@@ -228,8 +230,6 @@ class Sym:
             self.repmat = repmat
             self.rotmat = rotmat
             self.centers = centers
-
-            self._repmat_rescale()
 
     def _kpoint_grid(self, nnkp):
         """
@@ -340,19 +340,46 @@ class Sym:
         stored in self.cut_bands[iks, n], with the norm they keep in
         self.cut_norm[iks, n]; Mmn.check_bands reports them.
         """
-        self.cut_bands = np.zeros([self.nks, self.nbnd], dtype=bool)
-        self.cut_norm = np.ones([self.nks, self.nbnd])
-        # colnorm[k, s, n] = (D^dag D)_nn = norm kept by band n under operation s
+        self.cut_norm = self._norm_under_Gk()
+        self.cut_bands = self.cut_norm < 1 - thr
+        for iks, n in np.argwhere(self.cut_bands):
+            self.log.debug(self.cut_band_text(iks, n))
+
+    def _norm_under_Gk(self):
+        """The smallest squared norm (D^dag D)_nn that each band keeps under the
+        operations of the little group, [nks, nbnd]."""
         ik, isym, _, n, v = self.repmat.entries()
         colnorm = np.zeros([self.nks, self.nsym, self.nbnd])
         np.add.at(colnorm, (ik, isym, n), np.abs(v)**2)
-        for iks in range(self.nks):
-            isym_list = self.little_group(iks)
-            worst = np.min(colnorm[iks, isym_list, :], axis=0)
-            self.cut_bands[iks] = worst < 1 - thr
-            self.cut_norm[iks] = worst
-            for n in np.flatnonzero(self.cut_bands[iks]):
-                self.log.debug(self.cut_band_text(iks, n))
+        return np.array([np.min(colnorm[iks, self.little_group(iks), :], axis=0)
+                         for iks in range(self.nks)])
+
+    def _find_incomplete_bands(self, thr=1e-6):
+        """Find the highest bands that the little group does not map among the nbnd bands.
+
+        self.incomplete_bands[iks, n] marks the bands, from the highest one down,
+        that lose norm under G_k (self.incomplete_norm), and the bands these are
+        mixed with by G_k: without them, the other bands are closed under G_k. The
+        norms are those of the file. After _repmat_rescale a single band that is
+        mixed with the bands above nbnd, or not converged, looks complete, and
+        cut_bands does not have it. Lower bands are not taken: they are complete
+        up to the accuracy of the file.
+        """
+        self.incomplete_norm = self._norm_under_Gk()
+        low = self.incomplete_norm < 1 - thr
+        # the unbroken run of such bands at the top
+        bad = np.logical_and.accumulate(low[:, ::-1], axis=1)[:, ::-1]
+        ik, _, m, n, v = self.repmat.entries()
+        mixed = np.abs(v)**2 > thr
+        ik, m, n = ik[mixed], m[mixed], n[mixed]
+        while True:
+            new = bad.copy()
+            new[ik[bad[ik, m]], n[bad[ik, m]]] = True
+            new[ik[bad[ik, n]], m[bad[ik, n]]] = True
+            if np.array_equal(new, bad):
+                break
+            bad = new
+        self.incomplete_bands = bad
 
     def cut_band_text(self, iks, n):
         """One line on band n of irreducible k-point iks, whose multiplet is cut."""
