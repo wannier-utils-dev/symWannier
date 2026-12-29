@@ -31,6 +31,7 @@
 
 import numpy as np
 import scipy.optimize
+from scipy.sparse import csc_matrix
 
 from symwannier.mmn import irr_link
 
@@ -72,6 +73,21 @@ def _stack_sparse(parts):
         idx[k, ..., :i.shape[-2], :] = i
         val[k, ..., :i.shape[-2], :] = v
     return idx, val, np.stack([p[2] for p in parts])
+
+
+def _csc_cols(a):
+    """``_sparse_cols`` of one scipy csc matrix."""
+    a.eliminate_zeros()
+    a.sort_indices()
+    n = a.shape[1]
+    cnt = np.diff(a.indptr)
+    col = np.repeat(np.arange(n), cnt)
+    r = np.arange(a.nnz) - a.indptr[col]
+    idx = np.zeros((max(int(np.max(cnt)), 1), n), dtype=int)
+    val = np.zeros(idx.shape, dtype=complex)
+    idx[r, col] = a.indices
+    val[r, col] = a.data
+    return idx, val, cnt
 
 
 def _unitarity_error(a):
@@ -269,6 +285,8 @@ class Variational:
     # sides. Points with an M_nn this close to the cut (rad) are evaluated on the
     # full k-mesh, so that the objective is that of the full mesh.
     cut_thr = 1e-6
+    # dense expansion matrices formed at a time (bytes)
+    tblock_bytes = 2**26
 
     def __init__(self, wann, use_irr=None, site_sym=None, optimize_subspace=True, log=None,
                  ibz=None):
@@ -371,20 +389,24 @@ class Variational:
         """Precompute the symmetry expansion U(k_full) = C[ U(k_irr) T(k_full) ].
 
         Same convention as ``Amn.symmetrize_expand``: T = Rmat(isym) * phase and
-        C is complex conjugation for time-reversal operations.
+        C is complex conjugation for time-reversal operations. T is kept by the
+        nonzero entries of its columns (those of Rmat, times the phase): dense,
+        nk x num_wann^2 entries take GBs for hundreds of orbitals.
         """
         sym = self.w.sym
         Rmat, Rshift, _ = self.w.amn.projection_sym_mat()
-        tmat = np.zeros([self.nk, self.nw, self.nw], dtype=complex)
+        ridx, rval, _ = _sparse_cols(Rmat)
+        tidx = ridx[sym.equiv_sym]
+        tval = rval[sym.equiv_sym]
         conj = np.zeros([self.nk], dtype=bool)
         for ik in range(self.nk):
             iks = sym.equiv[ik]
             isym = sym.equiv_sym[ik]
             ks = sym.irr_kpoints[iks, :]
             phase2 = np.einsum("a,na->n", ks, Rshift[isym, :, :], optimize=True)
-            tmat[ik, :, :] = Rmat[isym, :, :] * np.exp(-1j * 2*np.pi * phase2)[None, :]
+            tval[ik] *= np.exp(-1j * 2*np.pi * phase2)[None, :]
             conj[ik] = (sym.t_rev[isym] == 1)
-        self.tmat = tmat
+        self.tcols = (tidx, tval)
         self.conj_k = conj
         self.equiv = sym.equiv
         self.nks = sym.nks
@@ -553,7 +575,7 @@ class Variational:
         self.n_near_cut = 0
         if not self.ibz:
             return
-        ident = self.tmat[self.iks2ik]
+        ident = self._tmat_at(self.iks2ik)
         if np.any(self.conj_k[self.iks2ik]) or not np.allclose(ident, np.eye(self.nw)):
             if ibz:
                 raise ValueError("the irreducible k-points are not their own images")
@@ -588,37 +610,61 @@ class Variational:
 
         T_h the rotation matrix of the operation h at kb (with its phase), from the
         condition U(kb) = d_h C_h[U(kb) T_h] of the little group.
+
+        W is a product of block-monomial matrices: it is formed with sparse matrices
+        and kept by the nonzero entries of its columns (dense, nk x nb x num_wann^2
+        entries take tens of GB for hundreds of orbitals).
         """
         w, sym = self.w, self.w.sym
         nb, nw = w.nnkp.nb, self.nw
         Rmat, Rshift, _ = w.amn.projection_sym_mat()
         bvec_equiv = sym.kpoint_equiv_info(w.nnkp.bvec_crys)
-        tinv = np.linalg.inv(self.tmat)
+        rot, rinv, thinv, tinv = {}, {}, {}, {}
+
+        def tr(isym, k, inverse=False):
+            """T = Rmat(isym) * phase at the irreducible k-point k, or its inverse."""
+            if isym not in rot:
+                rot[isym] = csc_matrix(Rmat[isym])
+                rinv[isym] = csc_matrix(np.linalg.inv(Rmat[isym]))
+            phase = np.exp(-1j * 2*np.pi * np.einsum("a,na->n", k, Rshift[isym]))
+            t = (rinv if inverse else rot)[isym].copy()
+            if inverse:
+                t.data *= np.conj(phase)[t.indices]             # rows
+            else:
+                t.data *= np.repeat(phase, np.diff(t.indptr))   # columns
+            return t
+
+        def tfull(ik, inverse=False):
+            return tr(sym.equiv_sym[ik], sym.irr_kpoints[sym.equiv[ik]], inverse)
+
+        tkb = [tfull(ik) for ik in range(self.nk)]
         link = np.zeros([self.nk, nb], dtype=int)
-        wmat = np.zeros([self.nk, nb, nw, nw], dtype=complex)
+        wcols = []
         scal = np.zeros([self.nk, nb], dtype=complex)
         for ikf in range(self.nk):
             for ibf in range(nb):
                 lk = irr_link(sym, w.nnkp, bvec_equiv, ikf, ibf)
                 if lk["ikbf"] != w.kb2k[ikf, ibf]:
                     raise ValueError("inconsistent k+b at k-point {}".format(ikf + 1))
-                kb = sym.irr_kpoints[sym.equiv[lk["ikbi"]]]
-                h = lk["isym"]
-                th = Rmat[h, :, :] * np.exp(-1j * 2*np.pi * np.einsum("a,na->n", kb, Rshift[h, :, :]))[None, :]
-                x = np.matmul(np.linalg.inv(th), self.tmat[lk["ikbf"]])
+                key = (lk["isym"], sym.equiv[lk["ikbi"]])
+                if key not in thinv:
+                    thinv[key] = tr(lk["isym"], sym.irr_kpoints[key[1]], inverse=True)
+                x = thinv[key] @ tkb[lk["ikbf"]]
                 if lk["conj_h"]:
-                    x = np.conj(x)
-                x = np.matmul(tinv[lk["ikbi"]], x)
-                wmat[ikf, ibf] = np.conj(x) if lk["conj_b"] else x
+                    x = x.conj()
+                if lk["ikbi"] not in tinv:
+                    tinv[lk["ikbi"]] = tfull(lk["ikbi"], inverse=True)
+                x = tinv[lk["ikbi"]] @ x
+                wcols.append(_csc_cols(x.conj() if lk["conj_b"] else x))
                 scal[ikf, ibf] = (np.conj(lk["factor"]) if lk["conj_f"] else lk["factor"]) * lk["phase"]
                 link[ikf, ibf] = lk["iki"] * nb + lk["ibi"]
         counts = np.bincount(link.ravel(), minlength=self.nks * nb)
         if np.any(counts == 0):
             raise ValueError("some links of the irreducible k-points are not used")
         self.link = link
-        # T and W by their nonzero entries (block monomial: a few per column)
-        self.tcols = _sparse_cols(self.tmat)[:2]
-        self.wcols = _sparse_cols(wmat)[:2]
+        # by the nonzero entries (block monomial: a few per column)
+        self.wcols = tuple(a.reshape((self.nk, nb) + a.shape[1:])
+                           for a in _stack_sparse(wcols)[:2])
         self.scal = scal
         self.irr_mmn0 = np.ascontiguousarray(w.mmn0_irr())   # shared with w, not a copy
         self.irr_kb = np.ascontiguousarray(w.kb2k[self.iks2ik])
@@ -727,9 +773,7 @@ class Variational:
         w = self.w
         nks, nb, nw = self.nks, self.irr_kb.shape[1], self.nw
         kb = self.irr_kb
-        ub = np.matmul(u_irr[self.equiv[kb]], self.tmat[kb])         # U(ki+bi)
-        cb = self.conj_k[kb]
-        ub[cb] = np.conj(ub[cb])
+        ub = self._expand_at(u_irr, kb)                              # U(ki+bi)
         mu = np.matmul(self.irr_mmn0, ub)                            # M0 U(ki+bi)
         ud = np.ascontiguousarray(_dag(u_irr))[:, None, :, :]        # contiguous for BLAS
         mi = np.matmul(ud, mu)                                       # M~(ki,bi)
@@ -779,8 +823,7 @@ class Variational:
         grad = np.einsum("kbmp,kbnp->kmn", mu, np.conj(gx), optimize=True)
         # M0^dagger U gx = (gx^dagger U^dagger M0)^dagger: no copy of M0^dagger
         gub = _dag(np.matmul(np.matmul(_dag(gx), ud), self.irr_mmn0))
-        gub[cb] = np.conj(gub[cb])
-        gub = np.matmul(gub, _dag(self.tmat[kb]))
+        gub = self._reduce_at(gub, kb)
         grad[self.kb_present] += np.add.reduceat(
             gub.reshape(-1, *gub.shape[2:])[self.kb_order], self.kb_start, axis=0)
         return omega, grad, (omega_i, omega_d, omega_od)
@@ -831,9 +874,45 @@ class Variational:
         """Generate the full-BZ gauge from the irreducible one."""
         if not self.use_irr:
             return u_irr
-        u = np.matmul(u_irr[self.equiv, :, :], self.tmat)
-        u[self.conj_k] = np.conj(u[self.conj_k])
-        return u
+        return self._expand_at(u_irr, np.arange(self.nk))
+
+    def _tmat_at(self, ks):
+        """The expansion matrices T at the k-points ks (any shape), dense."""
+        t = np.zeros(ks.shape + (self.nw, self.nw), dtype=complex)
+        np.put_along_axis(t, self.tcols[0][ks], self.tcols[1][ks], axis=-2)
+        return t
+
+    def _tblocks(self, n):
+        """Slices of n k-points with at most tblock_bytes of dense T each. (Dense
+        products of a few T at a time: with threaded BLAS they are faster than
+        gathering the columns.)"""
+        size = max(1, self.tblock_bytes // (16 * self.nw**2))
+        return [slice(i, min(i + size, n)) for i in range(0, n, size)]
+
+    def _expand_at(self, a_irr, ks):
+        """C[ a_irr(k_irr) T(k) ] at the full-mesh k-points ks (any shape)."""
+        kf = ks.reshape(-1)
+        out = np.empty((len(kf),) + a_irr.shape[1:], dtype=complex)
+        for b in self._tblocks(len(kf)):
+            k = kf[b]
+            np.matmul(a_irr[self.equiv[k]], self._tmat_at(k), out=out[b])
+        cj = self.conj_k[kf]
+        out[cj] = np.conj(out[cj])
+        return out.reshape(ks.shape + a_irr.shape[1:])
+
+    def _reduce_at(self, g, ks):
+        """C[ g ] T(k)^dagger for g at the full-mesh k-points ks, the adjoint of
+        ``_expand_at`` before the sum over equivalent k-points."""
+        kf = ks.reshape(-1)
+        g = g.reshape((len(kf),) + g.shape[ks.ndim:])
+        out = np.empty(g.shape, dtype=complex)
+        for b in self._tblocks(len(kf)):
+            k = kf[b]
+            gb = g[b].copy()
+            cj = self.conj_k[k]
+            gb[cj] = np.conj(gb[cj])
+            np.matmul(gb, _dag(self._tmat_at(k)), out=out[b])
+        return out.reshape(ks.shape + g.shape[1:])
 
     def _reduce(self, grad):
         """Chain rule of ``_expand``: accumulate the star gradients on the irr. k.
@@ -843,9 +922,7 @@ class Variational:
         """
         if not self.use_irr:
             return grad
-        g = grad.copy()
-        g[self.conj_k] = np.conj(g[self.conj_k])
-        g = np.matmul(g, _dag(self.tmat))
+        g = self._reduce_at(grad, np.arange(self.nk))
         return np.add.reduceat(g[self.star_order], self.star_start, axis=0)
 
     def _project_x(self, a):
@@ -1058,9 +1135,8 @@ class Variational:
         w = self.w
         x, v = self.X0, self.V0
         if self.use_irr:
-            xf = np.matmul(x[self.equiv, :, :], self.tmat)
+            xf = self._expand_at(x, np.arange(self.nk))
             vf = v[self.equiv, :, :].copy()
-            xf[self.conj_k] = np.conj(xf[self.conj_k])
             vf[self.conj_k] = np.conj(vf[self.conj_k])
         else:
             xf, vf = x, v

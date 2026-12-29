@@ -7,6 +7,7 @@ import os
 import numpy as np
 import pytest
 
+from symwannier.mmn import irr_link
 from symwannier.wannierize import Wannierize
 from symwannier.variational import (
     AntiHermParam,
@@ -931,3 +932,56 @@ def test_little_group_matrices_by_nonzero_entries(setup_wann, material):
                 rows = var.yrows[iks, var.yrmask[iks]]
                 d = sym.repmat[iks, isym][np.ix_(rows, rows)]
                 assert np.allclose(dmat[iks, ih, :len(rows), :len(rows)], d, atol=1e-14)
+
+
+@pytest.mark.parametrize("material", ["graphene", "Sn", "Fe_atom_proj"])
+def test_expansion_matrices_by_nonzero_entries(setup_wann, material):
+    """T and W of the expansion, kept by their nonzero entries, equal the matrices
+    formed densely (Fe_atom_proj: with antiunitary operations)."""
+    wann = setup_wann(material, lsite_sym=True)
+    var = Variational(wann)
+    sym, nw, nb = wann.sym, var.nw, wann.nnkp.nb
+    Rmat, Rshift, _ = wann.amn.projection_sym_mat()
+
+    def rot(isym, iks):
+        phase = np.einsum("a,na->n", sym.irr_kpoints[iks], Rshift[isym])
+        return Rmat[isym] * np.exp(-2j*np.pi*phase)[None, :]
+
+    t = np.array([rot(sym.equiv_sym[k], sym.equiv[k]) for k in range(var.nk)])
+    assert np.allclose(var._tmat_at(np.arange(var.nk)), t, atol=1e-14)
+
+    bvec_equiv = sym.kpoint_equiv_info(wann.nnkp.bvec_crys)
+    idx, val = var.wcols
+    n_anti = 0
+    for ikf in range(var.nk):
+        for ibf in range(nb):
+            lk = irr_link(sym, wann.nnkp, bvec_equiv, ikf, ibf)
+            x = np.linalg.inv(rot(lk["isym"], sym.equiv[lk["ikbi"]])) @ t[lk["ikbf"]]
+            x = np.linalg.inv(t[lk["ikbi"]]) @ (np.conj(x) if lk["conj_h"] else x)
+            n_anti += bool(lk["conj_h"] or lk["conj_b"])
+            w = np.zeros((nw, nw), dtype=complex)
+            for r in range(idx.shape[2]):
+                w[idx[ikf, ibf, r], np.arange(nw)] += val[ikf, ibf, r]
+            assert np.allclose(w, np.conj(x) if lk["conj_b"] else x, atol=1e-13)
+    assert (n_anti > 0) == (material == "Fe_atom_proj")
+
+
+def test_expansion_in_blocks(setup_wann):
+    """The products with T do not depend on the number of k-points taken at a time,
+    and _reduce is the adjoint of _expand."""
+    wann = setup_wann("Fe_atom_proj", lsite_sym=True)
+    var = Variational(wann)
+    u = np.matmul(var.V0, var.X0)
+    omega, grad, _ = var.omega_and_grad_irr(u)
+    full = var._expand(u)
+    rng = np.random.default_rng(3)
+    g = rng.standard_normal(full.shape) + 1j*rng.standard_normal(full.shape)
+    red = var._reduce(g)
+    assert np.vdot(g, full).real == pytest.approx(np.vdot(red, u).real, rel=1e-12)
+    var.tblock_bytes = 3 * 16 * var.nw**2       # 3 k-points at a time
+    assert len(var._tblocks(var.nk)) > 1
+    assert np.allclose(var._expand(u), full, atol=1e-13)
+    assert np.allclose(var._reduce(g), red, atol=1e-12)
+    omega_b, grad_b, _ = var.omega_and_grad_irr(u)
+    assert omega_b == pytest.approx(omega, abs=1e-12)
+    assert np.allclose(grad_b, grad, atol=1e-12)
