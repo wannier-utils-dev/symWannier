@@ -78,7 +78,7 @@
   instead of forming them densely first. Setup for a 10x10x10 mesh with 12
   b-vectors and 126 orbitals (the projections of Fe repeated): 52 s -> 4 s,
   peak memory 5.6 GB -> 0.26 GB; 306 orbitals: 8 s, 0.5 GB. Results change by
-  rounding only.
+  rounding only (#79).
 
 ## 2.0.0 (2026-12-20)
 
