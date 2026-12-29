@@ -43,7 +43,7 @@
   the final U of Ni is symmetric to 2e-10 instead of 4e-3. They are kept, with a
   warning, where one is frozen or fewer than `num_wann` bands would be left.
   `--keep-cut-bands` gives the previous behaviour. prefix.json records
-  `"num_bands_left_out"`.
+  `"num_bands_left_out"` (#80).
 - `symwannier nnkp`, `expand` and `expand-hr` report as `wannierize` does:
   the version, the command line, sections, the files written, and for
   `expand` the time of each step (#67).
