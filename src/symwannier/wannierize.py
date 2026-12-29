@@ -282,7 +282,7 @@ class Wannierize:
         self.variational = variational
         self.variational_method = variational_method
         self.keep_cut_bands = keep_cut_bands
-        self._dropped_bands = None      # set by drop_incomplete_bands
+        self._dropped_bands = self._kept_bands = None   # by drop_incomplete_bands
         self.variational_ibz = None
         self.disentanglement_ibz = None
         # the minimization stops when the gradient, root mean square over the
@@ -304,6 +304,7 @@ class Wannierize:
         """Disentangle, minimize the spread and write the output files."""
         self._written, self._dis_history, self._history = [], [], []
         self._dis_converged = self._min_status = None
+        self._dropped_bands = self._kept_bands = None
         # with disentanglement, the band check needs the outer window
         if not self.disentangle:
             self.check_unreproduced_bands()
@@ -364,7 +365,7 @@ class Wannierize:
 
         Needs dis_window() or dis_window_projectability().
         """
-        self._dropped_bands = None
+        self._dropped_bands = self._kept_bands = None
         sym = self.sym
         if sym is None or sym.nbnd != self.num_bands:
             return
@@ -383,7 +384,9 @@ class Wannierize:
                     "irreducible k-points %s; the bands are kept, as %s, and the result is "
                     "not exactly symmetric. Increase num_bands",
                     self.num_bands, _ranges(stars + 1), name)
-                drop[np.isin(sym.equiv, stars)] = False
+                kept = drop & np.isin(sym.equiv, stars)[:, None]
+                self._kept_bands = kept if self._kept_bands is None else self._kept_bands | kept
+                drop = drop & ~kept
         if not np.any(drop):
             return
         self._dropped_bands = drop

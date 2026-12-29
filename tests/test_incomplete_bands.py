@@ -5,6 +5,7 @@ import pytest
 
 from symwannier.nnkp import Nnkp
 from symwannier.sym import Sym
+from symwannier.variational import StiefelVariational
 from symwannier.wannierize import Wannierize
 
 
@@ -146,3 +147,70 @@ def test_run_leaves_them_out(setup):
     assert np.max(np.abs(wann.Umat[~wann.index_win])) < 1e-12
     u = wann.Umat[sym.iks2ik]
     assert np.max(np.abs(wann.amn._symmetrize_Gk_internal(u) - u)) < 1e-8
+
+
+def test_weakly_mixed_bands_go_together(test_data_dir):
+    """A band that loses almost no norm itself is taken out with the incomplete band
+    it is mixed with, however weakly."""
+    nnkp = Nnkp(str(test_data_dir / "graphene.nnkp"))
+    sym = Sym(file_sym=str(test_data_dir / "graphene.isym"), nnkp=nnkp)
+    h = [h for h in sym.little_group(6) if h != 0][0]
+    sym.repmat[6, h, 15, 3] = 8.4e-4            # band 16 at K, the incomplete one
+    sym._find_incomplete_bands()
+    keep = ~sym.incomplete_bands[6]
+    assert not keep[3] and not keep[15]
+    for h in sym.little_group(6):
+        assert np.max(np.abs(sym.repmat[6, h][np.ix_(~keep, keep)])) < 1e-6
+
+
+def test_a_kept_incomplete_band_stops_the_subspace(setup, caplog):
+    """Sb, band 24 of irreducible k-point 16: the rescaling hides it from cut_bands. If
+    it cannot be left out, -S -V optimizes the gauge only."""
+    wann = setup("Sb", lsite_sym=True, variational=True)
+    sym = wann.sym
+    wann.dis_window()
+    star = sym.equiv == 15
+    wann.index_win[star] = False
+    wann.index_win[np.ix_(star, [0, 1, 2, 3, 4, 5, 6, 23])] = True    # num_wann bands
+    wann.index_nfroz = wann.index_win & ~wann.index_froz
+    wann.len_nfroz = np.sum(wann.index_nfroz, axis=1)
+    wann.ndimwin = np.sum(wann.index_win, axis=1)
+    wann.drop_incomplete_bands()
+    assert np.all(wann.index_win[star, 23]) and not np.any(wann.index_win[sym.equiv == 35, 23])
+    wann.dis_project()
+    wann.dis_extract()
+    wann.init_Umat_and_Mmn()
+    caplog.clear()
+    assert not StiefelVariational(wann).has_Y
+    assert any("only the unitary part" in w for w in warnings(caplog))
+
+
+def test_runs_do_not_share_the_bands_left_out(setup):
+    """run() with keep_cut_bands after a run without it: nothing is left out."""
+    wann = setup("Ni_atom_proj", lsite_sym=True)
+    wann.win.num_iter = 0
+    wann.run()
+    assert np.any(wann._dropped_bands)
+    wann.keep_cut_bands = True
+    wann.run()
+    assert wann._dropped_bands is None and np.all(wann.index_win)
+
+
+def test_projectability_window(copy_inputs, tmp_path, monkeypatch, caplog):
+    """dis_froz_proj: left out of the projectability window; kept if frozen by it."""
+    copy_inputs("Ni_atom_proj", tmp_path, dis_froz_proj=True)
+    monkeypatch.chdir(tmp_path)
+    wann = Wannierize(prefix="Ni_atom_proj", lsym=True)
+    sym = wann.sym
+    wann.dis_window_projectability(dis_proj_min=0.0, dis_proj_max=0.9)
+    assert np.all(wann.index_win)
+    wann.drop_incomplete_bands()
+    assert np.array_equal(~wann.index_win, sym.incomplete_bands[sym.equiv])
+
+    wann.projectability[sym.equiv == 1, 24] = 0.95     # band 25 at irreducible k-point 2
+    wann.dis_window_projectability(dis_proj_min=0.0, dis_proj_max=0.9)
+    caplog.clear()
+    wann.drop_incomplete_bands()
+    assert np.all(wann.index_win[sym.equiv == 1, 24])
+    assert not np.any(wann.index_win[sym.equiv == 3, 24])
+    assert any("k-points 2; " in w and "frozen" in w for w in warnings(caplog))

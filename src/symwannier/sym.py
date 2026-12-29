@@ -370,7 +370,7 @@ class Sym:
         # the unbroken run of such bands at the top
         bad = np.logical_and.accumulate(low[:, ::-1], axis=1)[:, ::-1]
         ik, _, m, n, v = self.repmat.entries()
-        mixed = np.abs(v)**2 > thr
+        mixed = np.abs(v) > thr     # in the files, nonzero in a degenerate multiplet only
         ik, m, n = ik[mixed], m[mixed], n[mixed]
         while True:
             new = bad.copy()
