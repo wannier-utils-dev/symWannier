@@ -67,6 +67,12 @@
   in the number of orbitals while each row and column has a few nonzero
   entries (degenerate multiplets, orbital shells; estimated 5 GB -> 0.3 GB for
   300 orbitals, 36 irreducible k-points, 48 operations). Results unchanged (#77).
+- The representation matrices of the bands read from prefix.isym
+  (`Sym.repmat`) are kept by their nonzero entries (`sym.BlockMatrices`),
+  instead of a dense nks x nsym x nbnd^2 array (Fe with SOC, 10x10x10: 55 MB,
+  0.4% nonzero; about 10 GB for 600 bands, 36 irreducible k-points and 48
+  operations). Indexing `repmat[ik, isym]` still gives the dense matrix.
+  Results unchanged (#78).
 
 ## 2.0.0 (2026-12-20)
 

@@ -285,15 +285,16 @@ class Mmn:
                 iki, ibi, isym = lk["iki"], lk["ibi"], lk["isym"]
                 ikbi_eq = self.sym.equiv[lk["ikbi"]]
 
-                if np.sum(np.abs(self.sym.repmat[ikbi_eq,isym,:,:])) < 1e-5:
+                d = self.sym.repmat[ikbi_eq,isym,:,:]    # built once per link
+                if np.sum(np.abs(d)) < 1e-5:
                     print(lk["ikbi"])
                     print(ikbi_eq)
 
                 assert lk["ikbf"] == self.kb2k[ikf,ibf]
                 if lk["conj_b"]:
-                    mmn[il,jb,:,:] = np.einsum("mn,np->mp", self.mmn_irr[iki,ibi,:,:], np.conj(self.sym.repmat[ikbi_eq,isym,:,:]), optimize=True) * lk["factor"]
+                    mmn[il,jb,:,:] = np.einsum("mn,np->mp", self.mmn_irr[iki,ibi,:,:], np.conj(d), optimize=True) * lk["factor"]
                 else:
-                    mmn[il,jb,:,:] = np.einsum("mn,np->mp", self.mmn_irr[iki,ibi,:,:], self.sym.repmat[ikbi_eq,isym,:,:], optimize=True) * lk["factor"]
+                    mmn[il,jb,:,:] = np.einsum("mn,np->mp", self.mmn_irr[iki,ibi,:,:], d, optimize=True) * lk["factor"]
                 if lk["conj_f"]:
                     mmn[il,jb,:,:] = np.conj(mmn[il,jb,:,:])
                 mmn[il,jb,:,:] *= lk["phase"]
