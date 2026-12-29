@@ -118,7 +118,7 @@ class Mmn:
 
         self._mmn_full_klist(expand)
 
-    def check_bands(self, eig=None, thr=1e-4, window=None, used=None):
+    def check_bands(self, eig=None, thr=1e-4, window=None, used=None, dropped=None):
         """Find the bands the symmetry expansion cannot reproduce.
 
         The expanded Mmn must satisfy M(k,b) = M(k+b,-b)^dagger. A degenerate
@@ -140,6 +140,9 @@ class Mmn:
         used : ndarray[bool], optional
             [nk, num_bands], the bands in the outer window of Wannierize
             (projectability included); takes precedence over window.
+        dropped : ndarray[bool], optional
+            [nk, num_bands], bands taken out of the calculation: neither they nor
+            their overlaps are checked.
 
         Returns
         -------
@@ -172,7 +175,11 @@ class Mmn:
             else:
                 fwd = self.mmn[:, ib, :, :]
                 back = kd.plan(kb2k_loc[:, ib]).fetch(self.mmn[:, opp[ib], :, :])
-            dev_loc = np.maximum(dev_loc, np.abs(fwd - np.conj(back).transpose(0,2,1)))
+            dev = np.abs(fwd - np.conj(back).transpose(0,2,1))
+            if dropped is not None:
+                dev[kd.local(dropped)] = 0
+                dev.swapaxes(1, 2)[dropped[kb2k_loc[:, ib]]] = 0
+            dev_loc = np.maximum(dev_loc, dev)
 
         n_loc = np.full([kd.nk_loc], self.num_bands, dtype=int)
         for il in range(kd.nk_loc):
@@ -189,6 +196,8 @@ class Mmn:
         bad = np.arange(self.num_bands)[None, :] >= n_bands[:, None]
         cut = self.sym.cut_bands if self.sym is not None else None
         if cut is not None and cut.shape[1] == self.num_bands:
+            if dropped is not None:
+                cut = cut & ~dropped[self.sym.iks2ik]
             bad |= cut[self.sym.equiv]
         else:
             cut = np.zeros([0, self.num_bands], dtype=bool)

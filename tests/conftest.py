@@ -42,6 +42,7 @@ def run_wannier(copy_inputs, tmp_path):
         win_extra: str = "",
         variational: bool = False,
         variational_method: str = "cayley",
+        keep_cut_bands: bool = False,
     ):
         copy_inputs(material, tmp_path, dis_froz_proj=dis_froz_proj)
         if win_extra:
@@ -56,6 +57,7 @@ def run_wannier(copy_inputs, tmp_path):
                 lsite_sym=lsite_sym,
                 variational=variational,
                 variational_method=variational_method,
+                keep_cut_bands=keep_cut_bands,
             )
             if num_iter is not None:
                 wann.win.num_iter = num_iter

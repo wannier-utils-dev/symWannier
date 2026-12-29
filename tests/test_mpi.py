@@ -73,6 +73,7 @@ def _serial(material, cwd, **kw):
         ("diamond", 3, ["-s"], dict(lsym=True)),                     # 64 k-points, uneven blocks
         ("diamond", 2, ["-S"], dict(lsite_sym=True)),                # site symmetry gathers Umat
         ("Ni_atom_proj", 2, ["-s"], dict(lsym=True, dis_froz_proj=True)),     # projectability windows
+        ("Ni_atom_proj", 3, ["-S"], dict(lsite_sym=True)),           # bands left out of the window
         ("diamond", 4, [], dict()),                                  # plain full-BZ files
         ("diamond", 3, ["-s", "--minimizer", "lbfgs"], dict(lsym=True, minimizer="lbfgs")),
         ("diamond", 2, ["-s", "--minimizer", "cg"], dict(lsym=True, minimizer="cg")),
@@ -105,7 +106,8 @@ def test_mpi_matches_serial(tmp_path, copy_inputs, material, nproc, flags, kw):
 
     # only rank 0 reports
     assert out.count("!   Final:") == 1
-    omega = float(re.search(r"!   Final:\s+omega_tot =\s+(\S+)", out).group(1))
+    # of the final U, as wann.spreads (with -S after its symmetrization)
+    omega = float(re.search(r"^\s+Omega\s+(\S+) Ang\^2$", out, flags=re.M).group(1))
     assert omega == pytest.approx(np.sum(wann.spreads), abs=1e-8)
 
     for suffix in ("_hr.dat", "_tb.dat"):

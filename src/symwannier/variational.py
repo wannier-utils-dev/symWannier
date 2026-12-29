@@ -439,8 +439,12 @@ class Variational:
         if self.has_Y:
             # the representation matrices of a degenerate multiplet cut by num_bands
             # are not unitary (Sym.cut_bands): the subspace rotation cannot be kept
-            # symmetry adapted where such a band is free to rotate
-            cut = [np.flatnonzero(sym.cut_bands[iks, self.yrows[iks, self.yrmask[iks]]])
+            # symmetry adapted where such a band is free to rotate. Nor where a band
+            # is that Wannierize.drop_incomplete_bands could not leave out
+            bands = sym.cut_bands
+            if self.w._kept_bands is not None:
+                bands = bands | self.w._kept_bands[sym.iks2ik]
+            cut = [np.flatnonzero(bands[iks, self.yrows[iks, self.yrmask[iks]]])
                    for iks in range(self.nkv)]
             if any(len(c) for c in cut):
                 self.log.warning(

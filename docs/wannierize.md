@@ -100,9 +100,9 @@ the last 10 iterations (or, earlier, when it changes by rounding only, L-BFGS-B
 takes no further step and the gradient is below 1e-8; with ```stiefel```, when
 no step along the gradient lowers it), or after ```num_iter```
 iterations; ```--minimizer```, ```conv_tol``` and
-```conv_window``` do not apply. With ```-S```, if the outer window holds bands
-whose degenerate multiplet is cut by ```num_bands```, only the gauge is optimized
-(with a warning); lower ```dis_win_max``` or increase ```num_bands``` to optimize
+```conv_window``` do not apply. With ```-S```, if the outer window still holds bands
+whose degenerate multiplet is cut by ```num_bands``` (```--keep-cut-bands```, or bands
+that could not be left out), only the gauge is optimized (with a warning); lower ```dis_win_max``` or increase ```num_bands``` to optimize
 the subspace as well. ```-V``` runs on one MPI rank only. prefix.json records
 ```"variational": true``` and ```"variational_method"```, and with ```-S``` ```"variational_ibz"``` says
 whether the spread was evaluated from the irreducible k-points, and
@@ -154,6 +154,25 @@ determined as in the development version of wannier90 (```dis_proj_auto```, on
 by default): the projectabilities of all bands and k-points are divided into
 ```dis_proj_auto_num_classes``` (5) classes by multi-Otsu thresholding, and the
 lowest and highest thresholds are used.
+
+## Degenerate multiplets cut by num_bands
+
+```num_bands``` can cut a degenerate multiplet of the highest bands at some
+k-points. The symmetry operations then do not map the bands there among
+themselves, and neither the disentangled subspace nor H(R) would be symmetric. With
+```-s``` or ```-S``` and disentanglement, these bands are left out of the outer
+window at those k-points only, and the log lists them. They are the bands, from the
+highest one down, whose squared norm under the little group (from the matrices of
+prefix.isym) is below 1 by more than 1e-6, and those mixed with them. This also
+finds a single highest band that is not converged.
+
+They are kept, with a warning, where one of them is frozen or where fewer than
+```num_wann``` bands would be left; increase ```num_bands``` in that case. Without
+disentanglement, or with ```--keep-cut-bands```, all bands are used, as in version
+2.0; with ```-S -V``` the subspace is then optimized also where the highest band is
+single but incomplete, and is not exactly symmetric there.
+```symwannier expand``` writes all bands too: for wannier90.x, set ```dis_win_max``` as
+its warning says.
 
 ## Bands, centers, log
 
@@ -235,8 +254,10 @@ to 37 times fewer values than prefix_hr.dat; for finer meshes the ratio
 approaches the number of operations.
 
 The file is written only if its blocks reproduce H(R) to 1e-6 eV. Otherwise
-H(R) is not symmetric, typically because the outer window or num_bands cuts a
-degenerate multiplet, and the run ends with an error after writing the other
+H(R) is not symmetric, typically because the outer window cuts a degenerate
+multiplet, or num_bands does and the bands are kept (```--keep-cut-bands```, or
+the warning of [the cut multiplets](#degenerate-multiplets-cut-by-num_bands)),
+and the run ends with an error after writing the other
 files. When possible, the error gives the energy below which all bands are
 reproduced: set dis_win_max below it (86.12 eV for Ni_atom_proj of the tests),
 or compute more bands.

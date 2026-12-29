@@ -124,7 +124,7 @@ the R vector of `rvectors/R` where the orbit is first met), and replaces it by t
 mean of the values the routes from it to itself give, so that the stored blocks
 satisfy (1) and (2) exactly (to rounding). It then rebuilds H(R) from them as a
 reader does and compares with H(R) of the run. If they differ by more than
-1e-6 eV, H(R) is not symmetric (for example, the outer window or num_bands cuts
+1e-6 eV, H(R) is not symmetric (for example, the outer window cuts
 a degenerate multiplet): the file is not written and the run ends with an error,
 after its other output files are written.
 
