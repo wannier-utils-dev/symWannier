@@ -168,7 +168,9 @@ finds a single highest band that is not converged.
 
 They are kept, with a warning, where one of them is frozen or where fewer than
 ```num_wann``` bands would be left; increase ```num_bands``` in that case. Without
-disentanglement, or with ```--keep-cut-bands```, all bands are used.
+disentanglement, or with ```--keep-cut-bands```, all bands are used, as in version
+2.0; with ```-S -V``` the subspace is then optimized also where the highest band is
+single but incomplete, and is not exactly symmetric there.
 ```symwannier expand``` writes all bands too: for wannier90.x, set ```dis_win_max``` as
 its warning says.
 
