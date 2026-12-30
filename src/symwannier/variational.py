@@ -299,6 +299,8 @@ class Variational:
         self.use_irr = self.site_sym if use_irr is None else use_irr
         if self.use_irr and wann.sym is None:
             raise ValueError("irreducible-BZ variables require symmetry information (lsym)")
+        if self.use_irr and wann.amn.sym is None:
+            raise ValueError("irreducible-BZ variables need projections with their symmetry")
         if self.site_sym and not self.use_irr:
             raise ValueError("the site-symmetry constraint requires irreducible-BZ variables")
 
@@ -317,7 +319,7 @@ class Variational:
 
         self._init_gauge()
         self._init_subspace(optimize_subspace)
-        if wann.sym is not None:
+        if wann.amn.sym is not None:     # None: projections without symmetry (auto_init.py)
             self._init_expand()
         if self.site_sym:
             self._init_gk_projectors()

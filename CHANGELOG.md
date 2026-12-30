@@ -30,9 +30,25 @@
   time (51 s against 99 s), and down the long valley of the spread in a third of
   the iterations. With `-S` the steps are averaged over the little group. The
   default stays `cayley`; prefix.json records `"variational_method"` (#76).
+- Experimental: Wannier functions without prefix.iamn / prefix.amn, from Mmn
+  alone. `symwannier wannierize --auto atoms` starts from the most localized
+  functions on the atoms, `--auto free` from any centers for a small spread
+  (with `-S`, from targets found by the symmetry of the bands), and
+  `--target win|FILE[:NAME]` from the centers and representations of the
+  projections of the win file, which may differ from those of the DFT run, or
+  of a file of targets. `--export-amn` writes the projections. The default
+  is unchanged; `--amn` states it (#81).
+- Experimental: `symwannier find-targets` finds the centers and representations
+  that match the bands at the k-points of the mesh (`--atoms-only`; `--refine N`
+  minimizes the best ones), and `symwannier compare-targets` lists the results
+  for the targets of a file (#81).
 
 ### Changed
 
+- `wannierize -S` keeps the symmetry in the disentanglement: at each step the
+  states are chosen for each representation of the projections. **Results change
+  where the disentanglement broke the symmetry**; elsewhere they are the same
+  (#81).
 - `wannierize -s` and `-S` with disentanglement leave out of the outer window the
   highest bands at the k-points where `num_bands` cuts their degenerate multiplet
   (or where they are not closed under the little group for another reason), and

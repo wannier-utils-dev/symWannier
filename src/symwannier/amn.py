@@ -54,10 +54,22 @@ class Amn():
         self.projection_centers = None  # Will be initialized after reading amn
         self._reported_lattice_shifts = False
 
+        if file_amn is None:     # blank()
+            return
         fp, used_path = open_text_or_gz(file_amn, desc="amn file")
         self.log.info(f"Reading {used_path}")
         with fp:
             self._read_amn(fp)
+
+    @classmethod
+    def blank(cls, nnkp, num_bands, num_wann, sym=None, log=None):
+        """An Amn without a file: the projections (centers, symmetry) without data,
+        which set_amn() adds."""
+        amn = cls(None, nnkp, sym=sym, log=log)
+        amn.num_bands, amn.num_wann = num_bands, num_wann
+        amn.nk = nnkp.nk
+        amn._init_projection_centers()
+        return amn
 
     def _read_amn(self, fp):
         """Read amn contents from an open file-like object."""
@@ -72,10 +84,13 @@ class Amn():
 
         # Initialize projection centers from sym.isym or nnkp.nw2r
         self._init_projection_centers()
+        self.set_amn(amn)
 
+    def set_amn(self, amn):
+        """Take Amn of the k-points of the file: the irreducible ones with sym."""
         ####### simple case (without symmetry) #######
         if self.sym is None:
-            self.nk = nk
+            self.nk = amn.shape[0]
             self.amn = amn
 
         ####### symmetrized case #######
@@ -224,14 +239,17 @@ class Amn():
         Umat_new = self.nearest_unitary(Umat_new)
         return Umat_new
 
-    def write_amn(self, file_amn):
-        """Write Amn data back to disk in wannier90 format."""
+    def write_amn(self, file_amn, irreducible=False):
+        """Write Amn data back to disk in wannier90 format; with irreducible, only
+        the irreducible k-points, as prefix.iamn."""
+        amn = self.amn[self.sym.iks2ik] if irreducible else self.amn
+        nk = amn.shape[0]
         with open(file_amn, "w") as fp:
             fp.write("Amn created by amn.py\n")
-            fp.write("{} {} {}\n".format(self.num_bands, self.nk, self.num_wann))
-            for ik, m, n in itertools.product( range(self.nk), range(self.num_wann), range(self.num_bands) ):
+            fp.write("{} {} {}\n".format(self.num_bands, nk, self.num_wann))
+            for ik, m, n in itertools.product( range(nk), range(self.num_wann), range(self.num_bands) ):
                 # num_bands, num_wann, nk
-                fp.write("{0} {1} {2}  {3.real:18.12f}  {3.imag:18.12f}\n".format(n+1, m+1, ik+1, self.amn[ik,n,m]))
+                fp.write("{0} {1} {2}  {3.real:18.12f}  {3.imag:18.12f}\n".format(n+1, m+1, ik+1, amn[ik,n,m]))
 
     def Umat(self, index_win=None, check=True, Umat_opt=None, what="initial U"):
         """Construct initial U matrices from Amn via SVD (and optional disentanglement).

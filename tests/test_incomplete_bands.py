@@ -102,7 +102,8 @@ def test_the_bands_left_are_symmetric(setup, material, caplog):
         return dev
 
     assert asymmetry() < 1e-4
-    wann.dis_window()                   # with them it is not
+    wann.dis_window()                   # with them it is not, if not constrained
+    wann.symmetric_dis = False
     assert asymmetry() > 1e-3
 
 
