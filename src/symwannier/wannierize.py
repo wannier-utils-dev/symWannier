@@ -257,6 +257,7 @@ class Wannierize:
         self._validate_inputs()
         self.Umat_opt = None
         self._dis_kk = None      # the k-points of the disentanglement, if irreducible
+        self._dis_symmetric = None   # the choice of a symmetric subspace (_setup_dis_symmetry)
 
         # default: symwan/ (symwan_sa/ with -S) next to the inputs
         if output_dir is None:
@@ -1387,6 +1388,7 @@ class Wannierize:
         full mesh (_check_dis_irr) and repeats the disentanglement there if needed.
         """
         self._dis_kk = None
+        self._setup_dis_symmetry()
         if not self._mmn_irr_only:
             return
         sym = self.sym
@@ -1412,6 +1414,34 @@ class Wannierize:
         self._mmn0_irr = self.mmn0_irr()
         _print("  disentanglement from the {} irreducible k-points".format(sym.nks))
 
+    symmetric_dis = True     # with -S, keep the symmetry in the disentanglement
+
+    def _setup_dis_symmetry(self):
+        """With -S: the choice of the subspace for each representation (symmetric_dis.py)."""
+        self._dis_symmetric = None
+        if not (self.lsite_sym and self.symmetric_dis):
+            return
+        from symwannier.symmetric_dis import SymmetricSubspace
+        sym = self.sym
+        own = sym.equiv_sym[sym.iks2ik]
+        try:
+            if not (np.allclose(sym.s[own], np.eye(3)) and np.all(sym.t_rev[own] == 0)):
+                raise ValueError("the irreducible k-points are not their own images")
+            self._dis_iks = {int(k): iks for iks, k in enumerate(sym.iks2ik)}
+            self._dis_symmetric = SymmetricSubspace(self.amn, self.index_win, self.index_froz)
+        except ValueError as e:
+            self.log.warning("the disentanglement is not constrained to the symmetry: %s", e)
+
+    def _dis_star(self):
+        """U_opt of every k-point from that of the irreducible ones, with _dis_symmetric."""
+        if self._dis_kk is not None:
+            return self._dis_expand()
+        sym = self.sym
+        u = self.kd.allgather(self.Umat_opt)[sym.iks2ik][self.kd.local(sym.equiv)]
+        conj = self.kd.local(sym.t_rev[sym.equiv_sym] == 1)
+        u[conj] = np.conj(u[conj])
+        self.Umat_opt = u
+
     # Omega_I from the irreducible k-points and on the full mesh agree to this (Ang^2)
     dis_irr_thr = 1e-8
 
@@ -1430,7 +1460,10 @@ class Wannierize:
         """(row, kl, k) of the disentanglement: the row of mmn0U and of the Z
         matrices, the local index of Umat_opt and the k-point of the full mesh."""
         if self._dis_kk is None:
-            return [(kl, kl, self.kd.k0 + kl) for kl in range(self.kd.nk_loc)]
+            ks = range(self.kd.k0, self.kd.k0 + self.kd.nk_loc)
+            if self._dis_symmetric is not None:
+                ks = [k for k in ks if k in self._dis_iks]
+            return [(k - self.kd.k0, k - self.kd.k0, k) for k in ks]
         return [(i, k - self.kd.k0, k) for i, k in enumerate(self._dis_kk)]
 
     def _dis_expand(self):
@@ -1469,11 +1502,18 @@ class Wannierize:
             lnfroz = (~self.index_froz[ k, self.index_win[k,:] ]).astype(int)
             cqpq = np.einsum("m,ml,nl,n->mn", lnfroz, Umatk, np.conj(Umatk), lnfroz, optimize=True)
 
-            e, v = scipy.linalg.eigh(-cqpq)  # "-" sign for descending order
             self.Umat_opt[kl,:,:] = 0
             self.Umat_opt[kl, self.index_froz[k,:], :self.ndimfroz[k]] = np.identity(self.ndimfroz[k])
+            if self._dis_symmetric is not None:
+                free = lnfroz == 1
+                self.Umat_opt[kl, self.index_nfroz[k,:], self.ndimfroz[k]:self.num_wann] = (
+                    self._dis_symmetric.select(self._dis_iks[k], cqpq[free][:, free]))
+                continue
+            e, v = scipy.linalg.eigh(-cqpq)  # "-" sign for descending order
             self.Umat_opt[kl, self.index_win[k,:], self.ndimfroz[k]:self.num_wann] = v[:, :self.num_wann - self.ndimfroz[k]]
-        if self._dis_kk is not None:
+        if self._dis_symmetric is not None:
+            self._dis_star()
+        elif self._dis_kk is not None:
             self._dis_expand()
 
         self.update_mmn0U()
@@ -1516,6 +1556,14 @@ class Wannierize:
             mmn = np.matmul(np.conj(self.Umat_opt[self._dis_kk]).swapaxes(1, 2)[:, None, :, :], self.mmn0U)
             return self.num_wann * np.sum(self.wb) - np.einsum(
                 "k,b,kbmn,kbmn->", self._dis_wk, self.wb, mmn, np.conj(mmn), optimize=True).real/self.nk
+        if self._dis_symmetric is not None:
+            # a sum over the stars, as that of the eigenvalues in dis_extract: the overlaps
+            # of the full mesh have the symmetry only to the digits of the files
+            ks = [kl for _, kl, _ in self._dis_rows()]
+            mmn = np.matmul(np.conj(self.Umat_opt[ks]).swapaxes(1, 2)[:, None, :, :], self.mmn0U[ks])
+            star = np.bincount(self.sym.equiv)[[self._dis_iks[self.kd.k0 + kl] for kl in ks]]
+            return self.num_wann * np.sum(self.wb) - self.kd.sum(np.einsum(
+                "k,b,kbmn,kbmn->", star.astype(float), self.wb, mmn, np.conj(mmn), optimize=True).real)/self.nk
         mmn = np.matmul(np.conj(self.Umat_opt).swapaxes(1, 2)[:, None, :, :], self.mmn0U)
         return self.num_wann * np.sum(self.wb) - self.kd.sum(np.einsum("b,kbmn,kbmn->", self.wb, mmn, np.conj(mmn), optimize=True)).real/self.nk
 
@@ -1536,6 +1584,12 @@ class Wannierize:
 
             with self.time.clock("diagonalize Z"):
                 for iz, kl, k in self._dis_rows():
+                    if self._dis_symmetric is not None:
+                        z = zmat_nfroz[iz, :self.len_nfroz[k], :self.len_nfroz[k]]
+                        v = self._dis_symmetric.select(self._dis_iks[k], z)
+                        wkomegaI1[iz] -= np.sum(np.conj(v) * (z @ v)).real
+                        self.Umat_opt[kl, self.index_nfroz[k,:], self.ndimfroz[k]:self.num_wann] = v
+                        continue
                     # Here, we consider -Z because we need eigvals of Z in descending order
                     e, v = scipy.linalg.eigh(-zmat_nfroz[iz, :self.len_nfroz[k], :self.len_nfroz[k]])
                     e = -e
@@ -1543,13 +1597,20 @@ class Wannierize:
 
                     self.Umat_opt[kl, self.index_win[k,:], self.ndimfroz[k]:self.num_wann] = 0
                     self.Umat_opt[kl, self.index_nfroz[k,:], self.ndimfroz[k]:self.num_wann] = v[:,:self.num_wann-self.ndimfroz[k]]
-                if self._dis_kk is not None:
+                if self._dis_symmetric is not None:
+                    self._dis_star()
+                elif self._dis_kk is not None:
                     self._dis_expand()
             with self.time.clock("update Mmn"):
                 self.update_mmn0U()
 
             if self._dis_kk is not None:   # a sum over the stars
                 womegaI1 = np.sum(self._dis_wk * wkomegaI1)/self.nk
+            elif self._dis_symmetric is not None:
+                star = np.bincount(self.sym.equiv)
+                # a float also on a rank without irreducible k-points
+                womegaI1 = self.kd.sum(float(sum(star[self._dis_iks[k]] * wkomegaI1[iz]
+                                                 for iz, _, k in self._dis_rows())))/self.nk
             else:
                 womegaI1 = self.kd.sum(np.sum(wkomegaI1))/self.nk
 

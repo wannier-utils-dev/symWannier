@@ -554,7 +554,8 @@ def test_ibz_spreads_printed_during_the_minimization(run_wannier, monkeypatch):
 def _run_dis(run_wannier, monkeypatch, material, irr):
     """-S -V run; irr = False disentangles on the full k-mesh, as before."""
     if not irr:
-        monkeypatch.setattr(Wannierize, "_setup_dis_irr", lambda self: None)
+        # the choice of the subspace (symmetric_dis.py) is the same
+        monkeypatch.setattr(Wannierize, "_setup_dis_irr", lambda self: self._setup_dis_symmetry())
     wann, workdir = run_wannier(material, lsite_sym=True, variational=True)
     monkeypatch.undo()
     return wann, workdir
@@ -580,8 +581,13 @@ def test_disentanglement_from_the_irreducible_kpoints(run_wannier, monkeypatch, 
 def test_disentanglement_repeated_on_the_full_mesh(run_wannier, monkeypatch, caplog):
     """Ni: a multiplet cut by num_bands puts Omega_I from the irreducible k-points
     6e-5 away from that on the full mesh; the disentanglement is then repeated on
-    the full k-mesh and gives the result of the full mesh."""
+    the full k-mesh and gives the result of the full mesh. Without the constraint of
+    symmetric_dis.py, which makes the two agree."""
+    symmetric, _ = _run_dis(run_wannier, monkeypatch, "Ni_atom_proj", irr=True)
+    assert symmetric.disentanglement_ibz is True and symmetric.dis_irr_diff < 1e-10
+    monkeypatch.setattr(Wannierize, "symmetric_dis", False)
     full, _ = _run_dis(run_wannier, monkeypatch, "Ni_atom_proj", irr=False)
+    monkeypatch.setattr(Wannierize, "symmetric_dis", False)     # _run_dis undoes it
     with caplog.at_level("WARNING"):
         irr, _ = _run_dis(run_wannier, monkeypatch, "Ni_atom_proj", irr=True)
     assert irr.disentanglement_ibz is False and irr.dis_irr_diff > Wannierize.dis_irr_thr

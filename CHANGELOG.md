@@ -33,6 +33,10 @@
 
 ### Changed
 
+- `wannierize -S` keeps the symmetry in the disentanglement: at each step the
+  states are chosen for each representation of the projections. **Results change
+  where the disentanglement broke the symmetry**; elsewhere they are the same.
+
 - `wannierize -s` and `-S` with disentanglement leave out of the outer window the
   highest bands at the k-points where `num_bands` cuts their degenerate multiplet
   (or where they are not closed under the little group for another reason), and
