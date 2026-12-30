@@ -129,6 +129,13 @@ arXiv:2612.38492 (2026). See [docs/wannierize.md](https://github.com/wannier-uti
 symwannier wannierize -S -V prefix
 ```
 
+Without projections of the DFT run (experimental; prefix.iamn is not read), the start is made from
+the overlaps: ```--auto atoms``` for functions on the atoms, ```--auto free``` for any centers and a
+small spread, or ```--target``` for given ones, which ```symwannier find-targets``` lists:
+```
+symwannier wannierize -S --auto atoms prefix
+```
+
 With MPI (```pip install symWannier[mpi]```), the k-points are distributed over
 the ranks. Use one rank per core with ```OMP_NUM_THREADS=1```:
 ```
