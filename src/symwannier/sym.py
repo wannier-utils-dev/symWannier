@@ -231,6 +231,25 @@ class Sym:
             self.rotmat = rotmat
             self.centers = centers
 
+    def write_projections(self, file_sym, file_new):
+        """Copy file_sym to file_new with the rotation matrices and centers of the
+        projections held here (rotmat, centers)."""
+        with open(file_sym) as fp:
+            lines = fp.readlines()
+        end = next(i for i, line in enumerate(lines) if line.strip().lower().startswith("rotation matrix"))
+        with open(file_new, "w") as fp:
+            fp.writelines(lines[:end+1])
+            fp.write("{:12d}\n".format(self.rotmat.shape[1]))
+            for isym, rot in enumerate(self.rotmat):
+                m, n = np.nonzero(rot)
+                fp.write("{:12d}{:12d}\n".format(isym + 1, len(m)))
+                for i, j in zip(m, n):
+                    fp.write("{:5d}{:5d}{:22.15f}{:22.15f}\n".format(i + 1, j + 1, rot[i, j].real, rot[i, j].imag))
+            if self.centers is not None:
+                fp.write("\n Wannier centers (crystal)\n{:12d}\n".format(len(self.centers)))
+                for c in self.centers:
+                    fp.write("{:20.12f}{:20.12f}{:20.12f}\n".format(*c))
+
     def _kpoint_grid(self, nnkp):
         """
         calculate relation between full k-mesh and irreducible k-mesh
