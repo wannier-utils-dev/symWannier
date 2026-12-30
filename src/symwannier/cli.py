@@ -4,7 +4,7 @@ symwannier - Symmetry-adapted Wannier tools
 """
 
 import argparse
-from symwannier import expand_wannier_inputs, wannierize, hr_irr, make_nnkp
+from symwannier import expand_wannier_inputs, wannierize, hr_irr, make_nnkp, targets, band_representations
 
 def main():
     parser = argparse.ArgumentParser(
@@ -20,6 +20,10 @@ def main():
 
     wannier_parser = subparsers.add_parser("wannierize", help="Perform Wannierization using symmetry inputs", add_help=False)
 
+    subparsers.add_parser("compare-targets", help="Compare candidate projections for the bands (experimental)", add_help=False)
+
+    subparsers.add_parser("find-targets", help="Find centers and orbitals that the bands allow (experimental)", add_help=False)
+
     subparsers.add_parser("expand-hr", help="Write prefix_hr.dat from prefix_hr_irr.h5", add_help=False)
 
     subparsers.add_parser("show-hr", help="Print prefix_hr_irr.h5 as text", add_help=False)
@@ -32,6 +36,10 @@ def main():
         expand_wannier_inputs.main(remainder, for_cli=True)
     elif args.command == "wannierize":
         wannierize.main(remainder, for_cli=True)
+    elif args.command == "compare-targets":
+        targets.main(remainder, for_cli=True)
+    elif args.command == "find-targets":
+        band_representations.main(remainder, for_cli=True)
     elif args.command == "expand-hr":
         hr_irr.main(remainder, for_cli=True)
     elif args.command == "show-hr":

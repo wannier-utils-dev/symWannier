@@ -77,6 +77,16 @@ def _serial(material, cwd, **kw):
         ("diamond", 4, [], dict()),                                  # plain full-BZ files
         ("diamond", 3, ["-s", "--minimizer", "lbfgs"], dict(lsym=True, minimizer="lbfgs")),
         ("diamond", 2, ["-s", "--minimizer", "cg"], dict(lsym=True, minimizer="cg")),
+        ("GaAs", 3, ["-S", "--target", "win"], dict(lsite_sym=True, target="win")),
+        ("diamond", 3, ["--target", "win"], dict(target="win")),
+        # cg enlarges the rounding errors to 1e-9 in hr.dat here, also without MPI
+        ("diamond", 3, ["--auto", "free", "--minimizer", "lbfgs"],
+         dict(auto="free", minimizer="lbfgs")),
+        ("GaAs", 3, ["-S", "--auto", "atoms"], dict(lsite_sym=True, auto="atoms")),
+        ("GaAs", 2, ["-s", "--auto", "free", "--minimizer", "lbfgs"],
+         dict(lsym=True, auto="free", minimizer="lbfgs")),
+        ("Ni_atom_proj", 2, ["-S", "--target", "win"],
+         dict(lsite_sym=True, target="win")),
     ],
 )
 def test_mpi_matches_serial(tmp_path, copy_inputs, material, nproc, flags, kw):
@@ -92,7 +102,7 @@ def test_mpi_matches_serial(tmp_path, copy_inputs, material, nproc, flags, kw):
     for d in (ser, par):
         d.mkdir()
         copy_inputs(material, d, dis_froz_proj=dis_froz_proj)
-        if not flags:
+        if "-s" not in flags and "-S" not in flags:
             # the path without symmetry reads full-BZ files, made here by the expander
             here = os.getcwd()
             try:
@@ -212,3 +222,40 @@ def test_mpi_bands(tmp_path, copy_inputs):
     # the shifts of use_ws_distance, from the centres of the run
     w1, w2 = (d / wann.output_dir / f"{material}_wsvec.dat" for d in (ser, par))
     assert w1.read_text().split("\n", 1)[1] == w2.read_text().split("\n", 1)[1]
+
+
+def test_spectral_error_reaches_every_rank(tmp_path, copy_inputs):
+    """The functions are calculated on rank 0; an error there is raised on the others."""
+    copy_inputs("graphene", tmp_path)
+    code = ("from mpi4py import MPI\n"
+            "from symwannier.wannierize import Wannierize\n"
+            "from symwannier.spectral import SpectralError\n"
+            "comm = MPI.COMM_WORLD\n"
+            "w = Wannierize('graphene', lsym=True, comm=comm, target='win')\n"
+            "w.win.dis_froz_max, w.win.dis_win_max = 11.0, 60.0\n"
+            "try:\n"
+            "    w.run()\n"
+            "except SpectralError:\n"
+            "    print('caught on rank', comm.Get_rank(), flush=True)\n")
+    r = subprocess.run([MPIRUN, "-n", "2", sys.executable, "-c", code], cwd=tmp_path,
+                       env=_launch_env(), capture_output=True, text=True, timeout=60)
+    assert "caught on rank 0" in r.stdout and "caught on rank 1" in r.stdout, r.stdout + r.stderr
+
+
+def test_an_error_of_the_search_reaches_every_rank(tmp_path, copy_inputs):
+    copy_inputs("GaAs", tmp_path)
+    code = ("from mpi4py import MPI\n"
+            "from symwannier.wannierize import Wannierize\n"
+            "import symwannier.band_representations as br\n"
+            "comm = MPI.COMM_WORLD\n"
+            "def missing(*args, **kwargs):\n"
+            "    raise FileNotFoundError('no file')\n"
+            "br.choose_target = missing\n"
+            "try:\n"
+            "    Wannierize('GaAs', lsite_sym=True, comm=comm, auto='atoms')\n"
+            "except ValueError as e:\n"
+            "    print(e, 'on rank', comm.Get_rank(), flush=True)\n")
+    r = subprocess.run([MPIRUN, "-n", "2", sys.executable, "-c", code], cwd=tmp_path,
+                       env=_launch_env(), capture_output=True, text=True, timeout=60)
+    for rank in (0, 1):
+        assert "no file on rank {}".format(rank) in r.stdout, r.stdout + r.stderr

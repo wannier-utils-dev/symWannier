@@ -141,13 +141,31 @@ class Wannierize:
         Keep the bands of multiplets cut by num_bands in the outer window instead
         of leaving them out where they are cut (drop_incomplete_bands). Default:
         False.
+    target : str, optional
+        Experimental. Do not read prefix.amn (prefix.iamn) but build the initial
+        projections from Mmn, as the most localized functions about given centers with
+        given representations (spectral.py): "win", those of the projections of the win
+        file, which may differ from those of the DFT run, or "FILE" or "FILE:NAME", of a
+        file of targets (targets.py). With disentanglement they are made of the bands of
+        the outer window. Not with dis_froz_proj.
+    auto : {"atoms", "free"}, optional
+        Experimental. As target, but it is searched for: on the atoms only, the most
+        localized one, or at any position, the one with the smallest spread among the best
+        refine ones (band_representations.choose_target). "free" without lsite_sym:
+        localized functions picked from Mmn, without a target (auto_init.py).
+    refine : int, optional
+        With auto = "free" and lsite_sym: how many targets to minimize (default: 3).
+    export_amn : bool, optional
+        With target or auto (not "free" without lsite_sym), write the projections to
+        prefix.amn (prefix.iamn with symmetry, and prefix.isym with their rotation
+        matrices) in output_dir.
     output_dir : str, optional
         Directory for prefix_hr.dat, prefix_tb.dat, prefix_u.mat and
         prefix_u_dis.mat, made when they are written. Default: symwan, or
         symwan_sa with lsite_sym, in the directory of prefix.
     """
 
-    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False, variational=False, variational_method="cayley", keep_cut_bands=False):
+    def __init__(self, prefix, *, lsym=False, lsite_sym=False, prec=False, log_level=None, log=None, snap_kp=True, comm=None, minimizer="cg", output_dir=None, write_hr_irr=False, variational=False, variational_method="cayley", keep_cut_bands=False, target=None, auto=None, refine=3, export_amn=False):
         self.log = log or logging.getLogger(__name__)
         if not self.log.handlers:
             # Determine log level
@@ -161,6 +179,19 @@ class Wannierize:
         if variational_method not in ("cayley", "stiefel"):
             raise ValueError("variational_method must be 'cayley' or 'stiefel', not {!r}".format(
                 variational_method))
+        if auto not in (None, "atoms", "free"):
+            raise ValueError("auto must be 'atoms' or 'free', not {!r}".format(auto))
+        if auto is not None and target is not None:
+            raise ValueError("either auto or target, not both")
+        if auto == "atoms" and not (lsym or lsite_sym):
+            raise ValueError("auto = 'atoms' needs the symmetry of prefix.isym (-s or -S)")
+        # where the initial projections come from: prefix.amn; the centers and representations
+        # of a target (spectral.py); or localized functions picked without one (auto_init.py)
+        self._start = ("amn" if auto is None and target is None else
+                       "picked" if auto == "free" and not lsite_sym else "target")
+        self.target, self.auto = target, auto
+        if export_amn and self._start != "target":
+            raise ValueError("export_amn needs a target (or auto with a search for one)")
         _section("Input")
         self.log.debug(f"Initializing Wannierize with prefix={prefix}, lsym={lsym}, lsite_sym={lsite_sym}")
         self.prefix = prefix
@@ -180,6 +211,16 @@ class Wannierize:
                           self.kd.size, min(self.kd.counts), max(self.kd.counts))
         self.lsym = lsym
         self.lsite_sym = lsite_sym
+        if self._start != "amn" and self.win.dis_froz_proj and self.win.num_bands > self.win.num_wann:
+            raise ValueError("dis_froz_proj needs the projections of prefix.amn: use the "
+                             "energy windows without them")
+        # before Mmn is read: the search reads it, too
+        self._target_lines = self._target_results = None
+        if target is not None and target != "win":
+            from symwannier.targets import read_target
+            self._target_name, self._target_lines = read_target(target)
+        elif auto is not None and self._start == "target":
+            self._search_target(refine, minimizer)
         # H(R) also by its irreducible blocks (hr_irr.py), for -S only
         if write_hr_irr and not lsite_sym:
             raise ValueError("--write-hr-irr needs -S: only symmetry-adapted Wannier "
@@ -218,7 +259,7 @@ class Wannierize:
         if self.num_bands != self.win.num_bands:
             raise ValueError("{} has {} bands, but num_bands = {} in {}.win (num_bands defaults "
                              "to num_wann and does not count exclude_bands)".format(prefix + "." + ext + "mmn", self.num_bands, self.win.num_bands, prefix))
-        self.num_wann = self.win.num_wann
+        num_wann = self.num_wann = self.win.num_wann
         self.nk = self.nnkp.nk
         self.kpts = self.nnkp.kpoints
         self.nb = self.nnkp.nb
@@ -228,32 +269,29 @@ class Wannierize:
         # U(k+b) for the local k-points, wherever k+b is held
         self._kb_plan = self.kd.plan(self.kd.local(self.kb2k))
 
-        with self.time.clock("read amn"):
-            self.amn = Amn(prefix+"." + ext + "amn", nnkp=self.nnkp, sym=self.sym, log=self.log)
+        self.export_amn = export_amn
+        self.spectral_info = None
+        if self._start == "target":
+            self._setup_spectral(self._target_lines)
+            if self.num_wann != num_wann:
+                raise ValueError("the target {} has {} functions, but num_wann = {} in {}".format(
+                    target, self.num_wann, num_wann, self.win.file_win))
+        elif self._start == "picked":
+            self._setup_picked()
+        else:
+            with self.time.clock("read amn"):
+                self.amn = Amn(prefix+"." + ext + "amn", nnkp=self.nnkp, sym=self.sym, log=self.log)
         with self.time.clock("read eig"):
             self.eig = Eig(prefix+"." + ext + "eig", sym=self.sym, log=self.log)
-        self.log.debug(f"Loaded Amn: shape={self.amn.amn.shape}, Eig: shape={self.eig.eig.shape}")
+        self.log.debug(f"Loaded Eig: shape={self.eig.eig.shape}")
 
         # the expansion cannot reproduce a band whose degenerate multiplet is cut by
         # num_bands; run() checks for them once the outer window is known
         self._mmn_for_band_check = mmn if self.sym is not None else None
         self._setup_guide_centres()
 
-        # projectability p_mk = sum_n |<psi_mk|g_n>|^2
-        self.projectability = np.einsum(
-            "knm,knm->kn", self.amn.amn, np.conj(self.amn.amn), optimize=True
-        ).real
-        if not np.all(np.isfinite(self.projectability)):
-            raise ValueError("Amn contains NaN or inf")
-        proj_log = self.log.info if self.projectability_disentangle else self.log.debug
-        # p_mk > 1 shows that the projections are not orthonormal, and then the
-        # thresholds dis_proj_min and dis_proj_max have no meaning
-        self.projectability_orthonormal = np.max(self.projectability) <= 1 + 1e-6
-        if not self.projectability_orthonormal:
-            proj_log(
-                "projectability reaches %.3f, so the projections are not orthonormal; "
-                "only the energy windows are meaningful for this calculation",
-                np.max(self.projectability))
+        if self._start == "amn":
+            self._setup_projectability()
         self._validate_inputs()
         self.Umat_opt = None
         self._dis_kk = None      # the k-points of the disentanglement, if irreducible
@@ -274,6 +312,14 @@ class Wannierize:
         self.file_wsvec = seedname + "_wsvec.dat"
         self.file_centres_xyz = seedname + "_centres.xyz"
         self.file_json = seedname + ".json"
+        self.file_targets = seedname + ".targets"
+        self.file_amn = seedname + "." + ext + "amn"
+        self.file_isym = seedname + ".isym"     # with the exported prefix.iamn
+        for file_name in (self.file_amn, self.file_amn + ".gz") + (
+                (self.file_isym,) if self.sym is not None else ()):
+            if export_amn and os.path.exists(file_name):
+                raise FileExistsError("{} exists; the exported projections do not replace it"
+                                      .format(file_name))
 
         self.disentangle = (self.num_bands > self.num_wann)
 
@@ -301,6 +347,214 @@ class Wannierize:
         self._min_status = None  # "converged", "stalled" or "not converged"
         self.time.stop_clock("input")
 
+    def _setup_projectability(self):
+        # projectability p_mk = sum_n |<psi_mk|g_n>|^2
+        self.projectability = np.einsum(
+            "knm,knm->kn", self.amn.amn, np.conj(self.amn.amn), optimize=True
+        ).real
+        if not np.all(np.isfinite(self.projectability)):
+            raise ValueError("Amn contains NaN or inf")
+        proj_log = self.log.info if self.projectability_disentangle else self.log.debug
+        # p_mk > 1 shows that the projections are not orthonormal, and then the
+        # thresholds dis_proj_min and dis_proj_max have no meaning
+        self.projectability_orthonormal = np.max(self.projectability) <= 1 + 1e-6
+        if not self.projectability_orthonormal:
+            proj_log(
+                "projectability reaches %.3f, so the projections are not orthonormal; "
+                "only the energy windows are meaningful for this calculation",
+                np.max(self.projectability))
+
+    def _blank_amn(self):
+        self.amn = Amn.blank(self.nnkp, self.num_bands, self.num_wann, sym=self.sym, log=self.log)
+
+    def _search_target(self, refine, minimizer):
+        """The lines of the target for auto, on every rank; the search runs on rank 0."""
+        from symwannier.band_representations import choose_target
+        from symwannier.spectral import SpectralError
+        _section("Search for the centers and representations")
+        error = None
+        if self.kd.is_root:
+            try:
+                with self.time.clock("search"):
+                    self._target_results = choose_target(self.prefix, self.auto == "atoms", refine,
+                                                         log=self.log, minimizer=minimizer)
+            except Exception as e:      # raised on every rank
+                if self.kd.serial:
+                    raise
+                error = "{}: {}".format(type(e).__name__, e)
+        lines = self._target_results[0]["projections"] if self._target_results else None
+        if not self.kd.serial:
+            lines, error = self.kd.comm.bcast((lines, error), root=0)
+            if error is not None:
+                raise SpectralError(error)
+        self._target_name, self._target_lines = "1", lines
+        self.log.info("  taken: 1")
+
+    def _setup_spectral(self, lines=None, functions=None):
+        """The projections (functions: their centers and rotation matrices; lines: of a
+        target; else those of the win file) and, for isolated bands, Amn."""
+        if functions is not None:
+            self._set_num_wann(len(functions[0]))
+            self._replace_projections(*functions)
+        else:
+            self._set_spectral_targets(lines)
+        self._blank_amn()
+        if self.num_bands == self.num_wann:
+            with self.time.clock("initial amn"):
+                self._init_spectral()
+        # else in run(), when the windows are known
+
+    def _set_spectral_targets(self, lines=None):
+        """Take the projections of the win file, which need not be those of the DFT run,
+        or those of lines, with their number as num_wann.
+
+        Their centers and rotation matrices replace those of prefix.nnkp and
+        prefix.isym. Without a projections block (auto_projections) those are kept.
+        """
+        from symwannier import make_nnkp
+        from symwannier.band_representations import is_part, part_functions
+        from symwannier.orbitals import rotation_matrices
+        self._other_centers = False
+        if self.win._get_param_keyword("select_projections", None, dtype=str) is not None:
+            raise ValueError("select_projections is not supported without prefix.amn")
+        if (self.win._find_block("unit_cell_cart") is not None
+                and not np.allclose(make_nnkp.read_lattice(self.win), self.nnkp.a, atol=1e-4)):
+            raise ValueError("unit_cell_cart of {} is not the lattice of prefix.nnkp".format(
+                self.win.file_win))
+        block = self.win._find_block("projections") if lines is None else lines
+        if block is None:
+            self.log.info("no projections in %s: those of prefix.%s are used", self.win.file_win,
+                          "nnkp" if self.sym is None else "isym")
+            return
+        spinors = make_nnkp._logical(self.win, "spinors")
+        if self.sym is not None and spinors != self.sym.spinors:
+            raise ValueError("spinors = {} in {}, but prefix.isym is {} spinors".format(
+                ".true." if spinors else ".false.", self.win.file_win,
+                "with" if self.sym.spinors else "without"))
+        a = self.nnkp.a
+        labels, atoms = make_nnkp.read_atoms(self.win, a)
+        parts = [line for line in block if is_part(line)]       # not of wannier90's syntax
+        block = [line for line in block if not is_part(line)]
+        if parts and self.sym is None:
+            raise ValueError("representations (rep=) need the symmetry of prefix.isym (-s or -S)")
+        projections, centers = [], np.zeros((0, 3))
+        if block or not parts:
+            projections = make_nnkp.read_projections(
+                block, labels, atoms, np.linalg.inv(a).T,
+                self.num_wann if lines is None and not parts else 0, spinors, self.log)
+            centers = np.array([p.site for p in projections])
+        rotmat = None
+        if self.sym is not None:
+            if projections:
+                rotmat, centers = rotation_matrices(projections, self.sym, a)
+            if parts:
+                centers2, rotmat2 = part_functions(parts, self.sym, a, labels, atoms, self.log)
+                if projections:
+                    zero = np.zeros((self.sym.nsym, len(centers), len(centers2)))
+                    rotmat2 = np.block([[rotmat, zero], [zero.swapaxes(1, 2), rotmat2]])
+                centers, rotmat = np.concatenate([centers, centers2]), rotmat2
+        if len(centers) != self.num_wann and lines is None:
+            raise ValueError("{} has {} projections, but num_wann = {}".format(
+                self.win.file_win, len(centers), self.num_wann))
+        self._set_num_wann(len(centers))
+        self._replace_projections(centers, rotmat)
+
+    def _replace_projections(self, centers, rotmat=None):
+        old = getattr(self.nnkp, "nw2r", None)
+        self._other_centers = (old is None or old.shape != centers.shape
+                               or not np.allclose(old, centers, atol=1e-4))
+        self.nnkp.nw2r = centers
+        if self.sym is not None:
+            self.sym.rotmat, self.sym.centers = rotmat, centers
+
+    def _set_num_wann(self, num_wann):
+        if num_wann > self.num_bands:
+            raise ValueError("{} projections for {} bands".format(num_wann, self.num_bands))
+        self.num_wann = self.win.num_wann = num_wann
+        self.disentangle = self.num_bands > num_wann
+        self.win.dis_num_iter = (self.win._get_param_keyword("dis_num_iter", 200, dtype=int)
+                                 if self.disentangle else 0)
+
+    def _init_spectral(self):
+        """self.amn from Mmn and the projection centers, without prefix.amn."""
+        from symwannier.spectral import spectral_amn
+        self.log.info("initial projections: the most localized functions about the projection "
+                      "centers, from Mmn (experimental)")
+        kd = self.kd
+        rows = np.arange(self.nk) if self.sym is None else self.sym.iks2ik
+        if kd.serial:
+            mmn = self.mmn0 if self.sym is None else self.mmn0_irr()
+        else:     # on rank 0
+            mmn = kd.plan(rows if kd.is_root else rows[:0]).fetch(self.mmn0)
+        dis = self.num_bands > self.num_wann
+        self.spectral_info = spectral_amn(
+            self.amn, mmn, rows, self.kb2k,
+            lambda umat: kd.allgather(self.rotate_mmn0(kd.local(umat))),
+            window=self.index_win if dis else None, frozen=self.index_froz if dis else None,
+            kd=kd, log=self.log)
+
+    def _setup_picked(self):
+        # without sym: neither the projections of prefix.isym nor their symmetry
+        self.amn = Amn.blank(self.nnkp, self.num_bands, self.num_wann, log=self.log)
+        if self.num_bands == self.num_wann:
+            with self.time.clock("initial amn"):
+                self._init_picked()
+        # else in run(), when the windows are known
+
+    def _init_picked(self):
+        """self.amn and the guiding centers from Mmn alone."""
+        from symwannier.auto_init import auto_amn
+        self.log.info("initial projections: localized functions picked from Mmn, without the "
+                      "projections of the input (experimental)")
+        kd = self.kd
+        mmn = self.mmn0
+        if not kd.serial:     # on rank 0
+            mmn = kd.plan(np.arange(self.nk if kd.is_root else 0)).fetch(mmn)
+        dis = self.num_bands > self.num_wann
+        a, centers, self.spectral_info = auto_amn(
+            self.nnkp, mmn, self.kb2k, self.num_wann,
+            window=self.index_win if dis else None, frozen=self.index_froz if dis else None,
+            kd=kd, log=self.log)
+        self.amn.set_amn(a)
+        self.amn.projection_centers = centers
+
+    def _start_text(self):
+        """How the initial projections were asked for, as on the command line."""
+        return "--target {}".format(self.target) if self.auto is None else "--auto {}".format(self.auto)
+
+    def _report_center_shift(self):
+        """How far the Wannier centers are from those of the target: only -S keeps them there."""
+        d = self.r.real @ np.linalg.inv(self.nnkp.a) - self.amn.projection_centers
+        d = np.linalg.norm((d - np.round(d)) @ self.nnkp.a, axis=1)
+        self.spectral_info["max_center_shift"] = float(np.max(d))
+        self.log.info("distance of the Wannier centers from those of the target: up to %.4f Ang", np.max(d))
+        if self.auto == "atoms" and np.max(d) > 0.5:
+            self.log.warning("functions moved away from the atoms in the minimization, by up to %.2f Ang "
+                             "(num_iter = 0 keeps the start)", np.max(d))
+
+    def _write_targets(self):
+        """The targets of the search of auto, the one taken first."""
+        if not self.kd.is_root:
+            return
+        from symwannier.band_representations import write_targets
+        self._written.append(self.file_targets)
+        write_targets(self.file_targets, self._target_results, [
+            "wannierize {} --auto {}: 1 was taken".format("-S" if self.lsite_sym else "-s", self.auto)])
+
+    def _write_spectral_amn(self):
+        if not self.kd.is_root:
+            return
+        self._written.append(self.file_amn)
+        self.amn.write_amn(self.file_amn, irreducible=self.sym is not None)
+        if self.sym is not None:
+            # the projections may not be those of prefix.isym
+            self._written.append(self.file_isym)
+            self.sym.write_projections(self.prefix + ".isym", self.file_isym)
+        elif self._other_centers:
+            self.log.info("the projection centers are not those of prefix.nnkp: to use the exported "
+                          "%s, make prefix.nnkp again from the win file (symwannier nnkp)",
+                          os.path.basename(self.file_amn))
+
     def run(self):
         """Disentangle, minimize the spread and write the output files."""
         self._written, self._dis_history, self._history = [], [], []
@@ -323,6 +577,13 @@ class Wannierize:
                         self.drop_incomplete_bands()
                     self.check_unreproduced_bands()
                     self._setup_dis_irr()
+                if self._start == "target":
+                    with self.time.clock("initial amn"):
+                        self._init_spectral()
+                elif self._start == "picked":
+                    with self.time.clock("initial amn"):
+                        self._init_picked()
+                    self._setup_guide_centres()
                 with self.time.clock("projection"):
                     self.dis_project()
                 with self.time.clock("iterations"):
@@ -623,6 +884,8 @@ class Wannierize:
                          self.win.dis_conv_tol, self.win.dis_conv_window))]
         else:
             rows.append(("disentanglement", "none"))
+        if self._start != "amn":
+            rows.append(("initial U", "from Mmn, {} (experimental)".format(self._start_text())))
         if self.variational:
             from symwannier.variational import Variational
             how = ("Riemannian L-BFGS on the Stiefel manifold" if self.variational_method == "stiefel"
@@ -657,6 +920,8 @@ class Wannierize:
     def post_process(self):
         """Show the final spreads and write the output files."""
         self._final_spreads()
+        if self._start == "target":
+            self._report_center_shift()
         # started by run(), for the minimization and the final U
         self.time.stop_clock("spread minimization")
         self._write_output()
@@ -699,6 +964,8 @@ class Wannierize:
                     ("u.mat", self.write_u_matrices, self.win.write_u_matrices),
                     ("chk", self.write_chk, True),
                     ("centres.xyz", self.write_xyz, self.win.write_xyz),
+                    ("amn", self._write_spectral_amn, self.export_amn),
+                    ("targets", self._write_targets, self._target_results is not None),
                     # last: raises if H(R) is not symmetric
                     ("hr_irr.h5", self.write_hr_irr_file, self.write_hr_irr),
                     ("json", self.write_json, True)):
@@ -724,7 +991,8 @@ class Wannierize:
         whether -S -V evaluated the spread from the irreducible k-points (null
         otherwise); "disentanglement_ibz" whether -S -V disentangled from the
         irreducible k-points (null without -S -V or disentanglement).
-        "num_bands_left_out" counts the Bloch states of the full mesh left out of the
+        "initial_projections" is there only if they are not those of prefix.amn (target,
+        auto). "num_bands_left_out" counts the Bloch states of the full mesh left out of the
         outer window by drop_incomplete_bands. "status" is
         "converged", "stalled", "not converged" or "not run" (num_iter = 0). In the
         disentanglement history, "delta" is the quantity the iteration stops on, not
@@ -807,6 +1075,13 @@ class Wannierize:
                        "omega": omega_i + omega_d + omega_od},
             "files": list(dict.fromkeys(os.path.basename(f) for f in self._written + [self.file_json])),
         }
+        if self._start != "amn":
+            parameters["initial_projections"] = self._start_text()
+            data["initial_projections"] = dict(self.spectral_info)
+            if self._target_lines is not None:
+                data["initial_projections"].update(target=self._target_name, lines=self._target_lines)
+            if self._target_results is not None:
+                data["initial_projections"]["search"] = self._target_results
         with self._open_output(self.file_json) as fp:
             json.dump(data, fp, indent=1)
             fp.write("\n")
@@ -2668,6 +2943,38 @@ def main(argv=None, for_cli=False):
              "they are cut, as they break the symmetry"
     )
 
+    start = parser.add_mutually_exclusive_group()
+    start.add_argument(
+        "--amn", action="store_true",
+        help="Start from the projections of prefix.amn (with -s or -S prefix.iamn); the default"
+    )
+    start.add_argument(
+        "--auto",
+        choices=["atoms", "free"],
+        help="(experimental) Start without prefix.amn, from localized functions that the bands "
+             "can make: atoms, only with their centers on the atoms (needs -s or -S), or free, "
+             "with any centers, for a small spread. prefix.targets holds the choices"
+    )
+    start.add_argument(
+        "--target", metavar="win|FILE[:NAME]",
+        help="(experimental) Start without prefix.amn, from the most localized functions with "
+             "the centers and the symmetry of the projections of prefix.win, or of a target "
+             "in FILE (see symwannier find-targets)"
+    )
+    parser.add_argument(
+        "--refine", type=int, default=None, metavar="N",
+        help="With -S --auto free: minimize the spread of the N most localized targets and "
+             "take the smallest (default: 3)"
+    )
+
+    parser.add_argument(
+        "--export-amn",
+        action="store_true",
+        help="With --target or --auto (not -s --auto free): write the initial projections to "
+             "the output directory, as prefix.amn (with -s or -S prefix.iamn, and "
+             "prefix.isym with their rotation matrices)"
+    )
+
     parser.add_argument(
         "-o", "--output-dir",
         default=None, metavar="DIR",
@@ -2692,6 +2999,10 @@ def main(argv=None, for_cli=False):
                      "minimizer (--variational-method)")
     if args.variational_method is not None and not args.variational:
         parser.error("--variational-method needs -V")
+    if args.export_amn and args.target is None and args.auto is None:
+        parser.error("--export-amn needs --target or --auto")
+    if args.refine is not None and not (args.site_symmetry and args.auto == "free" and args.refine > 0):
+        parser.error("--refine N, N > 0, needs -S --auto free")
     minimizer = args.minimizer if args.minimizer is not None else "cg"
 
     # under MPI only rank 0 prints
@@ -2735,7 +3046,7 @@ def main(argv=None, for_cli=False):
             for logger in loggers:
                 logger.addHandler(handler)
 
-        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr, variational=args.variational, variational_method=args.variational_method or "cayley", keep_cut_bands=args.keep_cut_bands)
+        wann = Wannierize(prefix=args.prefix, lsym=args.symmetry, lsite_sym=args.site_symmetry, prec=args.high_precision, log_level=log_level, snap_kp=args.snap_kp, comm=comm, minimizer=minimizer, output_dir=args.output_dir, write_hr_irr=args.write_hr_irr, variational=args.variational, variational_method=args.variational_method or "cayley", keep_cut_bands=args.keep_cut_bands, target=args.target, auto=args.auto, refine=args.refine or 3, export_amn=args.export_amn)
         wann.run()
         if is_root:
             _report_end()
