@@ -789,7 +789,7 @@ def _show_results(search, results, log, atoms_only=False):
             _print("       no: {}".format(r["reason"]))
     if results:
         _print()
-        rows = [("<(r-c)^2>", "mean square distance from the centers c, per function (Ang^2)"),
+        rows = [("<(r-c)^2>", "mean periodic (r-c)^2, c the center; per function (Ang^2)"),
                 ("orthonormal", "the same after the orthonormalization"),
                 ("min s.v.", "smallest singular value of A(k); small: nearly dependent"),
                 ("Omega", "total spread before the minimization (Ang^2)")]

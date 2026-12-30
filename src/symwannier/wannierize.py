@@ -3093,7 +3093,11 @@ def main(argv=None, for_cli=False):
         from symwannier.spectral import SpectralError
         if comm is None and isinstance(e, SpectralError):
             # no functions for what was asked: the message tells what to do
-            logging.getLogger("symwannier").error("%s", e)
+            logger = logging.getLogger("symwannier")
+            if logger.isEnabledFor(logging.ERROR):
+                logger.error("%s", e)
+            else:       # --log-level CRITICAL: do not stop without a word
+                print(_layout("ERROR: {}".format(e)), file=sys.stderr)
             sys.exit(1)
         if log_fp is not None:
             traceback.print_exc(file=log_fp)

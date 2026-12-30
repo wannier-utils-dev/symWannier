@@ -226,7 +226,7 @@ def main(argv=None, for_cli=False):
             log.error("%s", e)
             sys.exit(1)
         _print()
-        rows = [("<(r-c)^2>", "mean square distance from the centers c, per function (Ang^2)"),
+        rows = [("<(r-c)^2>", "mean periodic (r-c)^2, c the center; per function (Ang^2)"),
                 ("min s.v.", "smallest singular value of A(k); small: nearly dependent"),
                 ("Omega", "total spread before the minimization (Ang^2)")]
         if args.minimize:

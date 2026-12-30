@@ -326,6 +326,27 @@ def test_cli_report_and_json(copy_inputs, tmp_path):
     assert data["spread"]["omega"] == pytest.approx(2.33178045, rel=1e-6)
 
 
+@pytest.mark.parametrize("args, full_mesh, num_iter", [
+    (["-s"], False, None), (["-S"], True, None), (["-S"], False, 0),
+    (["-s", "--variational-method", "stiefel"], False, 0)])
+def test_report_of_the_other_paths(copy_inputs, tmp_path, monkeypatch, args, full_mesh, num_iter):
+    """The setup is printed without the irreducible k-points, when they are given up, and
+    without iterations."""
+    from symwannier.wannierize import main
+    copy_inputs("diamond", tmp_path)
+    if full_mesh:
+        monkeypatch.setattr(Variational, "ibz_thr", -1.0)
+    if num_iter is not None:
+        text = re.sub(r"(?m)^\s*num_iter.*$", "", (tmp_path / "diamond.win").read_text())
+        (tmp_path / "diamond.win").write_text(text + "\nnum_iter = {}\n".format(num_iter))
+    main(args + ["-V", "-o", str(tmp_path / "out"), str(tmp_path / "diamond")])
+    log = (tmp_path / "out" / "diamond.log").read_text()
+    where = "the irreducible k-points" if args == ["-S"] and not full_mesh else "the full k-mesh"
+    assert re.search("spread evaluated on +" + where, log)
+    assert ("Omega, irreducible k-points" in log) == (where != "the full k-mesh")
+    assert "\n\n\n" not in log
+
+
 def test_default_json_says_not_variational(run_wannier):
     """Without -V, prefix.json records variational = false and the minimizer used."""
     wann, workdir = run_wannier("diamond", lsym=True, num_iter=5)

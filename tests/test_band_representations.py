@@ -261,16 +261,17 @@ def test_names_of_one_element_on_several_positions(copy_inputs, tmp_path):
     assert "Ga: " in names and "As: " not in names
 
 
-def test_no_functions_is_a_message_not_a_traceback(copy_inputs, tmp_path):
+@pytest.mark.parametrize("level", ["INFO", "CRITICAL"])
+def test_no_functions_is_a_message_not_a_traceback(copy_inputs, tmp_path, level):
     """In a process of its own: pytest's log handlers replace those of the command."""
     copy_inputs("diamond", tmp_path)
     r = subprocess.run([sys.executable, "-c", "from symwannier.cli import main; main()",
-                        "wannierize", "-S", "--auto", "atoms", "diamond"], cwd=tmp_path,
+                        "wannierize", "-S", "--auto", "atoms", "--log-level", level, "diamond"], cwd=tmp_path,
                        env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)),
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 1
     log = (tmp_path / "symwan_sa" / "diamond.log").read_text()
-    for text in (r.stderr, log):
+    for text in (r.stderr, log) if level == "INFO" else (r.stderr,):
         assert "ERROR: the bands have no 4 Wannier functions" in text and "Traceback" not in text
 
 
