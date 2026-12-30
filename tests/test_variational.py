@@ -3,6 +3,7 @@ symmetry expansion and constraints, the frozen window, whole runs against the
 two-step minimization, and the report."""
 import json
 import os
+import re
 
 import numpy as np
 import pytest
@@ -301,6 +302,7 @@ def test_cli_report_and_json(copy_inputs, tmp_path):
         with pytest.raises(SystemExit):
             main(["-S", "-V", "--minimizer", "cg", "diamond"])
         main(["-S", "-V", "diamond"])
+        main(["-S", "-V", "--log-level", "DEBUG", "-o", "debug", "diamond"])
     finally:
         os.chdir(cwd)
     out = tmp_path / "symwan_sa"
@@ -308,12 +310,15 @@ def test_cli_report_and_json(copy_inputs, tmp_path):
     data = json.loads((out / "diamond.json").read_text())
     assert "== Spread minimization (variational) ==" in log
     assert "WARNING: the variational minimization (-V) is experimental" in log
-    assert log.count("Omega (star sum) =") == 2
+    assert "star sum" not in log        # a check, with DEBUG only
+    assert (tmp_path / "debug" / "diamond.log").read_text().count("Omega (star sum) =") == 2
+    assert "\n\n\n" not in log         # one blank line between the parts
     assert "converged after" in log
     par = data["parameters"]
     assert par["variational"] is True and par["minimizer"] == "variational"
     assert par["variational_ibz"] is True
-    assert "spread and gradient evaluated from the irreducible k-points" in log
+    assert re.search("spread evaluated on +the irreducible k-points", log)
+    assert "Omega, irreducible k-points - full mesh = " in log
     mini = data["minimization"]
     assert mini["status"] == "converged"
     assert [h["iteration"] for h in mini["history"]] == list(range(len(mini["history"])))

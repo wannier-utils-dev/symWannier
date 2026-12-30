@@ -3,7 +3,10 @@ import copy
 import itertools
 import json
 import logging
+import os
 import re
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -256,6 +259,19 @@ def test_names_of_one_element_on_several_positions(copy_inputs, tmp_path):
     names = " | ".join(r["name"] for r in results)
     assert "4 As (0.125 0.125 0.125): s" in names and "As (0.25 0.25 0.25): s + p" in names
     assert "Ga: " in names and "As: " not in names
+
+
+def test_no_functions_is_a_message_not_a_traceback(copy_inputs, tmp_path):
+    """In a process of its own: pytest's log handlers replace those of the command."""
+    copy_inputs("diamond", tmp_path)
+    r = subprocess.run([sys.executable, "-c", "from symwannier.cli import main; main()",
+                        "wannierize", "-S", "--auto", "atoms", "diamond"], cwd=tmp_path,
+                       env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)),
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 1
+    log = (tmp_path / "symwan_sa" / "diamond.log").read_text()
+    for text in (r.stderr, log):
+        assert "ERROR: the bands have no 4 Wannier functions" in text and "Traceback" not in text
 
 
 def test_command(copy_inputs, tmp_path, capsys):

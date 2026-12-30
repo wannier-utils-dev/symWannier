@@ -64,6 +64,10 @@
   the version, the command line, sections, the files written, and for
   `expand` the time of each step (#67).
 
+- The report of `wannierize` has blank lines between its parts, and long values are
+  wrapped in their own column. `-V` lists what it optimizes in one table; the sums over the
+  stars of k-points are printed with `--log-level DEBUG` only.
+
 ### Fixed
 
 - `-V` stops when Omega has decreased by less than 1e-8 Ang^2 over the last 10

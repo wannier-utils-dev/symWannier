@@ -139,9 +139,9 @@ def _auto_amn(nnkp, mmn, kb2k, num_wann, window, frozen, min_singular, seed, log
                             "ones: the bands may have no such Wannier functions".format(
                                 num_wann, len(values)), "dependent")
     omega, s, scale, chosen, r = best
-    log.info("  %-28s  %12s", "picked, about (crystal)", "<V> [Ang^2]")
+    log.info("  %-28s  %17s", "picked, about c (crystal)", "<(r-c)^2> [Ang^2]")
     for i in chosen:
-        log.info("  (%7.4f %7.4f %7.4f)     %12.6f", *centers[i], values[i])
+        log.info("  (%7.4f %7.4f %7.4f)     %17.6f", *centers[i], values[i])
     log.info("  smallest singular value of A(k) %.4f, Omega %.4f Ang^2%s", s, omega,
              "" if window is None else " before the disentanglement")
     info = {"points": len(grid), "functions": len(values), "scale": scale, "min_singular_value": s,

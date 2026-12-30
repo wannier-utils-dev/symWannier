@@ -315,7 +315,7 @@ class Variational:
         else:
             self.kv2k = np.arange(self.nk)
         self.nkv = len(self.kv2k)
-        self.log.info("variational: %d independent k-points out of %d", self.nkv, self.nk)
+        self.log.debug("variational: %d independent k-points out of %d", self.nkv, self.nk)
 
         self._init_gauge()
         self._init_subspace(optimize_subspace)
@@ -372,7 +372,7 @@ class Variational:
         ymask = rmask[:, :, None] & rmask[:, None, :]
         self.parY = AntiHermParam(self.nkv, self.nnmax, mask=ymask)
         self.V0n = self._gather_rows(self.V0)
-        self.log.info("variational: subspace rotation with up to %d free bands per k", self.nnmax)
+        self.log.debug("variational: subspace rotation with up to %d free bands per k", self.nnmax)
 
     def _gather_rows(self, v):
         """Extract the rotatable rows of V into a padded (nkv, nnmax, nw) array."""
@@ -592,8 +592,8 @@ class Variational:
         self._init_irr_links()
         u0 = np.matmul(self.V0, self.X0)
         self.ibz_diff = abs(self.omega_and_grad_irr(u0)[0] - self.omega_and_grad(self._expand(u0))[0])
-        self.log.info("variational: starting spread from the irreducible k-points - on the "
-                      "full mesh = %.1e Ang^2", self.ibz_diff)
+        self.log.debug("variational: starting spread from the irreducible k-points - on the "
+                       "full mesh = %.1e Ang^2", self.ibz_diff)
         if ibz is None and self.ibz_diff > self.ibz_thr:
             self.log.warning(
                 "the spread from the irreducible k-points differs from that on the full "
@@ -680,8 +680,8 @@ class Variational:
         self.kb_order = np.argsort(ends, kind="stable")
         self.kb_present = np.flatnonzero(cnt)
         self.kb_start = np.concatenate([[0], np.cumsum(cnt)[:-1]])[self.kb_present]
-        self.log.info("variational: spread evaluated from %d irreducible k-points (%d links)",
-                      self.nks, self.nks * nb)
+        self.log.debug("variational: spread evaluated from %d irreducible k-points (%d links)",
+                       self.nks, self.nks * nb)
 
     def _disable_subspace(self):
         """Optimize the unitary part only."""
@@ -1119,9 +1119,6 @@ class Variational:
                     status = "stalled"
                 break
             ended_by_ftol = bool(success)
-        if self.n_near_cut:
-            self.log.info("variational: %d evaluations with an M_nn at the branch cut of "
-                          "Im ln were done on the full k-mesh", self.n_near_cut)
         return status, niter
 
     def _anchor(self, p):
@@ -1156,9 +1153,7 @@ class Variational:
         w.mmn = w.rotate_mmn0(umat)
         omega = w.calc_omega(w.mmn)
         if self.ibz:
-            diff = abs(self.omega_and_grad_irr(np.matmul(v, x))[0] - omega)
-            self.log.info("variational: final spread from the irreducible k-points - on the "
-                          "full mesh = %.1e Ang^2", diff)
+            self.final_diff = diff = abs(self.omega_and_grad_irr(np.matmul(v, x))[0] - omega)
             if diff > self.ibz_thr:
                 self.log.warning("the final spread from the irreducible k-points differs from "
                                  "that on the full k-mesh by %.1e Ang^2", diff)
@@ -1240,8 +1235,7 @@ class StiefelVariational(Variational):
         m = self.nw - self.nfroz
         nfree = np.sum(self._zrows, axis=1) if self.has_Y else np.zeros(self.nkv, dtype=int)
         self.dim = int(np.sum(self.nw**2 + np.where(nfree > 0, 2*m*(nfree - m), 0)))
-        self.log.info("variational (Stiefel): dimension %d (Cayley parameters: %d)%s",
-                      self.dim, self.size, ", before the symmetry projection" if self.site_sym else "")
+        self.log.debug("variational (Stiefel): dimension %d (Cayley parameters: %d)", self.dim, self.size)
 
     #
     # the tangent space
@@ -1401,7 +1395,4 @@ class StiefelVariational(Variational):
         self.history = history
         if self.has_Y:
             self.V0n = self._gather_rows(self.V0)
-        if self.n_near_cut:
-            self.log.info("variational: %d evaluations with an M_nn at the branch cut of "
-                          "Im ln were done on the full k-mesh", self.n_near_cut)
         return status, niter

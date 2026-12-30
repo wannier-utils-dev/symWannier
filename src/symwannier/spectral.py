@@ -803,13 +803,13 @@ def _localized_functions(amn, mmn, rows, kb2k, window, frozen, extra, min_singul
     info = {"isotropic_weights": isotropic, "min_singular_value": float(np.min(s)),
             "max_condition_number": float(np.max(s[:, 0] / s[:, -1])),
             "lowest_functions": not replaced, "functions": []}
-    log.info("  %12s  %-24s  %12s  %9s", "dim x copies", "center (crystal)", "<V> [Ang^2]", "residual")
+    log.info("  %12s  %-24s  %17s  %9s", "dim x copies", "center c (crystal)", "<(r-c)^2> [Ang^2]", "residual")
     for c, chosen in zip(channels, choice):
         first = int(np.flatnonzero(np.linalg.norm(c.basis, axis=1) > 1e-6)[0])
         center = amn.projection_centers[first]
         on_center = np.sum(np.abs(c.basis[same[first]])**2)       # dimension on one center
         for i in chosen:
-            log.info("  %12s  (%7.4f %7.4f %7.4f)  %12.6f  %9.1e",
+            log.info("  %12s  (%7.4f %7.4f %7.4f)  %17.6f  %9.1e",
                      "{} x {}".format(int(round(on_center)), len(c.copies)), *center,
                      c.values[i], c.residuals[i])
             info["functions"].append({
@@ -819,12 +819,13 @@ def _localized_functions(amn, mmn, rows, kb2k, window, frozen, extra, min_singul
     if max(f["residual"] for f in info["functions"]) > 1e-4:
         log.warning("initial projections from Mmn: the residual of the eigenvectors is large; the "
                     "overlaps may not have the symmetry of prefix.isym")
-    log.info("  singular values of A(k): smallest %.4f at k = (%.4f %.4f %.4f), largest "
-             "condition number %.2f", np.min(s), k[0], k[1], k[2], info["max_condition_number"])
+    log.info("  smallest singular value of A(k)  %.4f at k = (%.4f %.4f %.4f)", np.min(s), *k)
+    log.info("  largest condition number of A(k) %.2f", info["max_condition_number"])
     a, before, after = joint_functions(amn, a, mmn, rows, kb2k[rows], w, window)
     info["localization_orthonormal"] = after / amn.num_wann
-    log.info("  <V> per function of the orthonormal functions: %.6f Ang^2, %.6f after their joint "
-             "minimization", before / amn.num_wann, after / amn.num_wann)
+    log.info("  <(r-c)^2> per function, of the orthonormal functions")
+    log.info("    before their joint minimization  %.6f Ang^2", before / amn.num_wann)
+    log.info("    after                            %.6f Ang^2", after / amn.num_wann)
     return a, info
 
 

@@ -203,8 +203,8 @@ class Mmn:
             cut = np.zeros([0, self.num_bands], dtype=bool)
 
         if not np.any(bad):
-            self.log.info("Mmn: the symmetry expansion is consistent for all %d bands "
-                          "(M(k+b,-b) = M(k,b)^dagger within %.0e)", self.num_bands, thr)
+            self.log.info("Mmn: the symmetry expansion is consistent for all %d bands\n"
+                          "    (M(k+b,-b) = M(k,b)^dagger within %.0e)", self.num_bands, thr)
             return n_bands, None
 
         affected = np.flatnonzero(np.any(bad, axis=1))

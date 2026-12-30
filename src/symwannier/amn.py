@@ -237,6 +237,7 @@ class Amn():
         log_value(self.log, "total change of U", diff,
                   "relative")
         Umat_new = self.nearest_unitary(Umat_new)
+        self.log.info("")
         return Umat_new
 
     def write_amn(self, file_amn, irreducible=False):
