@@ -1,4 +1,10 @@
 import os
+
+# One BLAS thread, before numpy is imported, as the ranks of test_mpi.py have: the
+# number of threads changes the last bits, and with them the choices that are free,
+# the phases of the functions of --auto free and U_dis within its subspace with -S.
+os.environ["OMP_NUM_THREADS"] = os.environ["OPENBLAS_NUM_THREADS"] = "1"
+
 import shutil
 from pathlib import Path
 
