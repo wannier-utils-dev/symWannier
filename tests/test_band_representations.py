@@ -248,6 +248,16 @@ def test_more_positions_and_functions(copy_inputs, tmp_path):
     assert search.num_wann == 1 and search.combinations(1)
 
 
+def test_names_of_one_element_on_several_positions(copy_inputs, tmp_path):
+    """The position is given where the element alone does not tell it."""
+    copy_inputs("GaAs", tmp_path)
+    prefix = str(tmp_path / "GaAs")
+    _, results = find_targets(prefix, positions=[("As", [.125, .125, .125])], num=30, log=LOG)
+    names = " | ".join(r["name"] for r in results)
+    assert "4 As (0.125 0.125 0.125): s" in names and "As (0.25 0.25 0.25): s + p" in names
+    assert "Ga: " in names and "As: " not in names
+
+
 def test_command(copy_inputs, tmp_path, capsys):
     """The file written is read by compare-targets."""
     from symwannier.targets import compare_targets, read_targets

@@ -648,7 +648,10 @@ class TargetSearch(TargetComparison):
                 names.append("{} {}:rep={}".format(n, "spdf"[shell], number))
                 lines += ["f={:.8f},{:.8f},{:.8f}:{}:rep={}:r={}".format(*x, "spdf"[shell], number, i + 2)
                           for i in range(n)]
-            where = here.name.strip("*") or "({:g} {:g} {:g})".format(*(round(v, 4) for v in x))
+            where = here.name.strip("*")
+            if [name for name, _ in self.positions].count(here.name) > 1 or not where:
+                # an element on several inequivalent positions: which of them
+                where = (where + " ({:g} {:g} {:g})".format(*(round(v, 4) + 0.0 for v in x))).strip()
             text.append("{}{}: {}".format("%d " % len(here.positions) if len(here.positions) > 1 else "",
                                           where, " + ".join(names)))
         return "; ".join(text), lines
@@ -835,7 +838,7 @@ def main(argv=None, for_cli=False):
         for name, x in search.positions:
             found = [r for r in search.representations if np.allclose(r.position, x)]
             _print("  {:3s} ({:8.5f} {:8.5f} {:8.5f}) x {:<3d} {}".format(
-                name, *x, len(orbit(search.sym, x)[0]),
+                name, *(np.round(x, 5) + 0.0), len(orbit(search.sym, x)[0]),
                 ", ".join("{} [{:.3f}]".format(r.label, r.values[0]) for r in found) or "-"))
         log.info("  representations that the bands contain, by orbitals that have them (up to f); in "
                  "brackets <V> (Ang^2) of the most localized functions")
