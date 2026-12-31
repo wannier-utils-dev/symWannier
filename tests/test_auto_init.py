@@ -7,7 +7,6 @@ import pytest
 
 from symwannier import auto_init
 from symwannier.auto_init import auto_amn, center_grid, orthonormal, pick
-from symwannier.make_nnkp import make_nnkp
 from symwannier.nnkp import Nnkp
 from symwannier.spectral import SpectralError
 from symwannier.sym import Sym
@@ -50,19 +49,14 @@ def test_projections_of_the_input_are_not_used(copy_inputs, tmp_path):
 
 
 @pytest.mark.parametrize("material", ["GaAs", "GaAs_soc"])
-def test_files_of_a_run_without_projections(material, make, tmp_path):
-    """prefix.nnkp and prefix.isym of pw2wannier90 for no projections: the rotation matrices
-    are then "0" without a line for the operations."""
+def test_files_of_a_run_without_projections(material, make, remove_projections, tmp_path):
     ref = make(material).amn.amn
-    prefix = tmp_path / material
-    make_nnkp(str(prefix), projections=False)
-    lines = prefix.with_suffix(".isym").read_text().split("\n")
-    i = next(i for i, line in enumerate(lines) if line.startswith(" Rotation matrix"))
-    prefix.with_suffix(".isym").write_text("\n".join(lines[:i+1]) + "\n           0\n")
-    nnkp = Nnkp(str(prefix) + ".nnkp")
+    prefix = str(tmp_path / material)
+    remove_projections(prefix)
+    nnkp = Nnkp(prefix + ".nnkp")
     assert nnkp.num_wann == 0
-    assert Sym(str(prefix) + ".isym", nnkp=nnkp).rotmat.shape[1:] == (0, 0)
-    w = Wannierize(str(prefix), lsym=True, auto="free", log=LOG)
+    assert Sym(prefix + ".isym", nnkp=nnkp).rotmat.shape[1:] == (0, 0)
+    w = Wannierize(prefix, lsym=True, auto="free", log=LOG)
     assert np.allclose(w.amn.amn, ref)
 
 

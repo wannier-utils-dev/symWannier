@@ -47,7 +47,7 @@ not depend on. A length in bohr is converted with wannier90 4.x's value (CODATA
 ```symwannier nnkp --no-projections prefix``` writes prefix.nnkp without projections, for
 Wannier functions made without Amn (see [docs/wannierize.md](docs/wannierize.md)).
 
-Run pw2wannier90.x with ```irr_bz = .true.``` to compute prefix.immn, prefix.iamn, prefix.ieig. Symmetry information is stored in prefix.isym.
+Run pw2wannier90.x with ```irr_bz = .true.``` to compute prefix.immn, prefix.iamn (not with ```write_amn = .false.```), prefix.ieig. Symmetry information is stored in prefix.isym.
 
 Note: Quantum ESPRESSO version 7.3 or later is required for this step.
 ```

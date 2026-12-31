@@ -561,7 +561,8 @@ class Wannierize:
             self.sym.write_projections(self.prefix + ".isym", self.file_isym)
         elif self._other_centers:
             self.log.info("the projection centers are not those of prefix.nnkp: to use the exported "
-                          "%s, make prefix.nnkp again from the win file (symwannier nnkp)",
+                          "%s, write them as the projections of the win file and make prefix.nnkp "
+                          "again (symwannier nnkp)",
                           os.path.basename(self.file_amn))
 
     def run(self):
