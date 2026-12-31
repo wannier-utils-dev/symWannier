@@ -258,7 +258,9 @@ class Wannierize:
 
         self.num_bands = mmn.num_bands
         # without num_wann in the win file: all bands, until the target tells the number
-        self._num_wann_given = self.win.num_wann > 0
+        self._num_wann_given = self.win._settings["num_wann"][1]
+        if self._num_wann_given and self.win.num_wann <= 0:
+            raise ValueError("num_wann = {} in {}".format(self.win.num_wann, self.win.file_win))
         if not self._num_wann_given and self._start != "amn":
             self._default_num_wann()
         if self.num_bands != self.win.num_bands:
@@ -484,7 +486,8 @@ class Wannierize:
             self.win._settings["num_bands"] = ("those of the mmn file", False)
         self.win.num_wann = self.win.num_bands
         self.win._settings["num_wann"] = ("not given", False)
-        if self._start == "picked" and (self.win.has_dis_froz_window or self.win.has_dis_win_max):
+        if self._start == "picked" and any(self.win._settings[name][1] for name in (
+                "dis_froz_max", "dis_win_max", "dis_win_min")):
             raise SpectralError("--auto free with energy windows needs num_wann in {}{}".format(
                 self.win.file_win, "" if self.lsite_sym else " (or -S, if a gap is above the frozen window)"))
 

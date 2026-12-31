@@ -598,12 +598,13 @@ class TargetSearch(TargetComparison):
     def _number_from_windows(self, atoms_only):
         """The number of functions, or its range, if none is given."""
         win = self.win
+        self.dis_window()
         if not win.has_dis_froz_window:
-            if win.has_dis_win_max:
-                raise SpectralError("num_wann or dis_froz_max must be given with dis_win_max")
+            if not np.all(self.index_win):
+                raise SpectralError("num_wann or dis_froz_max must be given: the outer window "
+                                    "(dis_win_min, dis_win_max) does not hold all bands")
             self._set_num_wann(self.num_bands)
             return
-        self.dis_window()
         froz = int(np.max(self.ndimfroz))
         if froz == 0:
             raise SpectralError("num_wann must be given: there are no bands in the frozen window, up to "
@@ -618,7 +619,8 @@ class TargetSearch(TargetComparison):
             self.smallest = froz
             atoms = read_atoms(win, self.nnkp.a)[1]
             shells = 16 * len(atoms) * (2 if self.sym.spinors else 1)       # s to f
-            self._set_num_wann(max(self.smallest, min(int(np.min(self.ndimwin)), self.num_bands - 1, shells)))
+            self._set_num_wann(max(self.smallest, min(int(np.min(self.ndimwin)), shells)))
+            self.disentangle = True         # also if this is all bands: fewer are tried
         elif froz != np.min(self.ndimfroz):
             raise SpectralError("num_wann must be given: the frozen window holds {} to {} bands, so that the "
                              "windows do not tell it".format(np.min(self.ndimfroz), froz))

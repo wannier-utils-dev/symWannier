@@ -524,6 +524,39 @@ def test_empty_frozen_window(copy_inputs, tmp_path):
         choose_target(prefix, atoms_only=True)
 
 
+@pytest.mark.parametrize("line", ["dis_win_min = 0", "dis_win_max = 5"])
+def test_outer_window_without_frozen(copy_inputs, tmp_path, line):
+    """The bands are then not an isolated group."""
+    prefix = _without_num_wann(copy_inputs, tmp_path, "GaAs")
+    with open(prefix + ".win", "a") as fp:
+        fp.write("\n" + line + "\n")
+    with pytest.raises(SpectralError, match="outer window"):
+        choose_target(prefix, atoms_only=True)
+    with pytest.raises(SpectralError, match="needs num_wann"):
+        Wannierize(prefix, lsym=True, auto="free")
+
+
+@pytest.mark.parametrize("froz_max, num_wann, name", [
+    (-2, 1, "As: s"),           # the lowest band, below a gap
+    (2, 4, "As: s + p")])       # a part of the others: all bands
+def test_all_bands_with_a_frozen_window(copy_inputs, tmp_path, caplog, froz_max, num_wann, name):
+    prefix = _without_num_wann(copy_inputs, tmp_path, "GaAs")
+    with open(prefix + ".win", "a") as fp:
+        fp.write("\ndis_froz_max = {}\n".format(froz_max))
+    r = choose_target(prefix, atoms_only=True)[0]
+    assert (r["num_wann"], r["name"]) == (num_wann, name)
+    assert "check the choice" in caplog.text        # no functions on Ga
+
+
+@pytest.mark.parametrize("number", [0, -4])
+def test_wrong_number(copy_inputs, tmp_path, number):
+    prefix = _without_num_wann(copy_inputs, tmp_path, "GaAs")
+    with open(prefix + ".win", "a") as fp:
+        fp.write("\nnum_wann = {}\nnum_bands = 4\n".format(number))
+    with pytest.raises(ValueError, match="num_wann = {}".format(number)):
+        Wannierize(prefix, lsite_sym=True, auto="free")
+
+
 def test_run_without_num_wann(copy_inputs, tmp_path):
     """The same result as with it, also from the file of targets that the run writes."""
     copy_inputs("Sb", tmp_path)
