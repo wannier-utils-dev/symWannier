@@ -123,6 +123,15 @@ Without any of these (or with ```--amn```) the projections are read from prefix.
 prefix.win, .nnkp, .isym, .immn and .ieig are read as usual, with the windows and ```num_wann```
 of prefix.win.
 
+The DFT run then needs no projections either:
+```
+symwannier nnkp --no-projections prefix     # those of prefix.win and num_wann are not used
+pw2wannier90.x < pw2wan.in                  # irr_bz = .true., write_amn = .false.
+```
+prefix.win needs only the cell, the k-points and ```exclude_bands``` for this; the atoms,
+```num_wann```, ```num_bands``` and the windows can be added afterwards, and changed without
+another DFT run.
+
 | | with ```-S``` | with ```-s``` |
 |---|---|---|
 | ```--auto atoms``` | the possible representations on the atoms with the smallest spread about the atoms (<(r-c)^2> of the orthonormal functions) | the same start, then without constraint |
