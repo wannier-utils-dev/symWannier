@@ -13,6 +13,7 @@ f functions. The combinations are found by integer programming, the most localiz
 
 import argparse
 import copy
+import itertools
 import json
 import logging
 import re
@@ -492,6 +493,42 @@ class LittleGroupMultiplicities:
 
 # ---- the search
 
+def valence_shells(label):
+    """The s, p, d, f (0 to 3) shells usually taken for an element, () if label is none."""
+    name = re.match("[A-Za-z]*", label)[0].capitalize()
+    elements = """H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn
+        Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd
+        Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th
+        Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr""".split()
+    if name not in elements:
+        return ()
+    z = elements.index(name) + 1
+    if z <= 2:
+        return (0,)
+    if 57 <= z <= 71 or z >= 89:
+        return (0, 1, 2, 3)
+    if 21 <= z <= 30 or 39 <= z <= 48 or 72 <= z <= 80:
+        return (0, 1, 2)
+    return (0, 1)
+
+
+def _best(cost, constraints, num, **options):
+    """The num solutions x (0 or 1 for each variable) with the smallest cost."""
+    out, constraints = [], list(constraints)
+    while len(out) < num:
+        res = milp(cost, constraints=constraints, integrality=np.ones(len(cost)), bounds=Bounds(0, 1),
+                   options=options)
+        if res.status == 2:         # infeasible: no other combination
+            break
+        if not res.success:
+            raise RuntimeError("the search for combinations failed: {}".format(res.message))
+        x = np.round(res.x).astype(int)
+        out.append(x)
+        # not this one again
+        constraints.append(LinearConstraint((2*x - 1)[None, :], -np.inf, np.sum(x) - 1))
+    return out
+
+
 class TargetSearch(TargetComparison):
     """The band representations for the bands of a run and their combinations."""
 
@@ -502,7 +539,14 @@ class TargetSearch(TargetComparison):
         localized: also the centers of the most localized functions (localized_positions);
         atoms_only: only the atoms (and positions)."""
         super().__init__(prefix, **kwargs)
-        self._set_num_wann(self.num_wann if num_wann is None else num_wann)
+        # without a number: that of an isolated group of bands, or self.num_wann is the
+        # largest possible one and self.smallest the smallest
+        self.automatic = num_wann is None and not self._num_wann_given
+        self.smallest = None
+        if self.automatic:
+            self._number_from_windows(atoms_only)
+        else:
+            self._set_num_wann(self.num_wann if num_wann is None else num_wann)
         sym = self.sym
         window = frozen = None
         if self.disentangle:
@@ -525,15 +569,18 @@ class TargetSearch(TargetComparison):
         if localized and not atoms_only:
             self._add_localized_positions()
         self.representations = []
+        self._found = {}           # on the atoms: [(representation, its number above or None)]
         self.limited = False        # more copies than max_copies would be possible
         harmonics = operation_matrices(sym, self.nnkp.a)
         data = self.mmn0_irr()
         matrices = band_matrices(sym)
         for name, x in self.positions:
             for r in site_representations(sym, x, harmonics, self.nnkp.a):
+                r.name, r.on_atom = name, any(_equivalent(sym, x, y) for y in self.atoms)
+                if r.on_atom:
+                    self._found.setdefault(tuple(x), []).append(r)
                 if len(r.centers) > self.num_wann:
                     continue
-                r.name, r.on_atom = name, any(_equivalent(sym, x, y) for y in self.atoms)
                 amn = self._amn(r)
                 r.multiplicities = self.bands.of(amn)
                 if r.multiplicities is None:
@@ -547,6 +594,34 @@ class TargetSearch(TargetComparison):
                     r.values = self._localization(amn, data, matrices, copies)
                     self.limited |= len(r.values) < copies
                     self.representations.append(r)
+
+    def _number_from_windows(self, atoms_only):
+        """The number of functions, or its range, if none is given."""
+        win = self.win
+        if not win.has_dis_froz_window:
+            if win.has_dis_win_max:
+                raise SpectralError("num_wann or dis_froz_max must be given with dis_win_max")
+            self._set_num_wann(self.num_bands)
+            return
+        self.dis_window()
+        froz = int(np.max(self.ndimfroz))
+        if froz == 0:
+            raise SpectralError("num_wann must be given: there are no bands in the frozen window, up to "
+                                "dis_froz_max = {:g} (the lowest is at {:g})".format(
+                                    win.dis_froz_max, np.min(self.eig.eig)))
+        if froz == self.num_bands:
+            self._set_num_wann(froz)
+            return
+        self._set_num_wann(froz)        # for drop_incomplete_bands
+        self.drop_incomplete_bands()
+        if atoms_only:
+            self.smallest = froz
+            atoms = read_atoms(win, self.nnkp.a)[1]
+            shells = 16 * len(atoms) * (2 if self.sym.spinors else 1)       # s to f
+            self._set_num_wann(max(self.smallest, min(int(np.min(self.ndimwin)), self.num_bands - 1, shells)))
+        elif froz != np.min(self.ndimfroz):
+            raise SpectralError("num_wann must be given: the frozen window holds {} to {} bands, so that the "
+                             "windows do not tell it".format(np.min(self.ndimfroz), froz))
 
     def _positions(self, more, atoms_only):
         """[(name, position)] of inequivalent positions."""
@@ -589,9 +664,10 @@ class TargetSearch(TargetComparison):
                            copies - 1, 1e-6, None, every=True)
         return channel.values[:copies]
 
-    def combinations(self, num=10, atoms_only=False):
+    def combinations(self, num=10, atoms_only=False, num_wann=None):
         """The num best combinations, [[number of copies of each of self.representations]],
         by the sum of <V> over the functions."""
+        num_wann = num_wann or self.num_wann
         reps = self.representations
         owner = np.array([i for i, r in enumerate(reps) for _ in r.values
                           if r.on_atom or not atoms_only], dtype=int)
@@ -601,25 +677,54 @@ class TargetSearch(TargetComparison):
         cost = size * np.array([v for r in reps for v in r.values if r.on_atom or not atoms_only])
         m = np.array([reps[i].multiplicities for i in owner], dtype=float).T
         constraints = [LinearConstraint(m, self.bands.lower, self.bands.upper),
-                       LinearConstraint(size[None, :], self.num_wann, self.num_wann)]
+                       LinearConstraint(size[None, :], num_wann, num_wann)]
         order = [(j, j + 1) for j in range(len(owner) - 1) if owner[j] == owner[j + 1]]
         if order:
             a = np.zeros((len(order), len(owner)))
             for row, (i, j) in enumerate(order):
                 a[row, i], a[row, j] = 1, -1
             constraints.append(LinearConstraint(a, 0, np.inf))
-        out = []
-        while len(out) < num:
-            res = milp(cost, constraints=constraints, integrality=np.ones(len(owner)), bounds=Bounds(0, 1))
-            if res.status == 2:         # infeasible: no other combination
-                break
-            if not res.success:
-                raise RuntimeError("the search for combinations failed: {}".format(res.message))
-            x = np.round(res.x)
-            out.append(np.bincount(owner, weights=x, minlength=len(reps)).astype(int).tolist())
-            # not this one again
-            constraints.append(LinearConstraint((2*x - 1)[None, :], -np.inf, np.sum(x) - 1))
-        return out
+        return [np.bincount(owner, weights=x, minlength=len(reps)).astype(int).tolist()
+                for x in _best(cost, constraints, num)]
+
+    def whole_shells(self, num=10, valence=True):
+        """As combinations, but of whole s, p, d and f shells of the atoms, from
+        self.smallest to self.num_wann functions: the num smallest ones, then by <V>.
+        valence: with all shells of valence_shells. The symmetry alone does not tell a d
+        shell from others on a site of low symmetry."""
+        number = {id(r): i for i, r in enumerate(self.representations)}
+        columns, owner = [], []         # counts of the representations for some shells of an atom
+        for site, found in enumerate(self._found.values()):
+            needed = set(valence_shells(found[0].name)) if valence else set()
+            for shells in itertools.chain(*(itertools.combinations(range(4), n) for n in range(1, 5))):
+                if not needed <= set(shells):
+                    continue
+                counts = np.zeros(len(self.representations), dtype=int)
+                for r in found:
+                    inside = [c[0] in shells for c in r.copies]
+                    n = sum(inside)
+                    # the functions are the n most localized ones: they must be those of the
+                    # lowest shells
+                    if n and (id(r) not in number or n > len(r.values) or not all(inside[:n])):
+                        break
+                    if n:
+                        counts[number[id(r)]] = n
+                else:
+                    columns.append(counts)
+                    owner.append(site)
+        if not columns or valence and len(set(owner)) < len(self._found):
+            return []
+        columns, owner = np.array(columns), np.array(owner)
+        reps = self.representations
+        size = columns @ np.array([len(r.centers) for r in reps])
+        value = np.array([sum(len(r.centers) * np.sum(r.values[:n]) for r, n in zip(reps, c)) for c in columns])
+        cost = size + 0.5 * value / max(np.sum(value), 1e-300)      # <V> decides between equal sizes
+        m = (columns @ np.array([r.multiplicities for r in reps])).T
+        constraints = [LinearConstraint(m, self.bands.lower, self.bands.upper),
+                       LinearConstraint(size[None, :], self.smallest, self.num_wann),
+                       LinearConstraint((owner == np.arange(len(self._found))[:, None]).astype(float),
+                                        1 if valence else 0, 1)]
+        return [(x @ columns).tolist() for x in _best(cost, constraints, num, mip_rel_gap=0)]
 
     def functions(self, counts):
         """Centers and rotation matrices of a combination."""
@@ -664,23 +769,45 @@ def find_targets(prefix, num_wann=None, positions=(), num=10, refine=0, localize
     "projections" their lines in a file of targets). The combinations are those with the
     smallest <V>, listed by the Omega of their orthonormal functions; with atoms_only by <V>
     of these: Omega is the spread about their own centers, and prefers functions that are
-    not at the atoms. Before the orthonormalization <V> does not tell dependent ones. With
+    not at the atoms. Before the orthonormalization <V> does not tell dependent ones. If the
+    number of functions is not known (TargetSearch.smallest), the combinations of whole
+    shells with the valence shells of the atoms, the smallest first; without a possible one,
+    those of any whole shells, and then of parts of shells ("shells" tells which). With
     refine = N the spread of the best N is minimized, and those come first, by their Omega
     ("refined": True); the others are not compared with them. The best combination with
     functions on the atoms only is always among those minimized."""
     search = TargetSearch(prefix, num_wann, positions, localized, atoms_only, log=log, **kwargs)
     num = max(num, refine)
-    results = []
-    combinations = search.combinations(num)
-    on_atoms = search.combinations(num, atoms_only=True) if refine and not atoms_only else []
-    for counts in combinations + [c for c in on_atoms if c not in combinations]:
-        text, lines = search.describe(counts)
-        r = search.compare(text, functions=search.functions(counts))
-        r.update(projections=lines, refined=False)
-        results.append((r, counts))
-    def order(key):
-        return lambda c: c[0][key] if c[0]["possible"] else np.inf
 
+    def compare(combinations):
+        out = []
+        for counts in combinations:
+            text, lines = search.describe(counts)
+            functions = search.functions(counts)
+            r = search.compare(text, functions=functions)
+            r.update(projections=lines, refined=False, num_wann=len(functions[0]))
+            out.append((r, counts))
+        return out
+
+    def order(key):
+        return lambda c: (c[0]["num_wann"], c[0][key]) if c[0]["possible"] else (np.inf, np.inf)
+
+    if search.smallest is None:
+        combinations = search.combinations(num)
+        on_atoms = search.combinations(num, atoms_only=True) if refine and not atoms_only else []
+        results = compare(combinations + [c for c in on_atoms if c not in combinations])
+    else:
+        on_atoms, results, tried = [], [], []
+        steps = [("valence", lambda: search.whole_shells(num)),
+                 ("whole", lambda: search.whole_shells(num, valence=False))]
+        steps += [("parts", lambda n=n: search.combinations(num, num_wann=n))
+                  for n in range(search.smallest, search.num_wann + 1)]
+        for search.shells, combinations in steps:
+            new = [c for c in combinations() if c not in tried]
+            tried += new
+            results += compare(new)
+            if any(r["possible"] for r, _ in results):
+                break
     results.sort(key=order("localization_orthonormal" if atoms_only else "omega_start"))
     best = min((c for c in results if c[1] in on_atoms and c[0]["possible"]),
                key=order("localization_orthonormal"), default=None)
@@ -692,7 +819,8 @@ def find_targets(prefix, num_wann=None, positions=(), num=10, refine=0, localize
             r.update(search.compare(r["name"], minimize=True, functions=search.functions(counts)),
                      projections=r["projections"], refined=True)
     results = [r for r, _ in results]
-    results[:refine] = _by_omega(results[:refine])
+    if search.smallest is None:     # else for different numbers of functions
+        results[:refine] = _by_omega(results[:refine])
     return search, results
 
 
@@ -733,15 +861,28 @@ def choose_target(prefix, atoms_only, refine=3, log=None, **kwargs):
                                        atoms_only=atoms_only, **kwargs)
     possible = [r for r in results if r["possible"]]
     if not possible:
+        number = search.num_wann if search.smallest is None else "{} to {}".format(
+            search.smallest, search.num_wann)
         text = "the bands have no {} Wannier functions with {}".format(
-            search.num_wann, "their centers on the atoms and the symmetry of the crystal" if atoms_only
+            number, "their centers on the atoms and the symmetry of the crystal" if atoms_only
             else "the symmetry of the crystal at the positions tried")
         if results or search.limited:
             text = "no {} functions {} were found, in {} combinations tried".format(
-                search.num_wann, "on the atoms" if atoms_only else "at the positions tried", len(results))
+                number, "on the atoms" if atoms_only else "at the positions tried", len(results))
         raise SpectralError("{} (among s to f; see symwannier find-targets{}){}".format(
             text, " --atoms-only" if atoms_only else "",
             ": use --auto free or --target" if atoms_only else ""), "representations")
+    if search.automatic:
+        log.info("%s", "num_wann is not given: all {} bands, as an isolated group".format(search.num_wann)
+                 if not search.disentangle else
+                 "num_wann is not given: {}, the bands of the frozen window (a gap above it)".format(search.num_wann)
+                 if search.smallest is None else
+                 "num_wann is not given: {}, the smallest combination for the bands of the frozen window "
+                 "(up to {})".format(results[0]["num_wann"], int(np.max(search.ndimfroz))))
+        if search.smallest is not None and search.shells != "valence":
+            log.warning("the usual valence shells of the atoms (s, p, d, f) do not fit the bands and the "
+                        "windows; %s are taken: check the choice, or give num_wann",
+                        "other whole shells" if search.shells == "whole" else "parts of shells")
     if results[0]["refined"] and _status_order(results[0]) >= 2:
         raise SpectralError("the disentanglement left the symmetry or the functions of every target "
                             "that was minimized: set the energy windows")
@@ -768,7 +909,9 @@ def write_targets(file_targets, results, first=()):
 
 
 def _show_results(search, results, log, atoms_only=False):
-    _section("Combinations for {} functions".format(search.num_wann))
+    several = search.smallest is not None
+    _section("Combinations, the smallest first" if several else
+             "Combinations for {} functions".format(search.num_wann))
     if not results:
         log.info("  none%s", "" if search.limited else
                  ": with these positions, the bands are not a sum of band representations")
@@ -780,7 +923,7 @@ def _show_results(search, results, log, atoms_only=False):
         _print("       {:>10s}  {:>11s}  {:>8s}  {:>10s}{}".format(
             "<(r-c)^2>", "orthonormal", "min s.v.", "Omega", "  {:>10s}".format("minimized") if refined else ""))
     for i, r in enumerate(results):
-        _print("  {:3d}  {}".format(i + 1, r["name"]))
+        _print("  {:3d}  {}{}".format(i + 1, "{} functions, ".format(r["num_wann"]) if several else "", r["name"]))
         if r["possible"]:
             _print("       {:10.4f}  {:11.4f}  {:8.3f}  {:10.4f}{}".format(
                 r["localization"], r["localization_orthonormal"], r["min_singular_value"], r["omega_start"],

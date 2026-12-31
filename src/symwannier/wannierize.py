@@ -257,6 +257,10 @@ class Wannierize:
         self.log.debug("Loaded Mmn: shape={}".format(None if mmn.mmn is None else mmn.mmn.shape))
 
         self.num_bands = mmn.num_bands
+        # without num_wann in the win file: all bands, until the target tells the number
+        self._num_wann_given = self.win.num_wann > 0
+        if not self._num_wann_given and self._start != "amn":
+            self._default_num_wann()
         if self.num_bands != self.win.num_bands:
             raise ValueError("{} has {} bands, but num_bands = {} in {}.win (num_bands defaults "
                              "to num_wann and does not count exclude_bands)".format(prefix + "." + ext + "mmn", self.num_bands, self.win.num_bands, prefix))
@@ -274,7 +278,7 @@ class Wannierize:
         self.spectral_info = None
         if self._start == "target":
             self._setup_spectral(self._target_lines)
-            if self.num_wann != num_wann:
+            if self._num_wann_given and self.num_wann != num_wann:
                 raise ValueError("the target {} has {} functions, but num_wann = {} in {}".format(
                     target, self.num_wann, num_wann, self.win.file_win))
         elif self._start == "picked":
@@ -469,6 +473,20 @@ class Wannierize:
         self.nnkp.nw2r = centers
         if self.sym is not None:
             self.sym.rotmat, self.sym.centers = rotmat, centers
+
+    def _default_num_wann(self):
+        """num_wann (and num_bands) that prefix.win does not give: that of the bands."""
+        from symwannier.spectral import SpectralError
+        if self.target == "win":
+            raise SpectralError("--target win needs num_wann in {}".format(self.win.file_win))
+        if self.win._get_param_keyword("num_bands", None, dtype=int) is None:
+            self.win.num_bands = self.num_bands
+            self.win._settings["num_bands"] = ("those of the mmn file", False)
+        self.win.num_wann = self.win.num_bands
+        self.win._settings["num_wann"] = ("not given", False)
+        if self._start == "picked" and (self.win.has_dis_froz_window or self.win.has_dis_win_max):
+            raise SpectralError("--auto free with energy windows needs num_wann in {}{}".format(
+                self.win.file_win, "" if self.lsite_sym else " (or -S, if a gap is above the frozen window)"))
 
     def _set_num_wann(self, num_wann):
         if num_wann > self.num_bands:

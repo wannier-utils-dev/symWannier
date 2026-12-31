@@ -123,6 +123,19 @@ Without any of these (or with ```--amn```) the projections are read from prefix.
 prefix.win, .nnkp, .isym, .immn and .ieig are read as usual, with the windows and ```num_wann```
 of prefix.win.
 
+```num_wann``` can be left out of prefix.win with ```--auto``` (and with a target of a file, which
+has its number):
+
+- Without energy windows all bands of prefix.immn are taken as an isolated group.
+- With ```dis_froz_max``` and ```--auto atoms```, the atoms get their usual valence shells (s for H and He,
+  s;p;d for transition metals, s;p;d;f for lanthanides and actinides, else s;p), and as few other
+  whole shells as needed to have the representations of the frozen bands at every k-point. The
+  bands of the outer window must be able to form them; if not, other whole shells and then parts of
+  shells are tried, with a warning. The log lists the next larger sets. Semicore states and
+  bands of only some shells (d bands alone) need ```num_wann``` or a target.
+- With ```dis_froz_max``` and ```-S --auto free```, the frozen window must end in a gap, and its
+  bands are counted. Otherwise ```num_wann``` must be given.
+
 The DFT run then needs no projections either:
 ```
 symwannier nnkp --no-projections prefix     # those of prefix.win and num_wann are not used
