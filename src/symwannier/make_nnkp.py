@@ -695,9 +695,10 @@ def write_nnkp(file_nnkp, real_lattice, kpt_latt, projs, auto_projections, num_w
         fp.write("\n".join(out) + "\n")
 
 
-def make_nnkp(prefix, file_nnkp=None, log=None):
+def make_nnkp(prefix, file_nnkp=None, log=None, projections=True):
     """Read prefix.win and write prefix.nnkp (or file_nnkp); return a dict of
-    what was written."""
+    what was written. With projections=False the projections, auto_projections and
+    num_wann of prefix.win are not used, and prefix.nnkp has no projections."""
     log = log or logging.getLogger(__name__)
     win = Win(prefix, log=log)
     for keyword, why in (("kmesh_shell_from_file", "b-vectors from a file"),
@@ -707,11 +708,11 @@ def make_nnkp(prefix, file_nnkp=None, log=None):
             raise NnkpError("{} = .true. ({}) is not supported; use wannier90.x -pp".format(keyword, why))
     if win._get_param_keyword("higher_order_n", 1, dtype=int) != 1:
         raise NnkpError("higher_order_n > 1 is not supported; use wannier90.x -pp")
-    if win._get_param_keyword("select_projections", None, dtype=str) is not None:
+    if projections and win._get_param_keyword("select_projections", None, dtype=str) is not None:
         raise NnkpError("select_projections is not supported; use wannier90.x -pp")
 
-    num_wann = win._get_param_keyword("num_wann", None, dtype=int)
-    if num_wann is None or num_wann <= 0:
+    num_wann = win._get_param_keyword("num_wann", None, dtype=int) if projections else 0
+    if projections and (num_wann is None or num_wann <= 0):
         raise NnkpError("num_wann must be given and greater than zero")
     if win.num_bands < num_wann:
         raise NnkpError("num_bands must be greater than or equal to num_wann")
@@ -742,8 +743,8 @@ def make_nnkp(prefix, file_nnkp=None, log=None):
         raise NnkpError("search_supcell_size must be at least 1")
     skip_b1 = _logical(win, "skip_b1_tests")
 
-    auto = _logical(win, "auto_projections")
-    block = win._find_block("projections")
+    auto = projections and _logical(win, "auto_projections")
+    block = win._find_block("projections") if projections else None
     projs = []
     if block is not None:
         if auto:
@@ -772,6 +773,9 @@ def main(argv=None, for_cli=False):
         description="Write prefix.nnkp from prefix.win, as wannier90.x -pp prefix does.")
     parser.add_argument("-o", "--output", metavar="FILE",
                         help="File to write (default: prefix.nnkp)")
+    parser.add_argument("--no-projections", action="store_true",
+                        help="Write no projections, for a run of pw2wannier90.x without Amn "
+                             "(write_amn = .false.); those of prefix.win and num_wann are not used")
     parser.add_argument("prefix", help="Prefix of prefix.win")
     args = parser.parse_args(argv)
 
@@ -780,14 +784,14 @@ def main(argv=None, for_cli=False):
         _section("Input")
         log.info("Reading %s.win", args.prefix)
         try:
-            info = make_nnkp(args.prefix, args.output, log=log)
+            info = make_nnkp(args.prefix, args.output, log=log, projections=not args.no_projections)
         except (NnkpError, ValueError, FileNotFoundError) as e:
             log.error("%s", e)
             sys.exit(1)
         mp_grid = info["mp_grid"]
         log.info("  %-12s %d x %d x %d (%d k-points)", "k-mesh", *mp_grid, info["num_kpts"])
         log.info("  %-12s %s", "projections",
-                 "auto_projections" if info["auto_projections"] else info["num_proj"])
+                 "auto_projections" if info["auto_projections"] else info["num_proj"] or "none")
         if info["exclude_bands"]:
             log.info("  %-12s %s", "exclude", _ranges(info["exclude_bands"]))
 

@@ -199,7 +199,8 @@ class Sym:
             fp.readline()   # skip "Rotation ..."
             num_wann = int(fp.readline())
             rotmat = np.zeros([nsym, num_wann, num_wann], dtype=complex)
-            for isym in range(nsym):
+            # without projections pw2wannier90 writes no line for the operations
+            for isym in range(nsym if num_wann > 0 else 0):
                 isym_in, nlines = [ int(x) for x in fp.readline().split() ]
                 assert isym_in == isym+1
                 for i in range(nlines):

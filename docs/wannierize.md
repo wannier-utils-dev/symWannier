@@ -123,6 +123,16 @@ Without any of these (or with ```--amn```) the projections are read from prefix.
 prefix.win, .nnkp, .isym, .immn and .ieig are read as usual, with the windows and ```num_wann```
 of prefix.win.
 
+The DFT run then needs no projections either:
+```
+symwannier nnkp --no-projections prefix     # those of prefix.win and num_wann are not used
+pw2wannier90.x < pw2wan.in                  # irr_bz = .true., write_amn = .false.
+```
+prefix.win needs only the cell, ```mp_grid```, the k-points, ```exclude_bands``` (if any) and, for
+noncollinear spin, ```spinors = .true.``` for this. The atoms, ```num_wann```, the windows and
+```num_bands``` (the number of bands in prefix.immn) are added afterwards; all of these but
+```num_bands``` can be changed without another DFT run.
+
 | | with ```-S``` | with ```-s``` |
 |---|---|---|
 | ```--auto atoms``` | the possible representations on the atoms with the smallest spread about the atoms (<(r-c)^2> of the orthonormal functions) | the same start, then without constraint |
@@ -174,8 +184,8 @@ V(r) = sum_b w_b |1 - exp(-i b.(r-t))|^2, a periodic form of |r-t|^2 about the c
 Localization by the eigenvalues of a weight function follows W. E, T. Li and J. Lu, PNAS 107, 1273
 (2010). ```--export-amn``` writes the projections to the output directory, never over a file there:
 prefix.iamn with a prefix.isym that holds their rotation matrices and centers (use the two
-together), or prefix.amn (if the projections are not those of prefix.nnkp, make that again with
-```symwannier nnkp```).
+together), or prefix.amn (if the projections are not those of prefix.nnkp, write them in prefix.win
+and make prefix.nnkp again with ```symwannier nnkp```).
 
 - The ```projections``` and ```num_wann``` of the win file may differ from those of the DFT
   run: their rotation matrices are calculated here, and those of prefix.isym and the

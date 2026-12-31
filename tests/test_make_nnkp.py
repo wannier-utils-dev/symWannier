@@ -217,3 +217,20 @@ def test_mesh_neighbours_next_to_another_shell():
     fast = nnkpts(lattice, kpts, search_supcell_size=1, mp_grid=(2, 2, 2))
     search = nnkpts(lattice, kpts, search_supcell_size=1)
     assert np.array_equal(fast[0], search[0]) and np.array_equal(fast[1], search[1])
+
+
+@pytest.mark.parametrize("spin", ["", "spinors = .true.\n"])
+@pytest.mark.parametrize("text", [
+    "", "num_wann = 8\nbegin projections\nrandom\nend projections\n",
+    "num_wann = 8\nauto_projections = .true.\n", "num_wann = 8\nselect_projections = 1-8\n"])
+def test_no_projections(tmp_path, monkeypatch, text, spin):
+    """--no-projections: an empty block, all else as with the projections; num_wann not needed."""
+    monkeypatch.chdir(tmp_path)
+    _write(tmp_path, FCC + spin + "exclude_bands = 1-5\n" + text)
+    main(["--no-projections", "x"])
+    _write(tmp_path, FCC + spin + "exclude_bands = 1-5\nnum_wann = 8\nbegin projections\nGa: sp3\nAs: sp3\n"
+           "end projections\n", "ref")
+    make_nnkp("ref")
+    block = re.compile(r"(begin (?:spinor_)?projections\n).*?(end (?:spinor_)?projections)", re.S)
+    assert _body("x.nnkp") == block.sub(r"\1     0\n\2", _body("ref.nnkp"))
+    assert Nnkp("x.nnkp").num_wann == 0

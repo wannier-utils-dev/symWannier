@@ -432,6 +432,26 @@ def test_exported_amn(make, tmp_path):
                    export_amn=True, output_dir=str(tmp_path))
 
 
+@pytest.mark.parametrize("start", [{"target": "win"}, {"auto": "atoms"}])
+def test_run_without_projections(start, copy_inputs, remove_projections, tmp_path):
+    """prefix.nnkp and prefix.isym without projections: the same result, and the exported
+    prefix.iamn and prefix.isym give it again."""
+    prefix = str(tmp_path / "GaAs")
+    copy_inputs("GaAs", tmp_path)
+    ref = Wannierize(prefix, lsite_sym=True, output_dir=str(tmp_path / "ref"), **start)
+    ref.run()
+    remove_projections(prefix)
+    wann = Wannierize(prefix, lsite_sym=True, export_amn=True, output_dir=str(tmp_path / "out"), **start)
+    assert np.allclose(wann.amn.amn, ref.amn.amn)
+    wann.run()
+    assert np.isclose(sum(wann.omega_parts), sum(ref.omega_parts), atol=1e-8)
+    for ext in [".iamn", ".isym"]:
+        shutil.copy(tmp_path / "out" / ("GaAs" + ext), prefix + ext)
+    again = Wannierize(prefix, lsite_sym=True, output_dir=str(tmp_path / "again"))
+    again.run()
+    assert np.isclose(sum(again.omega_parts), sum(ref.omega_parts), atol=1e-8)
+
+
 def test_command_line(make, tmp_path):
     make("diamond")
     main(["-S", "--target", "win", str(tmp_path / "diamond")])

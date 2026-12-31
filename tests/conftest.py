@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from symwannier.make_nnkp import make_nnkp
 from symwannier.wannierize import Wannierize
 
 
@@ -35,6 +36,21 @@ def copy_inputs(test_data_dir):
             with open(dest / f"{material}.win", "a") as fp:
                 fp.write("\ndis_froz_proj = .true.\n")
     return _copy
+
+
+@pytest.fixture
+def remove_projections():
+    def _remove(prefix) -> None:
+        """Make prefix.nnkp and prefix.isym those of a run of pw2wannier90 for no projections
+        and no Amn: the rotation matrices are then "0" without a line for the operations."""
+        prefix = str(prefix)
+        make_nnkp(prefix, projections=False)
+        lines = Path(prefix + ".isym").read_text().split("\n")
+        i = next(i for i, line in enumerate(lines) if line.startswith(" Rotation matrix"))
+        Path(prefix + ".isym").write_text("\n".join(lines[:i+1]) + "\n           0\n")
+        for ext in [".iamn", ".iamn.gz"]:
+            Path(prefix + ext).unlink(missing_ok=True)
+    return _remove
 
 
 @pytest.fixture

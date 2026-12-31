@@ -43,6 +43,10 @@
   minimizes the best ones), and `symwannier compare-targets` lists the results
   for the targets of a file (#81).
 
+- `symwannier nnkp --no-projections` writes prefix.nnkp without projections, for a
+  DFT run without Amn (`write_amn = .false.`); `num_wann` is then not needed.
+  The prefix.isym of such a run can be read (#83).
+
 ### Changed
 
 - `wannierize -S` keeps the symmetry in the disentanglement: at each step the

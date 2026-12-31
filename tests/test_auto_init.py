@@ -7,7 +7,9 @@ import pytest
 
 from symwannier import auto_init
 from symwannier.auto_init import auto_amn, center_grid, orthonormal, pick
+from symwannier.nnkp import Nnkp
 from symwannier.spectral import SpectralError
+from symwannier.sym import Sym
 from symwannier.wannierize import Wannierize, main
 
 LOG = logging.getLogger("test_auto_init")
@@ -43,6 +45,18 @@ def test_projections_of_the_input_are_not_used(copy_inputs, tmp_path):
     prefix.with_suffix(".win").write_text(text[:i] + text[j + len("end projections"):])
     prefix.with_suffix(".iamn").unlink()
     w = Wannierize(str(prefix), lsym=True, auto="free", log=LOG)
+    assert np.allclose(w.amn.amn, ref)
+
+
+@pytest.mark.parametrize("material", ["GaAs", "GaAs_soc"])
+def test_files_of_a_run_without_projections(material, make, remove_projections, tmp_path):
+    ref = make(material).amn.amn
+    prefix = str(tmp_path / material)
+    remove_projections(prefix)
+    nnkp = Nnkp(prefix + ".nnkp")
+    assert nnkp.num_wann == 0
+    assert Sym(prefix + ".isym", nnkp=nnkp).rotmat.shape[1:] == (0, 0)
+    w = Wannierize(prefix, lsym=True, auto="free", log=LOG)
     assert np.allclose(w.amn.amn, ref)
 
 

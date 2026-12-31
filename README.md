@@ -44,14 +44,18 @@ not orthogonal to the default x), it writes a fixed one, which these orbitals do
 not depend on. A length in bohr is converted with wannier90 4.x's value (CODATA
 2022).
 
-Run pw2wannier90.x with ```irr_bz = .true.``` to compute prefix.immn, prefix.iamn, prefix.ieig. Symmetry information is stored in prefix.isym.
+```symwannier nnkp --no-projections prefix``` writes prefix.nnkp without projections, for
+Wannier functions made without Amn (see [docs/wannierize.md](docs/wannierize.md)).
+
+Run pw2wannier90.x with ```irr_bz = .true.``` to compute prefix.immn, prefix.iamn (not with ```write_amn = .false.```), prefix.ieig. Symmetry information is stored in prefix.isym.
 
 Note: Quantum ESPRESSO version 7.3 or later is required for this step.
 ```
 pw2wannier90.x < pw2wan.in
 ```
 
-Calculate Mmn, Amn and Eig in the full BZ using ```symwannier expand```.
+Calculate Mmn, Amn and Eig in the full BZ using ```symwannier expand``` (needs prefix.iamn;
+without Amn, use ```symwannier wannierize``` instead).
 ```
 symwannier expand prefix
 ```
