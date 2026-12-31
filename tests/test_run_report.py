@@ -453,6 +453,9 @@ def test_layout_indents_wraps_and_keeps_the_mark():
     assert len(lines) > 1 and all(len(line) <= 90 for line in lines)
     assert lines[0].startswith("      word") and lines[1].startswith("          word")
     # a short line keeps its inner blanks (tables)
+    # a long value stays in its column
+    lines = _layout("  minimizer   " + "word " * 30, hang=12).split("\n")
+    assert len(lines) > 1 and all(l.startswith(" " * 18 + "word") for l in lines[1:])
     assert _layout("   1    0.000000") == "       1    0.000000"
 
 

@@ -3,6 +3,7 @@ symmetry expansion and constraints, the frozen window, whole runs against the
 two-step minimization, and the report."""
 import json
 import os
+import re
 
 import numpy as np
 import pytest
@@ -301,6 +302,7 @@ def test_cli_report_and_json(copy_inputs, tmp_path):
         with pytest.raises(SystemExit):
             main(["-S", "-V", "--minimizer", "cg", "diamond"])
         main(["-S", "-V", "diamond"])
+        main(["-S", "-V", "--log-level", "DEBUG", "-o", "debug", "diamond"])
     finally:
         os.chdir(cwd)
     out = tmp_path / "symwan_sa"
@@ -308,17 +310,41 @@ def test_cli_report_and_json(copy_inputs, tmp_path):
     data = json.loads((out / "diamond.json").read_text())
     assert "== Spread minimization (variational) ==" in log
     assert "WARNING: the variational minimization (-V) is experimental" in log
-    assert log.count("Omega (star sum) =") == 2
+    assert "star sum" not in log        # a check, with DEBUG only
+    assert (tmp_path / "debug" / "diamond.log").read_text().count("Omega (star sum) =") == 2
+    assert "\n\n\n" not in log         # one blank line between the parts
     assert "converged after" in log
     par = data["parameters"]
     assert par["variational"] is True and par["minimizer"] == "variational"
     assert par["variational_ibz"] is True
-    assert "spread and gradient evaluated from the irreducible k-points" in log
+    assert re.search("spread evaluated on +the irreducible k-points", log)
+    assert "Omega, irreducible k-points - full mesh = " in log
     mini = data["minimization"]
     assert mini["status"] == "converged"
     assert [h["iteration"] for h in mini["history"]] == list(range(len(mini["history"])))
     assert mini["history"][-1]["omega"] == pytest.approx(data["spread"]["omega"], abs=1e-6)
     assert data["spread"]["omega"] == pytest.approx(2.33178045, rel=1e-6)
+
+
+@pytest.mark.parametrize("args, full_mesh, num_iter", [
+    (["-s"], False, None), (["-S"], True, None), (["-S"], False, 0),
+    (["-s", "--variational-method", "stiefel"], False, 0)])
+def test_report_of_the_other_paths(copy_inputs, tmp_path, monkeypatch, args, full_mesh, num_iter):
+    """The setup is printed without the irreducible k-points, when they are given up, and
+    without iterations."""
+    from symwannier.wannierize import main
+    copy_inputs("diamond", tmp_path)
+    if full_mesh:
+        monkeypatch.setattr(Variational, "ibz_thr", -1.0)
+    if num_iter is not None:
+        text = re.sub(r"(?m)^\s*num_iter.*$", "", (tmp_path / "diamond.win").read_text())
+        (tmp_path / "diamond.win").write_text(text + "\nnum_iter = {}\n".format(num_iter))
+    main(args + ["-V", "-o", str(tmp_path / "out"), str(tmp_path / "diamond")])
+    log = (tmp_path / "out" / "diamond.log").read_text()
+    where = "the irreducible k-points" if args == ["-S"] and not full_mesh else "the full k-mesh"
+    assert re.search("spread evaluated on +" + where, log)
+    assert ("Omega, irreducible k-points" in log) == (where != "the full k-mesh")
+    assert "\n\n\n" not in log
 
 
 def test_default_json_says_not_variational(run_wannier):

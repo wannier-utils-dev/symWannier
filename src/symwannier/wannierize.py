@@ -192,7 +192,8 @@ class Wannierize:
         self.target, self.auto = target, auto
         if export_amn and self._start != "target":
             raise ValueError("export_amn needs a target (or auto with a search for one)")
-        _section("Input")
+        search = auto is not None and self._start == "target"
+        _section("Search for the centers and representations" if search else "Input")
         self.log.debug(f"Initializing Wannierize with prefix={prefix}, lsym={lsym}, lsite_sym={lsite_sym}")
         self.prefix = prefix
         self.time = TimeData(log=self.log)
@@ -219,7 +220,7 @@ class Wannierize:
         if target is not None and target != "win":
             from symwannier.targets import read_target
             self._target_name, self._target_lines = read_target(target)
-        elif auto is not None and self._start == "target":
+        elif search:
             self._search_target(refine, minimizer)
         # H(R) also by its irreducible blocks (hr_irr.py), for -S only
         if write_hr_irr and not lsite_sym:
@@ -371,7 +372,8 @@ class Wannierize:
         """The lines of the target for auto, on every rank; the search runs on rank 0."""
         from symwannier.band_representations import choose_target
         from symwannier.spectral import SpectralError
-        _section("Search for the centers and representations")
+        self.log.info("functions on the atoms" if self.auto == "atoms"
+                      else "functions about any centers of the cell")
         error = None
         if self.kd.is_root:
             try:
@@ -389,6 +391,7 @@ class Wannierize:
                 raise SpectralError(error)
         self._target_name, self._target_lines = "1", lines
         self.log.info("  taken: 1")
+        _section("Input")
 
     def _setup_spectral(self, lines=None, functions=None):
         """The projections (functions: their centers and rotation matrices; lines: of a
@@ -478,6 +481,9 @@ class Wannierize:
     def _init_spectral(self):
         """self.amn from Mmn and the projection centers, without prefix.amn."""
         from symwannier.spectral import spectral_amn
+        dis = self.num_bands > self.num_wann
+        if not dis:     # below the files read
+            self.log.info("")
         self.log.info("initial projections: the most localized functions about the projection "
                       "centers, from Mmn (experimental)")
         kd = self.kd
@@ -486,12 +492,12 @@ class Wannierize:
             mmn = self.mmn0 if self.sym is None else self.mmn0_irr()
         else:     # on rank 0
             mmn = kd.plan(rows if kd.is_root else rows[:0]).fetch(self.mmn0)
-        dis = self.num_bands > self.num_wann
         self.spectral_info = spectral_amn(
             self.amn, mmn, rows, self.kb2k,
             lambda umat: kd.allgather(self.rotate_mmn0(kd.local(umat))),
             window=self.index_win if dis else None, frozen=self.index_froz if dis else None,
             kd=kd, log=self.log)
+        self.log.info("")
 
     def _setup_picked(self):
         # without sym: neither the projections of prefix.isym nor their symmetry
@@ -504,19 +510,22 @@ class Wannierize:
     def _init_picked(self):
         """self.amn and the guiding centers from Mmn alone."""
         from symwannier.auto_init import auto_amn
+        dis = self.num_bands > self.num_wann
+        if not dis:     # below the files read
+            self.log.info("")
         self.log.info("initial projections: localized functions picked from Mmn, without the "
                       "projections of the input (experimental)")
         kd = self.kd
         mmn = self.mmn0
         if not kd.serial:     # on rank 0
             mmn = kd.plan(np.arange(self.nk if kd.is_root else 0)).fetch(mmn)
-        dis = self.num_bands > self.num_wann
         a, centers, self.spectral_info = auto_amn(
             self.nnkp, mmn, self.kb2k, self.num_wann,
             window=self.index_win if dis else None, frozen=self.index_froz if dis else None,
             kd=kd, log=self.log)
         self.amn.set_amn(a)
         self.amn.projection_centers = centers
+        self.log.info("")
 
     def _start_text(self):
         """How the initial projections were asked for, as on the command line."""
@@ -584,6 +593,7 @@ class Wannierize:
                     with self.time.clock("initial amn"):
                         self._init_picked()
                     self._setup_guide_centres()
+                    self.log.info("")
                 with self.time.clock("projection"):
                     self.dis_project()
                 with self.time.clock("iterations"):
@@ -669,7 +679,7 @@ class Wannierize:
                 + (np.min(sym.incomplete_norm[iks, bands]), _ranges(bands + 1))))
         lines.append("    (min weight: smallest squared norm of the band under G_k; 1 for a "
                      "complete multiplet)")
-        self.log.info("%s", "\n".join(lines))
+        self.log.info("%s\n", "\n".join(lines))
 
     def check_unreproduced_bands(self):
         """Report the bands the symmetry expansion does not reproduce (Mmn.check_bands).
@@ -693,6 +703,8 @@ class Wannierize:
             used = self.index_win
         _, self._band_ceiling = mmn.check_bands(eig=self.eig.eig, window=window, used=used,
                                                  dropped=dropped)
+        if self.disentangle:
+            self.log.info("")
 
     def wannierization(self):
         """
@@ -752,6 +764,7 @@ class Wannierize:
             self.log.warning("the spread did not converge in num_iter = %d iterations "
                              "(gradient %.2e, threshold %.1e Ang^2)",
                              self.win.num_iter, self.grad_norm, self.grad_thr)
+        _print()
         _print("! Final:    omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
 
     def variational_wannierization(self):
@@ -762,27 +775,24 @@ class Wannierize:
         disentangled subspace, by L-BFGS-B with the analytic gradient
         (variational.py). The gauge from Amn and, with disentanglement, from
         dis_extract is the starting point. With -S the spread is also shown as a
-        sum over the stars of the irreducible k-points, before and after.
+        sum over the stars of the irreducible k-points, before and after,
+        with --log-level DEBUG.
         """
         from symwannier.variational import StiefelVariational, Variational
         _section("Spread minimization (variational)")
         self.log.warning("the variational minimization (-V) is experimental")
+        _print()
         with self.time.clock("initial U"):
             self.init_Umat_and_Mmn()
             var = (StiefelVariational if self.variational_method == "stiefel" else Variational)(self)
         if var.use_irr:
             self.variational_ibz = bool(var.ibz)
-            if var.ibz:
-                _print("  spread and gradient evaluated from the irreducible k-points "
-                       "(starting spread: {:.1e} Ang^2 from that on the full k-mesh)".format(var.ibz_diff))
-            else:
-                _print("  spread and gradient evaluated on the full k-mesh")
+        self._print_variational_setup(var)
         omega = self.calc_omega(self.mmn)
         _print("  initial centers and spreads")
         self.show_spreads()
         _print("! Initial:  omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
-        if var.use_irr:
-            self._print_star_table(var)
+        self._print_star_table(var)
         _print()
         _print("  {:>4s}  {:>17s}  {:>10s}  {:>10s}  {:>9s}".format("iter", "Omega [Ang^2]", "change", "gradient", "time [s]"))
         self._print_iteration(0, omega, None, None)
@@ -818,12 +828,36 @@ class Wannierize:
         elif self._min_status == "not converged":
             self.log.warning("the spread did not converge in num_iter = %d iterations",
                              self.win.num_iter)
-        if var.use_irr:
-            self._print_star_table(var)
+        if var.ibz:
+            _print("      Omega, irreducible k-points - full mesh = {:.1e} Ang^2".format(
+                var.final_diff))
+        if var.n_near_cut:
+            _print("      {} evaluations on the full k-mesh, with an M_nn at the branch cut of Im ln".format(
+                var.n_near_cut))
+        self._print_star_table(var)
+        _print()
         _print("! Final:    omega_tot = {:15.8f}    time: {:12.6f}".format(omega, self.time.get_time()))
 
+    def _print_variational_setup(self, var):
+        """What -V optimizes, and where the spread is evaluated."""
+        rows = [("independent k-points", "{} of {}".format(var.nkv, self.nk)),
+                ("free bands", "up to {} at a k-point".format(var.nnmax) if var.has_Y
+                 else "none: only the gauge is optimized"),
+                ("variables", "{}{}".format(var.dim if self.variational_method == "stiefel" else var.size,
+                                            ", before the average over G_k" if var.site_sym else "")),
+                ("spread evaluated on", "the irreducible k-points (at the start {:.1e} Ang^2 from that "
+                 "on the full k-mesh)".format(var.ibz_diff) if var.ibz else "the full k-mesh")]
+        _print("variational minimization")
+        for name, value in rows:
+            _print_row(name, value, 20)
+        _print()
+
     def _print_star_table(self, var):
-        """The spread as a sum over the stars of the irreducible k-points (-V -S)."""
+        """The spread as a sum over the stars of the irreducible k-points (-V -S), a check
+        shown with --log-level DEBUG."""
+        if not var.use_irr or not self.log.isEnabledFor(logging.DEBUG):
+            return
+        _print()
         umat = self.Umat if not self.disentangle else np.matmul(self.Umat_opt, self.Umat)
         omega, rows = var.star_table(umat)
         _print("  spread from the irreducible k-points (Omega = sum of star sums / Nk):")
@@ -905,11 +939,11 @@ class Wannierize:
         if self.kd.size > 1:
             rows.append(("MPI ranks", self.kd.size))
         for key, value in rows:
-            _print("  {:<17s} {}".format(key, value))
+            _print_row(key, value, 17)
         # every keyword read from the win file, with the value used, and those not read
         _print("  {}:".format(os.path.basename(self.win.file_win)))
         for key, value, given in self.win.settings():
-            _print("    {:<26s} {}{}".format(key, value, "" if given else "  (default)"))
+            _print_row(key, "{}{}".format(value, "" if given else "  (default)"), 26, indent=4)
         not_read = self.win.not_read()
         note = ""
         if "write_hr" in not_read or "write_tb" in not_read:
@@ -941,6 +975,7 @@ class Wannierize:
                     self.Umat = self.kd.local(self.amn.symmetrize_expand(Umat_irk))
                     # the average over G_k leaves U slightly non-unitary
                     self.Umat = self.amn.nearest_unitary(self.Umat)
+                self.log.info("")
 
             self.mmn = self.rotate_mmn0(self.Umat)
             # centers and spreads of the final U
@@ -1687,7 +1722,7 @@ class Wannierize:
         self._dis_wk = np.bincount(sym.equiv, minlength=sym.nks).astype(float)
         self._dis_conj = sym.t_rev[sym.equiv_sym] == 1
         self._mmn0_irr = self.mmn0_irr()
-        _print("  disentanglement from the {} irreducible k-points".format(sym.nks))
+        _print("disentanglement from the {} irreducible k-points\n".format(sym.nks))
 
     symmetric_dis = True     # with -S, keep the symmetry in the disentanglement
 
@@ -1727,8 +1762,8 @@ class Wannierize:
         full = self.num_wann * np.sum(self.wb) - np.einsum(
             "b,kbmn,kbmn->", self.wb, m, np.conj(m), optimize=True).real/self.nk
         self.dis_irr_diff = abs(self.calc_womegaI() - full)
-        self.log.info("disentanglement: Omega_I from the irreducible k-points - on the full "
-                      "mesh = %.1e Ang^2", self.dis_irr_diff)
+        self.log.info("      Omega_I, irreducible k-points - full mesh = %.1e Ang^2",
+                      self.dis_irr_diff)
         return self.dis_irr_diff <= self.dis_irr_thr
 
     def _dis_rows(self):
@@ -1843,7 +1878,6 @@ class Wannierize:
         return self.num_wann * np.sum(self.wb) - self.kd.sum(np.einsum("b,kbmn,kbmn->", self.wb, mmn, np.conj(mmn), optimize=True)).real/self.nk
 
     def dis_extract(self):
-        _print()
         # delta = Omega_I(previous Z) / Omega_I - 1, as in wannier90
         _print("  {:>4s}  {:>17s}  {:>11s}  {:>9s}".format("iter", "Omega_I [Ang^2]", "delta", "time [s]"))
         converged = False
@@ -2672,9 +2706,9 @@ _INDENT = "    "
 _WIDTH = 80
 
 
-def _layout(text):
+def _layout(text, hang=4):
     """text as lines of the report: indented, wrapped when longer than _WIDTH (the
-    continuation lines indented four more), and a leading "!" kept in the first
+    continuation lines indented hang more), and a leading "!" kept in the first
     column, as QE does."""
     out = []
     for line in text.split("\n"):
@@ -2690,14 +2724,19 @@ def _layout(text):
             out.append(lead + body)
         else:
             out.extend(textwrap.wrap(body, _WIDTH, initial_indent=lead,
-                                     subsequent_indent=" " * len(lead) + "    ",
+                                     subsequent_indent=" " * (len(lead) + hang),
                                      break_long_words=False, break_on_hyphens=False))
     return "\n".join(out)
 
 
-def _print(text=""):
+def _print(text="", hang=4):
     """Print text as lines of the report (see _layout)."""
-    print(_layout(text))
+    print(_layout(text, hang))
+
+
+def _print_row(name, value, width, indent=2):
+    """Print "name value"; a long value is wrapped in its own column."""
+    _print("{}{:<{w}s} {}".format(" " * indent, name, value, w=width), hang=width + 1)
 
 
 @functools.lru_cache(maxsize=None)
@@ -2739,8 +2778,8 @@ def _report_start(progname, argv):
     if commit:
         _print("{:<10s} {}".format("git", commit))
     _print("{:<10s} {}".format("started", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-    _print("{:<10s} {}".format("command", shlex.join(progname.split() + list(argv))))
-    _print("{:<10s} {}".format("directory", os.getcwd()))
+    _print_row("command", shlex.join(progname.split() + list(argv)), 10, indent=0)
+    _print_row("directory", os.getcwd(), 10, indent=0)
 
 
 def _report_end():
@@ -3050,7 +3089,16 @@ def main(argv=None, for_cli=False):
         wann.run()
         if is_root:
             _report_end()
-    except Exception:
+    except Exception as e:
+        from symwannier.spectral import SpectralError
+        if comm is None and isinstance(e, SpectralError):
+            # no functions for what was asked: the message tells what to do
+            logger = logging.getLogger("symwannier")
+            if logger.isEnabledFor(logging.ERROR):
+                logger.error("%s", e)
+            else:       # --log-level CRITICAL: do not stop without a word
+                print(_layout("ERROR: {}".format(e)), file=sys.stderr)
+            sys.exit(1)
         if log_fp is not None:
             traceback.print_exc(file=log_fp)
             log_fp.flush()

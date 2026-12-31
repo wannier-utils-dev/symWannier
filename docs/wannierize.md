@@ -107,6 +107,7 @@ the subspace as well. ```-V``` runs on one MPI rank only. prefix.json records
 ```"variational": true``` and ```"variational_method"```, and with ```-S``` ```"variational_ibz"``` says
 whether the spread was evaluated from the irreducible k-points, and
 ```"disentanglement_ibz"``` whether the disentanglement was.
+```--log-level DEBUG``` also prints the spread as a sum over the stars of the irreducible k-points.
 
 ## Wannier functions without Amn (experimental)
 
@@ -124,7 +125,7 @@ of prefix.win.
 
 | | with ```-S``` | with ```-s``` |
 |---|---|---|
-| ```--auto atoms``` | the possible representations on the atoms with the smallest spread about the atoms (<V> of the orthonormal functions) | the same start, then without constraint |
+| ```--auto atoms``` | the possible representations on the atoms with the smallest spread about the atoms (<(r-c)^2> of the orthonormal functions) | the same start, then without constraint |
 | ```--auto free``` | also at other positions; of the 3 (```--refine N```) best starts and the best on the atoms, the one with the smallest Omega after the minimization | localized functions picked without symmetry |
 
 - ```--auto atoms``` stops if the bands have no such functions with the centers on the atoms, e.g.
@@ -135,7 +136,7 @@ of prefix.win.
 - The log lists the combinations tried, prefix.targets in the output directory holds them for
   ```--target prefix.targets:NAME```, which gives the same run without the search (number 1 is the
   one taken). The search is not exhaustive: the one taken is the best of those listed, the 10 combinations with
-  the smallest <V> (the mean of a periodic |r-t|^2 about the center t of a function).
+  the smallest <(r-c)^2> (the mean of a periodic |r-c|^2 about the center c of a function).
 - Only the centers and the representations are chosen, not the orbitals: Mmn does not tell a 3s from
   a 4s function, or a p from an f function with the same representation of the site group (T1u of
   Oh), or j = 5/2 from j = 7/2 in Gamma8. For given orbitals start from Amn.
@@ -194,9 +195,9 @@ together), or prefix.amn (if the projections are not those of prefix.nnkp, make 
   not their radial or angular form, and with spin-orbit coupling a function
   need not have the spin of the projection of the same number.
 - These functions are found for each representation without the others, and those of atoms next to
-  each other can be similar. So the sum of <V> is then minimized for all of them together, with
+  each other can be similar. So the sum of <(r-c)^2> is then minimized for all of them together, with
   orthonormal functions.
-- The log and prefix.json (```initial_projections```) give the eigenvalues <V>, the
+- The log and prefix.json (```initial_projections```) give the eigenvalues <(r-c)^2>, the
   residuals and the smallest singular value and largest condition number of A(k), whose
   columns have the norm 1 on average.
 - The run stops if at an irreducible k-point the bands (of the outer window) do not contain
@@ -216,9 +217,9 @@ errors; compare with ```-V``` (Sb with s and p: 13.42 or 13.16 Ang^2 with ```-S`
 symwannier find-targets -o FILE prefix
 ```
 lists the centers and representations that the bands allow, by the spread of the start (with
-```--atoms-only``` by that about the atoms, <V> of the orthonormal functions), and writes them to FILE for ```--target FILE:NAME```. It takes the atoms, the
-isolated special positions of the space group, and the centers t about which the bands have the
-most localized functions (marked ```*```: the local minima of the lowest <V> as a function of t from 60
+```--atoms-only``` by that about the atoms, <(r-c)^2> of the orthonormal functions), and writes them to FILE for ```--target FILE:NAME```. It takes the atoms, the
+isolated special positions of the space group, and the centers c about which the bands have the
+most localized functions (marked ```*```: the local minima of the lowest <(r-c)^2> as a function of c from 60
 random starts, e.g. bond centers; only those that give other band representations). It induces the
 band representations of all representations of their site groups found in s, p, d and f shells, and
 combines them so that at every irreducible k-point m(frozen) <= sum n_i m_i <= m(window) for each
@@ -232,7 +233,7 @@ representation (equality for isolated bands).
 - The k-points of the mesh are compared, not others: use a mesh that contains the maximal
   k-points of the space group.
 - Equal representations do not mean the same Wannier functions. In a model with the space group
-  F222, s functions on 4a and on 4b have the same representations at every k-point; <V> and
+  F222, s functions on 4a and on 4b have the same representations at every k-point; <(r-c)^2> and
   the singular values of A(k) tell them apart.
 - The representations are named after the lowest shells that have them: ```Fe: s + p``` can be
   functions of d form. ```p:rep=2 (4 of 6)``` is a part of a shell, here p3/2.
@@ -256,7 +257,7 @@ As:p:rep=2
 ```
 ```symwannier compare-targets prefix FILE``` does the calculation for all of them. It says whether each is
 possible (with the reason if not), and gives the
-localization <V>, the smallest singular value of A(k), Omega of the most localized functions
+localization <(r-c)^2>, the smallest singular value of A(k), Omega of the most localized functions
 and the distance of the Wannier centers from the target; ```--minimize``` adds Omega after the
 disentanglement and the minimization of ```-S```, and ```-o FILE``` writes the results as JSON.
 The windows are those of the win file. Not with MPI. For GaAs (4 valence bands, 4x4x4):
@@ -270,7 +271,7 @@ The windows are those of the win file. Not with MPI. For GaAs (4 valence bands, 
 
 - "possible" is a statement about the k-points of the mesh. A small singular value of A(k)
   can mean an obstruction or only a poor start.
-- Omega of candidates with different numbers of functions, or <V> of different orbitals, do
+- Omega of candidates with different numbers of functions, or <(r-c)^2> of different orbitals, do
   not compare.
 - A minimized Omega marked as asymmetric has no meaning (see "Disentanglement with -S").
 

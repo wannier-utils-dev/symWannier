@@ -28,7 +28,8 @@ from symwannier.spectral import (BlockLocalization, LocalizationOperator, Spectr
                                  SymmetryAction, _Channel, _check_window, _same_center,
                                  band_matrices, irreducible_parts, link_weights, lowest_functions)
 from symwannier.targets import TargetComparison, quiet
-from symwannier.wannierize import _console_logging, _print, _report_end, _report_start, _section
+from symwannier.wannierize import (_console_logging, _print, _print_row, _report_end, _report_start,
+                                   _section)
 
 _NAMES = ["s", "pz", "px", "py", "dz2", "dxz", "dyz", "dx2-y2", "dxy",
           "fz3", "fxz2", "fyz2", "fz(x2-y2)", "fxyz", "fx(x2-3y2)", "fy(3x2-y2)"]
@@ -648,7 +649,10 @@ class TargetSearch(TargetComparison):
                 names.append("{} {}:rep={}".format(n, "spdf"[shell], number))
                 lines += ["f={:.8f},{:.8f},{:.8f}:{}:rep={}:r={}".format(*x, "spdf"[shell], number, i + 2)
                           for i in range(n)]
-            where = here.name.strip("*") or "({:g} {:g} {:g})".format(*(round(v, 4) for v in x))
+            where = here.name.strip("*")
+            if [name for name, _ in self.positions].count(here.name) > 1 or not where:
+                # an element on several inequivalent positions: which of them
+                where = (where + " ({:g} {:g} {:g})".format(*(round(v, 4) + 0.0 for v in x))).strip()
             text.append("{}{}: {}".format("%d " % len(here.positions) if len(here.positions) > 1 else "",
                                           where, " + ".join(names)))
         return "; ".join(text), lines
@@ -756,7 +760,7 @@ def write_targets(file_targets, results, first=()):
             fp.write("! {}\n".format(line))
         for i, r in enumerate(results):
             if r["possible"]:
-                fp.write("\n[{}]\n! {}\n! <V> {:.4f} (orthonormal {:.4f}), Omega {:.4f} Ang^2{}\n{}\n".format(
+                fp.write("\n[{}]\n! {}\n! <(r-c)^2> {:.4f} (orthonormal {:.4f}), Omega {:.4f} Ang^2{}\n{}\n".format(
                     i + 1, r["name"], r["localization"], r["localization_orthonormal"],
                     r["omega"] if r["refined"] else r["omega_start"],
                     " ({})".format(r["status"]) if r["refined"] else " before the minimization",
@@ -771,18 +775,32 @@ def _show_results(search, results, log, atoms_only=False):
     if search.limited:
         log.info("  the search is not complete: at most %d copies of one representation on a "
                  "position are tried, and not all of them were found for each", search.max_copies)
+    refined = sum(r["refined"] for r in results)
+    if results:
+        _print("       {:>10s}  {:>11s}  {:>8s}  {:>10s}{}".format(
+            "<(r-c)^2>", "orthonormal", "min s.v.", "Omega", "  {:>10s}".format("minimized") if refined else ""))
     for i, r in enumerate(results):
         _print("  {:3d}  {}".format(i + 1, r["name"]))
         if r["possible"]:
-            _print("       <V> {:.4f} (orthonormal {:.4f})  min s.v. {:.3f}  Omega {:.4f}{}".format(
+            _print("       {:10.4f}  {:11.4f}  {:8.3f}  {:10.4f}{}".format(
                 r["localization"], r["localization_orthonormal"], r["min_singular_value"], r["omega_start"],
-                "  minimized {:.4f} ({})".format(r["omega"], r["status"]) if r["refined"] else ""))
+                "  {:10.4f} ({})".format(r["omega"], r["status"]) if r["refined"] else ""))
         else:
             _print("       no: {}".format(r["reason"]))
-    refined = sum(r["refined"] for r in results)
+    if results:
+        _print()
+        rows = [("<(r-c)^2>", "mean periodic (r-c)^2, c the center; per function (Ang^2)"),
+                ("orthonormal", "the same after the orthonormalization"),
+                ("min s.v.", "smallest singular value of A(k); small: nearly dependent"),
+                ("Omega", "total spread before the minimization (Ang^2)")]
+        if refined:
+            rows.append(("minimized", "total spread after the minimization (Ang^2)"))
+        for name, text in rows:
+            _print_row(name, text, 11)
+        _print()
     log.info("  by %s. Named after the lowest shells that have the representations; the functions "
              "need not have their angular form", "Omega, the first {} after the minimization".format(refined)
-             if refined else "<V> of the orthonormal functions" if atoms_only else "Omega, that of the start")
+             if refined else "<(r-c)^2> of the orthonormal functions" if atoms_only else "Omega, that of the start")
 
 
 def main(argv=None, for_cli=False):
@@ -835,10 +853,10 @@ def main(argv=None, for_cli=False):
         for name, x in search.positions:
             found = [r for r in search.representations if np.allclose(r.position, x)]
             _print("  {:3s} ({:8.5f} {:8.5f} {:8.5f}) x {:<3d} {}".format(
-                name, *x, len(orbit(search.sym, x)[0]),
+                name, *(np.round(x, 5) + 0.0), len(orbit(search.sym, x)[0]),
                 ", ".join("{} [{:.3f}]".format(r.label, r.values[0]) for r in found) or "-"))
         log.info("  representations that the bands contain, by orbitals that have them (up to f); in "
-                 "brackets <V> (Ang^2) of the most localized functions")
+                 "brackets the smallest <(r-c)^2> (Ang^2) of such functions, c the position")
         _show_results(search, results, log, args.atoms_only)
         if len(results) >= args.max:
             log.info("  there may be more (--max)")

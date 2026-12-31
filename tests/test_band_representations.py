@@ -3,7 +3,10 @@ import copy
 import itertools
 import json
 import logging
+import os
 import re
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -246,6 +249,30 @@ def test_more_positions_and_functions(copy_inputs, tmp_path):
     assert np.isclose(results[0]["omega_start"], 7.162649, atol=1e-4)
     search = TargetSearch(prefix, num_wann=1)
     assert search.num_wann == 1 and search.combinations(1)
+
+
+def test_names_of_one_element_on_several_positions(copy_inputs, tmp_path):
+    """The position is given where the element alone does not tell it."""
+    copy_inputs("GaAs", tmp_path)
+    prefix = str(tmp_path / "GaAs")
+    _, results = find_targets(prefix, positions=[("As", [.125, .125, .125])], num=30, log=LOG)
+    names = " | ".join(r["name"] for r in results)
+    assert "4 As (0.125 0.125 0.125): s" in names and "As (0.25 0.25 0.25): s + p" in names
+    assert "Ga: " in names and "As: " not in names
+
+
+@pytest.mark.parametrize("level", ["INFO", "CRITICAL"])
+def test_no_functions_is_a_message_not_a_traceback(copy_inputs, tmp_path, level):
+    """In a process of its own: pytest's log handlers replace those of the command."""
+    copy_inputs("diamond", tmp_path)
+    r = subprocess.run([sys.executable, "-c", "from symwannier.cli import main; main()",
+                        "wannierize", "-S", "--auto", "atoms", "--log-level", level, "diamond"], cwd=tmp_path,
+                       env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)),
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 1
+    log = (tmp_path / "symwan_sa" / "diamond.log").read_text()
+    for text in (r.stderr, log) if level == "INFO" else (r.stderr,):
+        assert "ERROR: the bands have no 4 Wannier functions" in text and "Traceback" not in text
 
 
 def test_command(copy_inputs, tmp_path, capsys):

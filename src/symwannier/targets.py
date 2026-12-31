@@ -27,7 +27,7 @@ import numpy as np
 from symwannier.make_nnkp import NnkpError
 from symwannier.spectral import _polar
 from symwannier.timedata import TimeData
-from symwannier.wannierize import (Wannierize, _console_logging, _print, _report_end, _report_start,
+from symwannier.wannierize import (Wannierize, _console_logging, _print, _print_row, _report_end, _report_start,
                                    _section)
 
 
@@ -208,15 +208,15 @@ def main(argv=None, for_cli=False):
             def show(r):
                 if not rows:
                     _section("Candidates")
-                    _print("  {:{w}s} {:>4s} {:>8s} {:>8s} {:>10s}{} {:>7s}".format(
-                        "target", "num", "<V>", "min s.v.", "Omega",
+                    _print("  {:{w}s} {:>4s} {:>9s} {:>8s} {:>10s}{} {:>7s}".format(
+                        "target", "num", "<(r-c)^2>", "min s.v.", "Omega",
                         " {:>10s}".format("minimized") if args.minimize else "", "shift", w=width))
                 rows.append(r)
                 if not r["possible"]:
                     _print("  {:{w}s} no: {}".format(
                         r["name"], r["reason"] if r["reason"] != "error" else "see below", w=width))
                     return
-                _print("  {:{w}s} {:4d} {:8.4f} {:8.3f} {:10.4f}{} {:7.4f}{}".format(
+                _print("  {:{w}s} {:4d} {:9.4f} {:8.3f} {:10.4f}{} {:7.4f}{}".format(
                     r["name"], r["num_wann"], r["localization"], r["min_singular_value"], r["omega_start"],
                     " {:10.4f}".format(r["omega"]) if args.minimize else "", r["max_center_shift"],
                     " (a)" if args.minimize and r["status"] != "converged" else "", w=width))
@@ -226,11 +226,16 @@ def main(argv=None, for_cli=False):
             log.error("%s", e)
             sys.exit(1)
         _print()
-        log.info("  <V>: mean of the periodic |r - center|^2 of the most localized functions "
-                 "(Ang^2); min s.v.: smallest singular value of A(k); Omega (Ang^2): spread of "
-                 "these functions, orthonormalized%s; shift (Ang): largest distance of a Wannier "
-                 "center from its target. Omega of different numbers of functions, <V> of different "
-                 "orbitals do not compare", ", and minimized" if args.minimize else "")
+        rows = [("<(r-c)^2>", "mean periodic (r-c)^2, c the center; per function (Ang^2)"),
+                ("min s.v.", "smallest singular value of A(k); small: nearly dependent"),
+                ("Omega", "total spread before the minimization (Ang^2)")]
+        if args.minimize:
+            rows.append(("minimized", "total spread after the minimization (Ang^2)"))
+        rows.append(("shift", "largest distance of a Wannier center from its target (Ang)"))
+        for name, text in rows:
+            _print_row(name, text, 11)
+        _print()
+        log.info("  Omega of different numbers of functions, <(r-c)^2> of different orbitals do not compare")
         for r in results:
             if args.minimize and r["possible"] and r["status"] != "converged":
                 log.info("  (a) %s: %s%s", r["name"], r["status"], " after the disentanglement: the "
