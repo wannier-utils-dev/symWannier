@@ -109,6 +109,10 @@ class TargetComparison(Wannierize):
     def __init__(self, prefix, **kwargs):
         super().__init__(prefix, lsite_sym=True, target="win", **kwargs)
 
+    def _default_num_wann(self):
+        self.target = None      # the number of the win file is not that of a candidate
+        super()._default_num_wann()
+
     def _setup_spectral(self, lines=None, functions=None):
         # the projections of the win file are not a candidate
         self._blank_amn()

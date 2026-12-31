@@ -46,6 +46,9 @@
 - `symwannier nnkp --no-projections` writes prefix.nnkp without projections, for a
   DFT run without Amn (`write_amn = .false.`); `num_wann` is then not needed.
   The prefix.isym of such a run can be read (#83).
+- `num_wann` can be left out of the win file with `--auto`: all bands without
+  energy windows, else, with `--auto atoms`, the valence shells of the atoms, and
+  others if the representations of the frozen bands need them (#84).
 
 ### Changed
 

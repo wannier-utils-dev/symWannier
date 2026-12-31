@@ -13,9 +13,9 @@ import numpy as np
 import pytest
 
 from symwannier import band_representations
-from symwannier.band_representations import (TargetSearch, connected, find_targets, main, orbit,
+from symwannier.band_representations import (TargetSearch, choose_target, connected, find_targets, main, orbit,
                                              shell_representations, site_operations,
-                                             site_representations, special_positions)
+                                             site_representations, special_positions, valence_shells)
 from symwannier.make_nnkp import Projection, make_nnkp
 from symwannier.nnkp import Nnkp
 from symwannier.orbitals import operation_matrices, rotation_matrices
@@ -483,3 +483,103 @@ def test_minima_next_to_a_symmetric_position(height, at, slope, expected, monkey
         assert not found
     else:
         assert np.allclose(found[0][1], expected, atol=1e-12)
+
+
+def _without_num_wann(copy_inputs, tmp_path, material, froz_max=None):
+    copy_inputs(material, tmp_path)
+    win = tmp_path / (material + ".win")
+    text = re.sub(r"(?im)^ *(num_wann|dis_froz_proj)\b.*$", "", win.read_text())
+    if froz_max is not None:
+        text = re.sub(r"(?im)^ *dis_froz_max\b.*$", "dis_froz_max = {}".format(froz_max), text)
+    win.write_text(text)
+    return str(tmp_path / material)
+
+
+@pytest.mark.parametrize("material, froz_max, num_wann, name", [
+    ("Ni_atom_proj", None, 9, "Ni: s + p + d"),
+    ("Ni_atom_proj", 12, 9, "Ni: s + p + d"),       # s + d have the representations, too
+    ("Sb", None, 8, "2 Sb: s + p"),
+    ("Sb", 3, 8, "2 Sb: s + p"),                    # 6 with a part of the p shell
+    ("Sn", None, 8, "Sn: s + p"),
+    ("Sn", 12, 12, "Sn: s + p + d:rep=2 (4 of 10)"),        # no whole shells
+    ("GaAs", None, 4, "As: s + p")])
+def test_number_of_functions(copy_inputs, tmp_path, material, froz_max, num_wann, name):
+    prefix = _without_num_wann(copy_inputs, tmp_path, material, froz_max)
+    results = choose_target(prefix, atoms_only=True)
+    assert (results[0]["num_wann"], results[0]["name"]) == (num_wann, name)
+    assert all(r["num_wann"] >= num_wann for r in results if r["possible"])
+
+
+@pytest.mark.parametrize("label, shells", [
+    ("H", "s"), ("O", "sp"), ("Fe1", "spd"), ("zn", "spd"), ("Ga", "sp"), ("Ce", "spdf"), ("Hf", "spd"),
+    ("Tl", "sp"), ("U", "spdf"), ("X", ""), ("", "")])
+def test_valence_shells(label, shells):
+    assert "".join("spdf"[i] for i in valence_shells(label)) == shells
+
+
+def test_empty_frozen_window(copy_inputs, tmp_path):
+    """No band says how many functions are needed: not the smallest shell."""
+    prefix = _without_num_wann(copy_inputs, tmp_path, "Sb", -50)
+    with pytest.raises(SpectralError, match="no bands in the frozen window"):
+        choose_target(prefix, atoms_only=True)
+
+
+@pytest.mark.parametrize("line", ["dis_win_min = 0", "dis_win_max = 5"])
+def test_outer_window_without_frozen(copy_inputs, tmp_path, line):
+    """The bands are then not an isolated group."""
+    prefix = _without_num_wann(copy_inputs, tmp_path, "GaAs")
+    with open(prefix + ".win", "a") as fp:
+        fp.write("\n" + line + "\n")
+    with pytest.raises(SpectralError, match="outer window"):
+        choose_target(prefix, atoms_only=True)
+    with pytest.raises(SpectralError, match="needs num_wann"):
+        Wannierize(prefix, lsym=True, auto="free")
+
+
+@pytest.mark.parametrize("froz_max, num_wann, name", [
+    (-2, 1, "As: s"),           # the lowest band, below a gap
+    (2, 4, "As: s + p")])       # a part of the others: all bands
+def test_all_bands_with_a_frozen_window(copy_inputs, tmp_path, caplog, froz_max, num_wann, name):
+    prefix = _without_num_wann(copy_inputs, tmp_path, "GaAs")
+    with open(prefix + ".win", "a") as fp:
+        fp.write("\ndis_froz_max = {}\n".format(froz_max))
+    r = choose_target(prefix, atoms_only=True)[0]
+    assert (r["num_wann"], r["name"]) == (num_wann, name)
+    assert "check the choice" in caplog.text        # no functions on Ga
+
+
+@pytest.mark.parametrize("number", [0, -4])
+def test_wrong_number(copy_inputs, tmp_path, number):
+    prefix = _without_num_wann(copy_inputs, tmp_path, "GaAs")
+    with open(prefix + ".win", "a") as fp:
+        fp.write("\nnum_wann = {}\nnum_bands = 4\n".format(number))
+    with pytest.raises(ValueError, match="num_wann = {}".format(number)):
+        Wannierize(prefix, lsite_sym=True, auto="free")
+
+
+def test_run_without_num_wann(copy_inputs, tmp_path):
+    """The same result as with it, also from the file of targets that the run writes."""
+    copy_inputs("Sb", tmp_path)
+    ref = Wannierize(str(tmp_path / "Sb"), lsite_sym=True, auto="atoms", output_dir=str(tmp_path / "ref"))
+    prefix = _without_num_wann(copy_inputs, tmp_path, "Sb")
+    wann = Wannierize(prefix, lsite_sym=True, auto="atoms", output_dir=str(tmp_path / "out"))
+    assert wann.num_wann == ref.num_wann == 8
+    ref.run()
+    wann.run()
+    assert np.isclose(sum(wann.omega_parts), sum(ref.omega_parts), atol=1e-8)
+    again = Wannierize(prefix, lsite_sym=True, target=str(tmp_path / "out" / "Sb.targets") + ":1")
+    assert again.num_wann == 8
+
+
+def test_number_in_a_gap(copy_inputs, tmp_path):
+    """--auto free: all bands of an isolated group, else num_wann is needed."""
+    prefix = _without_num_wann(copy_inputs, tmp_path, "diamond")
+    assert choose_target(prefix, atoms_only=False, refine=1)[0]["num_wann"] == 4
+    assert Wannierize(prefix, lsym=True, auto="free").num_wann == 4
+    with pytest.raises(SpectralError, match="num_wann"):
+        Wannierize(prefix, lsym=True, target="win")
+    prefix = _without_num_wann(copy_inputs, tmp_path, "Sn")
+    with pytest.raises(SpectralError, match="num_wann must be given"):
+        choose_target(prefix, atoms_only=False)
+    with pytest.raises(SpectralError, match="needs num_wann"):
+        Wannierize(prefix, lsym=True, auto="free")
