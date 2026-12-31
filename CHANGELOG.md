@@ -66,7 +66,7 @@
 
 - The report of `wannierize` has blank lines between its parts, and long values are
   wrapped in their own column. `-V` lists what it optimizes in one table; the sums over the
-  stars of k-points are printed with `--log-level DEBUG` only.
+  stars of k-points are printed with `--log-level DEBUG` only (#82).
 
 ### Fixed
 
