@@ -48,7 +48,7 @@
   The prefix.isym of such a run can be read (#83).
 - `num_wann` can be left out of the win file with `--auto`: all bands without
   energy windows, else, with `--auto atoms`, the valence shells of the atoms, and
-  others if the representations of the frozen bands need them.
+  others if the representations of the frozen bands need them (#84).
 
 ### Changed
 
