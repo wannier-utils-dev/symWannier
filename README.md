@@ -54,7 +54,8 @@ Note: Quantum ESPRESSO version 7.3 or later is required for this step.
 pw2wannier90.x < pw2wan.in
 ```
 
-Calculate Mmn, Amn and Eig in the full BZ using ```symwannier expand```.
+Calculate Mmn, Amn and Eig in the full BZ using ```symwannier expand``` (needs prefix.iamn;
+without Amn, use ```symwannier wannierize``` instead).
 ```
 symwannier expand prefix
 ```
