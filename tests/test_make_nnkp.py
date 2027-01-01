@@ -59,7 +59,7 @@ def test_nnkp_is_the_same_as_wannier90(tmp_path, name):
 def test_nnkp_of_the_test_inputs(tmp_path, name):
     """The nnkp files of the test inputs were written by wannier90.x 3.1, whose
     format differs in blanks and in the sign of zeros; the numbers are the same to its
-    decimals."""
+    decimals. The centers of graphene were given the digits of graphene.win."""
     shutil.copy(INPUTS / f"{name}.win", tmp_path)
     make_nnkp(str(tmp_path / name))
     _same_as_wannier90(tmp_path / f"{name}.nnkp", INPUTS / f"{name}.nnkp")
