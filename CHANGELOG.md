@@ -52,6 +52,9 @@
 
 ### Changed
 
+- `symwannier nnkp` writes real numbers with 12 decimals instead of wannier90's 5 to 8,
+  so that the centers of the projections keep the symmetry: for MgB2 (B at 1/3, 2/3) the
+  symmetry error of Amn is 5e-9 instead of 2e-5. Results can change by about as much.
 - `wannierize -S` keeps the symmetry in the disentanglement: at each step the
   states are chosen for each representation of the projections. **Results change
   where the disentanglement broke the symmetry**; elsewhere they are the same

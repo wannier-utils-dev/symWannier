@@ -101,9 +101,6 @@ class Nnkp:
                         spinors = ("begin spinor_projections" in line)
                         self.num_wann = int(lines[i + 1])
                         self.proj = []
-                        atom_orb_strlist = []
-                        atom_pos_strlist = []
-                        atom_pos_r_strlist = []
                         self.nw2n = np.zeros([self.num_wann], dtype=int)
                         self.nw2l = np.zeros([self.num_wann], dtype=int)
                         self.nw2m = np.zeros([self.num_wann], dtype=int)
@@ -118,25 +115,28 @@ class Nnkp:
                             self.nw2l[j] = int(proj_dat[3])
                             self.nw2m[j] = int(proj_dat[4])
                             self.nw2r[j, :] = [float(x) for x in proj_dat[0:3]]
-                            atom_orb_strlist.append(proj_str[0:40])
-                            atom_pos_strlist.append(proj_str[0:35])
                         # set atom_pos_r, atom_pos, atom_orb
                         #   for example, Fe case
                         #   atom_pos_r: [[0.0, 0.0, 0.0]]
                         #   atom_pos: [[0, 1, 2]]
                         #   atom_orb: [[0, 1], [2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 12, 13, 14, 15, 16, 17]]
-                        atom_orb_uniq = sorted(set(atom_orb_strlist), key=atom_orb_strlist.index)
-                        atom_pos_uniq = sorted(set(atom_pos_strlist), key=atom_pos_strlist.index)
+                        # (sites within wannier90's 5 decimals are the same)
                         self.atom_orb = []
-                        for orb_str in atom_orb_uniq:
-                            indexes = [j for j, x in enumerate(atom_orb_strlist) if x == orb_str]
-                            self.atom_orb.append(indexes)
                         self.atom_pos = []
                         self.atom_pos_r = []
-                        for pos_str in atom_pos_uniq:
-                            indexes = [j for j, x in enumerate(atom_orb_uniq) if pos_str in x]
-                            self.atom_pos.append(indexes)
-                            self.atom_pos_r.append([float(x) for x in pos_str.split()[0:3]])
+                        orbs = {}
+                        for j, r in enumerate(self.nw2r):
+                            site = next((i for i, x in enumerate(self.atom_pos_r)
+                                         if np.max(np.abs(r - x)) < 5e-6), len(self.atom_pos))
+                            if site == len(self.atom_pos):
+                                self.atom_pos_r.append(r.tolist())
+                                self.atom_pos.append([])
+                            key = (site, self.nw2l[j])
+                            if key not in orbs:
+                                orbs[key] = len(self.atom_orb)
+                                self.atom_orb.append([])
+                                self.atom_pos[site].append(orbs[key])
+                            self.atom_orb[orbs[key]].append(j)
                         # print ("atom_pos_r: " + str(self.atom_pos_r))
                         # print ("atom_pos: " + str( self.atom_pos))
                         # print ("atom_orb: " + str(self.atom_orb))

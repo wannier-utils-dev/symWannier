@@ -2,10 +2,11 @@
 """Write prefix.nnkp from prefix.win, as wannier90.x -pp prefix does.
 
 The lattice, the k-points, the b-vectors (nnkpts), the projections and
-exclude_bands are those of wannier90 4.x (kmesh.F90, readwrite.F90), and the
-file is written in its format, so that it is the same as wannier90.x's apart
-from the date. The arithmetic follows wannier90's order of operations, so that
-the printed digits agree too.
+exclude_bands are those of wannier90 4.x (kmesh.F90, readwrite.F90), and so is
+the layout of the file. The real numbers have 12 decimals instead of wannier90's 5
+to 8: a center at 1/3 written as 0.33333 breaks the symmetry of the projections.
+The arithmetic follows wannier90's order of operations, so that the numbers
+rounded to its digits agree.
 
 Not supported (an error is raised; use wannier90.x -pp): random projections,
 kmesh_shell_from_file, higher_order_n > 1, gamma_only and select_projections.
@@ -648,8 +649,11 @@ def nnkpts(real_lattice, kpt_latt, tol=1e-6, search_shells=36, search_supcell_si
 
 def write_nnkp(file_nnkp, real_lattice, kpt_latt, projs, auto_projections, num_wann,
                nnlist, nncell, exclude_bands, spinors, now=None):
-    """Write the nnkp file in wannier90's format (kmesh_write). calc_only_A is
-    always F: wannier90.x does not take it from the win file."""
+    """Write the nnkp file in wannier90's layout (kmesh_write), with 12 decimals.
+    calc_only_A is always F: wannier90.x does not take it from the win file."""
+    def row(v):
+        return "".join("{:18.12f}".format(x) for x in v)
+
     recip = recip_lattice(real_lattice)
     now = now or datetime.datetime.now()
     month = "JanFebMarAprMayJunJulAugSepOctNovDec"[3 * now.month - 3:3 * now.month]
@@ -658,22 +662,20 @@ def write_nnkp(file_nnkp, real_lattice, kpt_latt, projs, auto_projections, num_w
     out.append("calc_only_A  :  F\n")
     for name, lat in (("real_lattice", real_lattice), ("recip_lattice", recip)):
         out.append("begin {}".format(name))
-        out.extend("".join("{:12.7f}".format(x) for x in row) for row in lat)
+        out.extend(row(v) for v in lat)
         out.append("end {}\n".format(name))
     out.append("begin kpoints")
     out.append("{:6d}".format(len(kpt_latt)))
-    out.extend("".join("{:14.8f}".format(x) for x in k) for k in kpt_latt)
+    out.extend(row(k) for k in kpt_latt)
     out.append("end kpoints\n")
     name = "spinor_projections" if spinors else "projections"
     out.append("begin {}".format(name))
     out.append("{:6d}".format(len(projs)))
     for p in projs:
-        out.append("".join("{:10.5f} ".format(x) for x in p.site) + "  " +
-                   "{:3d}{:3d}{:3d}".format(p.l, p.m, p.radial))
-        out.append("  " + "".join("{:11.7f}".format(x) for x in p.z) + " " +
-                   "".join("{:11.7f}".format(x) for x in p.x) + " {:7.2f}".format(p.zona))
+        out.append(row(p.site) + "  " + "{:3d}{:3d}{:3d}".format(p.l, p.m, p.radial))
+        out.append(row(p.z) + row(p.x) + " {:7.2f}".format(p.zona))
         if spinors:
-            out.append("  {:3d} ".format(p.s) + "".join("{:11.7f}".format(x) for x in p.s_qaxis))
+            out.append("  {:3d} ".format(p.s) + row(p.s_qaxis))
     out.append("end {}\n".format(name))
     if auto_projections:
         out.append("begin auto_projections")
