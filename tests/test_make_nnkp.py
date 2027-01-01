@@ -32,11 +32,11 @@ def _body(path):
 
 
 def _same_as_wannier90(path, ref):
-    """The words of the file are those of wannier90's; a number of wannier90's with N
+    """The words of each line are those of wannier90's; a number of wannier90's with N
     decimals is that of the file rounded to N decimals."""
-    words, ref_words = _body(path).split(), _body(ref).split()
-    assert len(words) == len(ref_words)
-    for w, r in zip(words, ref_words):
+    lines, ref_lines = [[x.split() for x in _body(f).split("\n") if x.strip()] for f in (path, ref)]
+    assert [len(x) for x in lines] == [len(x) for x in ref_lines]
+    for w, r in zip(sum(lines, []), sum(ref_lines, [])):
         if re.fullmatch(r"-?\d+\.\d+", r):
             assert abs(float(w) - float(r)) <= 0.5 * 10.0**-len(r.split(".")[1]) + 1e-12, (w, r)
         else:
@@ -241,7 +241,7 @@ def test_no_projections(tmp_path, monkeypatch, text, spin):
 def test_centers_keep_the_symmetry(tmp_path, spin):
     """Centers at 1/3 and axes along [111] have 12 decimals, and the reader groups the
     functions by center and l, also if the centers differ only in the last coordinate."""
-    prefix = _write(tmp_path, """num_wann = 11
+    prefix = _write(tmp_path, """num_wann = 12
 mp_grid : 3 3 2
 begin unit_cell_cart
 3.083 0.0 0.0
@@ -259,7 +259,7 @@ C: pz: z=1,1,1: x=1,-1,0
 C: s
 B: pz
 end projections
-""" + spin)
+""".replace("= 12", "= 24" if spin else "= 12") + spin)
     make_nnkp(prefix)
     nnkp = Nnkp(prefix + ".nnkp")
     n = 2 if spin else 1

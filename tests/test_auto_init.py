@@ -7,6 +7,7 @@ import pytest
 
 from symwannier import auto_init
 from symwannier.auto_init import auto_amn, center_grid, orthonormal, pick
+from symwannier.make_nnkp import make_nnkp
 from symwannier.nnkp import Nnkp
 from symwannier.spectral import SpectralError
 from symwannier.sym import Sym
@@ -50,8 +51,10 @@ def test_projections_of_the_input_are_not_used(copy_inputs, tmp_path):
 
 @pytest.mark.parametrize("material", ["GaAs", "GaAs_soc"])
 def test_files_of_a_run_without_projections(material, make, remove_projections, tmp_path):
-    ref = make(material).amn.amn
+    make(material)
     prefix = str(tmp_path / material)
+    make_nnkp(prefix)               # with the digits of the file without projections
+    ref = Wannierize(prefix, lsym=True, auto="free", log=LOG).amn.amn
     remove_projections(prefix)
     nnkp = Nnkp(prefix + ".nnkp")
     assert nnkp.num_wann == 0

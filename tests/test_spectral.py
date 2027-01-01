@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from symwannier.amn import Amn
+from symwannier.make_nnkp import make_nnkp
 from symwannier.nnkp import Nnkp
 from symwannier.spectral import (BlockLocalization, LocalizationOperator, SpectralError, SymmetryAction, _polar,
                                  check_representations, irreducible_parts,
@@ -438,6 +439,7 @@ def test_run_without_projections(start, copy_inputs, remove_projections, tmp_pat
     prefix.iamn and prefix.isym give it again."""
     prefix = str(tmp_path / "GaAs")
     copy_inputs("GaAs", tmp_path)
+    make_nnkp(prefix)               # with the digits of the file without projections
     ref = Wannierize(prefix, lsite_sym=True, output_dir=str(tmp_path / "ref"), **start)
     ref.run()
     remove_projections(prefix)

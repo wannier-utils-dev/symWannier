@@ -38,7 +38,7 @@ class Nnkp:
     def _snap_kpoints(self):
         """Snap the k-points to the exact rationals of a Gamma-centered grid.
 
-        prefix.nnkp has 8 decimals (1/12 -> 0.08333333). On a (possibly
+        prefix.nnkp of wannier90.x has 8 decimals (1/12 -> 0.08333333). On a (possibly
         half-shifted) Monkhorst-Pack grid the k-points are (2*i + s)/(2*N), so
         k*2N is rounded to an integer. Other grids are left unchanged.
         """
