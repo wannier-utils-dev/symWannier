@@ -33,10 +33,11 @@ Prepare prefix.win and generate prefix.nnkp. You can use the same prefix.win tha
 wannier90.x -pp prefix
 ```
 
-```symwannier nnkp prefix``` writes the same prefix.nnkp without wannier90.x:
+```symwannier nnkp prefix``` writes prefix.nnkp without wannier90.x:
 the lattice, k-points, b-vectors, projections and exclude_bands of wannier90
-4.x, in its format (only the date in the first line differs, and the x-axis
-noted below). It does not
+4.x, in its layout, but with 12 decimals. wannier90.x writes the centers of the
+projections with 5 (1/3 as 0.33333), which breaks the symmetry of Amn by about
+1e-5; give such positions in prefix.win with all digits too. It does not
 support random projections, ```select_projections```, ```gamma_only```,
 ```kmesh_shell_from_file``` or ```higher_order_n```; use wannier90.x -pp for
 those. Where wannier90 chooses a random x-axis (pz, dz2, fz3 or s with a z-axis

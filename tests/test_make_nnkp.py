@@ -31,25 +31,25 @@ def _body(path):
     return Path(path).read_text().split("\n", 1)[1]
 
 
-def _numbers(path):
-    """The words after the first line, numbers as floats (-0 equal to 0)."""
-    words = _body(path).split()
-    out = []
-    for w in words:
-        try:
-            out.append(float(w))
-        except ValueError:
-            out.append(w)
-    return out
+def _same_as_wannier90(path, ref):
+    """The words of each line are those of wannier90's; a number of wannier90's with N
+    decimals is that of the file rounded to N decimals."""
+    lines, ref_lines = [[x.split() for x in _body(f).split("\n") if x.strip()] for f in (path, ref)]
+    assert [len(x) for x in lines] == [len(x) for x in ref_lines]
+    for w, r in zip(sum(lines, []), sum(ref_lines, [])):
+        if re.fullmatch(r"-?\d+\.\d+", r):
+            assert abs(float(w) - float(r)) <= 0.5 * 10.0**-len(r.split(".")[1]) + 1e-12, (w, r)
+        else:
+            assert w == r
 
 
 @pytest.mark.parametrize("name", ["proj", "spinor", "triclinic", "shell_list"])
 def test_nnkp_is_the_same_as_wannier90(tmp_path, name):
     """inputs/nnkp/NAME.nnkp were written by wannier90.x 4.0.1 -pp (develop writes
-    the same); only the date line may differ."""
+    the same); only the date line and the number of decimals differ."""
     shutil.copy(INPUTS / "nnkp" / f"{name}.win", tmp_path)
     make_nnkp(str(tmp_path / name))
-    assert _body(tmp_path / f"{name}.nnkp") == _body(INPUTS / "nnkp" / f"{name}.nnkp")
+    _same_as_wannier90(tmp_path / f"{name}.nnkp", INPUTS / "nnkp" / f"{name}.nnkp")
     first = (tmp_path / f"{name}.nnkp").read_text().split("\n", 1)[0]
     assert re.fullmatch(r"# File written on [ \d]\d[A-Z][a-z]{2}\d{4} at \d\d:\d\d:\d\d ", first)
 
@@ -58,10 +58,11 @@ def test_nnkp_is_the_same_as_wannier90(tmp_path, name):
                                   "Fe_atom_proj", "Ni_atom_proj"])
 def test_nnkp_of_the_test_inputs(tmp_path, name):
     """The nnkp files of the test inputs were written by wannier90.x 3.1, whose
-    format differs in blanks and in the sign of zeros; the numbers are the same."""
+    format differs in blanks and in the sign of zeros; the numbers are the same to its
+    decimals."""
     shutil.copy(INPUTS / f"{name}.win", tmp_path)
     make_nnkp(str(tmp_path / name))
-    assert _numbers(tmp_path / f"{name}.nnkp") == _numbers(INPUTS / f"{name}.nnkp")
+    _same_as_wannier90(tmp_path / f"{name}.nnkp", INPUTS / f"{name}.nnkp")
     nnkp = Nnkp(file_nnkp=str(tmp_path / f"{name}.nnkp"))
     ref = Nnkp(file_nnkp=str(INPUTS / f"{name}.nnkp"))
     assert np.array_equal(nnkp.nnkpts, ref.nnkpts)
@@ -142,7 +143,7 @@ def test_symwannier_nnkp_command(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["symwannier", "nnkp", "-o", "out.nnkp", "triclinic"])
     cli.main()
-    assert _body(tmp_path / "out.nnkp") == _body(INPUTS / "nnkp" / "triclinic.nnkp")
+    _same_as_wannier90(tmp_path / "out.nnkp", INPUTS / "nnkp" / "triclinic.nnkp")
     assert not (tmp_path / "triclinic.nnkp").exists()
 
 
@@ -234,3 +235,42 @@ def test_no_projections(tmp_path, monkeypatch, text, spin):
     block = re.compile(r"(begin (?:spinor_)?projections\n).*?(end (?:spinor_)?projections)", re.S)
     assert _body("x.nnkp") == block.sub(r"\1     0\n\2", _body("ref.nnkp"))
     assert Nnkp("x.nnkp").num_wann == 0
+
+
+@pytest.mark.parametrize("spin", ["", "spinors = .true.\n"])
+def test_centers_keep_the_symmetry(tmp_path, spin):
+    """Centers at 1/3 and axes along [111] have 12 decimals, and the reader groups the
+    functions by center and l, also if the centers differ only in the last coordinate."""
+    prefix = _write(tmp_path, """num_wann = 12
+mp_grid : 3 3 2
+begin unit_cell_cart
+3.083 0.0 0.0
+-1.5415 2.669956320 0.0
+0.0 0.0 3.521
+end unit_cell_cart
+begin atoms_frac
+B 0.333333333333333 0.666666666666667 0.5
+B 0.666666666666667 0.333333333333333 0.5
+C 0.333333333333333 0.666666666666667 0.25
+end atoms_frac
+begin projections
+B: s;p
+C: pz: z=1,1,1: x=1,-1,0
+C: s
+B: pz
+end projections
+""".replace("= 12", "= 24" if spin else "= 12") + spin)
+    make_nnkp(prefix)
+    nnkp = Nnkp(prefix + ".nnkp")
+    n = 2 if spin else 1
+    third = np.array([[1, 2, 1.5], [2, 1, 1.5], [1, 2, 0.75]]) / 3
+    assert np.allclose(nnkp.atom_pos_r, third, rtol=0, atol=1e-12)
+    assert np.allclose(nnkp.nw2r, third[nnkp.nw2n], rtol=0, atol=1e-12)
+    assert list(nnkp.nw2n) == [i for i in [0]*4 + [1]*4 + [2]*2 + [0, 1] for _ in range(n)]
+    functions = [[nnkp.atom_orb[i] for i in orbs] for orbs in nnkp.atom_pos]
+    assert [[len(x) for x in orbs] for orbs in functions] == [[n, 4*n], [n, 4*n], [n, n]]
+    assert sorted(j for orbs in functions for x in orbs for j in x) == list(range(12 * n))
+    axes = Path(prefix + ".nnkp").read_text().split("projections\n")[1].split("\n")[1:]
+    z, x = np.array(axes[8 * n * (3 if spin else 2) + 1].split()[:6], dtype=float).reshape(2, 3)
+    assert np.allclose(z, 1 / np.sqrt(3), rtol=0, atol=1e-12)
+    assert abs(z @ x) < 1e-11

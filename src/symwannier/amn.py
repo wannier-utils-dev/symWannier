@@ -340,7 +340,7 @@ class Amn():
             raise ValueError("Rshift is not a lattice vector; the projection centers of "
                              "prefix.isym or prefix.nnkp are not consistent with the "
                              "symmetry operations")
-        # exact lattice vectors: prefix.nnkp has the centers to 5 decimals only
+        # exact lattice vectors: wannier90.x writes the centers to 5 decimals only
         Rshift = np.round(Rshift)
 
         self._report_lattice_shifts(Rshift, pos)
