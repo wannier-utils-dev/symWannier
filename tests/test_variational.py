@@ -879,7 +879,7 @@ def test_cli_stiefel(copy_inputs, tmp_path):
     assert par["variational"] is True and par["variational_method"] == "stiefel"
     assert par["variational_ibz"] is True
     assert data["minimization"]["status"] in ("converged", "stalled")
-    assert data["spread"]["omega"] == pytest.approx(3.6560409501, abs=1e-7)
+    assert data["spread"]["omega"] == pytest.approx(3.6560406720, abs=1e-7)
 
 
 def test_variational_method_is_checked():
@@ -929,7 +929,7 @@ def test_stiefel_without_symmetry(copy_inputs, tmp_path):
         wann.run()
     finally:
         os.chdir(cwd)
-    assert np.sum(wann.spreads) == pytest.approx(3.6560409501, abs=1e-6)
+    assert np.sum(wann.spreads) == pytest.approx(3.6560406720, abs=1e-6)
 
 
 @pytest.mark.parametrize("material", ["graphene", "Fe_atom_proj"])

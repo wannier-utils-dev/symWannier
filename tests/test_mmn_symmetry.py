@@ -66,7 +66,7 @@ def test_expanded_mmn_is_a_set_of_overlaps(test_data_dir, material, n_good, tol)
     assert dev[:n_good, :n_good].max() < tol
     if n_good < num_bands:
         # and the boundary really is where it is said to be. The step is abrupt for
-        # graphene (5.5e-07 -> 4.7e-01), Sn (2.9e-07 -> 6.1e-01) and Fe_atom_proj
+        # graphene (1.3e-07 -> 4.6e-01), Sn (2.9e-07 -> 6.1e-01) and Fe_atom_proj
         # (4.1e-07 -> 2.6e-01), and gradual for Ni_atom_proj (9.1e-07 -> 1.8e-06)
         assert dev[:n_good+1, :n_good+1].max() > tol
 
