@@ -123,16 +123,15 @@ def test_projection_symmetry_composes_with_nnkp_centres(test_data_dir):
     """The action U -> U Rmat[g] diag(exp(-2 pi i k.Rshift[g])) of the little group
     of k must compose as the group does.
 
-    graphene's centres come from prefix.nnkp, which gives them with five decimals
-    (0.33333, 0.16667): Rshift was then off a lattice vector by 1e-5, and at
+    wannier90.x writes the centres of graphene with five decimals (0.33333, 0.16667,
+    inputs/nnkp/graphene.nnkp): Rshift was then off a lattice vector by 1e-5, and at
     k = (0, -1/2, 0) applying an operation twice missed the product by 1e-4, so the
     -S Hamiltonian broke the symmetry by 4e-5 eV.
     """
-    from symwannier.amn import Amn
-
-    nnkp = Nnkp(file_nnkp=str(test_data_dir / "graphene.nnkp"))
+    nnkp = Nnkp(file_nnkp=str(test_data_dir / "nnkp" / "graphene.nnkp"))
     sym = Sym(file_sym=str(test_data_dir / "graphene.isym"), nnkp=nnkp)
     amn = Amn(file_amn=str(test_data_dir / "graphene.iamn"), nnkp=nnkp, sym=sym)
+    assert np.allclose(amn.projection_centers[1], [0.33333, 0.66667, 0], rtol=0, atol=1e-12)
     Rmat, Rshift, _ = amn.projection_sym_mat()
     assert np.array_equal(Rshift, np.round(Rshift))
 
@@ -153,7 +152,8 @@ def test_projection_symmetry_composes_with_nnkp_centres(test_data_dir):
 
 def test_amn_of_graphene_is_symmetric(test_data_dir):
     """Its centers at 1/3 and 1/6 have all digits in prefix.nnkp: with 5 decimals the Amn of
-    pw2wannier90 was symmetric to 1e-5 only. Band 16 is cut at K (test_cut_multiplet.py)."""
+    pw2wannier90 was symmetric to 1e-5 only. Only the 12 lowest bands, which hold those below
+    dis_win_max = 12 eV: the DFT run converged the highest ones less."""
     prefix = str(test_data_dir / "graphene")
     nnkp = Nnkp(prefix + ".nnkp")
     sym = Sym(prefix + ".isym", nnkp=nnkp)
@@ -162,4 +162,4 @@ def test_amn_of_graphene_is_symmetric(test_data_dir):
     a = np.zeros([sym.nks, amn.num_bands, amn.num_wann], dtype=complex)
     band, wann, ik = x[:, :3].astype(int).T - 1
     a[ik, band, wann] = x[:, 3] + 1j * x[:, 4]
-    assert np.abs(amn.symmetrize_Gk(a) - a)[:, :15].max() < 1e-8
+    assert np.abs(amn.symmetrize_Gk(a) - a)[:, :12].max() < 1e-8

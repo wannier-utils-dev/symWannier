@@ -64,6 +64,8 @@ def test_nnkp_of_the_test_inputs(tmp_path, name):
     make_nnkp(str(tmp_path / name))
     file_ref = INPUTS / ("nnkp/graphene.nnkp" if name == "graphene" else f"{name}.nnkp")
     _same_as_wannier90(tmp_path / f"{name}.nnkp", file_ref)
+    if name == "graphene":
+        assert _body(tmp_path / "graphene.nnkp") == _body(INPUTS / "graphene.nnkp")
     nnkp = Nnkp(file_nnkp=str(tmp_path / f"{name}.nnkp"))
     ref = Nnkp(file_nnkp=str(file_ref))
     assert np.array_equal(nnkp.nnkpts, ref.nnkpts)
