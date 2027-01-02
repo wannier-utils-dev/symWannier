@@ -61,7 +61,7 @@ def _relation_holds(data, ham):
 
 @pytest.mark.parametrize("material, nblock, tol", [
     ("diamond", 28, 1e-12),         # four s functions on the bonds
-    ("graphene", 62, 1e-9),         # its Amn was computed for centres of five decimals
+    ("graphene", 62, 1e-9),         # H(R) is symmetric to 5e-10 eV
     ("Sn", 8, 1e-12),               # spinors, sp3 on one site: complex D
     ("Fe_atom_proj", 13, 1e-12),    # spinors, magnetic: operations with time reversal
 ])

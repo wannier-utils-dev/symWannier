@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 
+from symwannier.amn import Amn
 from symwannier.nnkp import Nnkp
 from symwannier.sym import Sym
 
@@ -148,3 +149,17 @@ def test_projection_symmetry_composes_with_nnkp_centres(test_data_dir):
     for a in little:
         for b in little:
             assert min(np.abs(act(a, act(b, x)) - act(c, x)).max() for c in little) < 1e-12
+
+
+def test_amn_of_graphene_is_symmetric(test_data_dir):
+    """Its centers at 1/3 and 1/6 have all digits in prefix.nnkp: with 5 decimals the Amn of
+    pw2wannier90 was symmetric to 1e-5 only. Band 16 is cut at K (test_cut_multiplet.py)."""
+    prefix = str(test_data_dir / "graphene")
+    nnkp = Nnkp(prefix + ".nnkp")
+    sym = Sym(prefix + ".isym", nnkp=nnkp)
+    amn = Amn(prefix + ".iamn", nnkp, sym=sym)
+    x = np.loadtxt(prefix + ".iamn", skiprows=2)
+    a = np.zeros([sym.nks, amn.num_bands, amn.num_wann], dtype=complex)
+    band, wann, ik = x[:, :3].astype(int).T - 1
+    a[ik, band, wann] = x[:, 3] + 1j * x[:, 4]
+    assert np.abs(amn.symmetrize_Gk(a) - a)[:, :15].max() < 1e-8
