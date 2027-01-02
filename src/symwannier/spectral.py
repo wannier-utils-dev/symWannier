@@ -397,7 +397,7 @@ class _Channel:
             need = num
             if self.real:       # the pairs C, iC
                 num = min(size, 2 * num)
-        v0 = self._pack(self.act.project(self._unpack(rng.normal(size=size))))
+        v0 = self._pack(self.act.project(self._unpack(self._random(rng, size))))
         while True:
             self.values, self.seeds, self.residuals = [], [], []
             for val, vec in zip(*self._lowest(size, num, v0, tol, maxiter)):
@@ -414,7 +414,7 @@ class _Channel:
 
     def _check(self, rng, size, thr=1e-3):
         """The eigenvalue problem needs a projector and a Hermitian operator."""
-        x, y = (self._unpack(v / np.linalg.norm(v)) for v in rng.normal(size=(2, size)))
+        x, y = (self._unpack(v / np.linalg.norm(v)) for v in self._random(rng, (2, size)))
         px = self.act.project(x)
         if np.linalg.norm(self._pack(self.act.project(px) - px)) > thr:
             raise SpectralError("the average over the little groups is not a projection: the "
@@ -424,6 +424,11 @@ class _Channel:
         if abs(np.vdot(x, self._apply(y)) - np.vdot(self._apply(x), y)) > thr * self.shift:
             raise SpectralError("the localization operator is not Hermitian: the overlaps do not "
                                 "fulfil M(k+b,-b) = M(k,b)^dagger or the symmetry of prefix.isym")
+
+    def _random(self, rng, size):
+        """Random vectors of the eigenvalue problem; complex without time reversal."""
+        x = rng.normal(size=size)
+        return x if self.real else x + 1j*rng.normal(size=size)
 
     def _pack(self, a):
         x = (a * self.root).ravel()

@@ -80,6 +80,9 @@
 
 ### Fixed
 
+- `--auto` and `--target` stopped with "the average over the little groups is not a
+  projection" when prefix.isym has no operation with time reversal.
+
 - `-V` stops when Omega has decreased by less than 1e-8 Ang^2 over the last 10
   iterations (or when it changes by rounding only, L-BFGS-B takes no further step
   and the gradient is below 1e-8), instead
