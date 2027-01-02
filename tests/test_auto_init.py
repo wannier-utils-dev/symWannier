@@ -63,6 +63,54 @@ def test_files_of_a_run_without_projections(material, make, remove_projections, 
     assert np.allclose(w.amn.amn, ref)
 
 
+@pytest.mark.parametrize("options", [{"target": "win"}, {"auto": "free"}])
+def test_operations_without_time_reversal(options, copy_inputs, tmp_path):
+    """prefix.isym without antiunitary operations: the inversion of diamond still gives
+    the whole mesh, so that the functions are the same. This stopped with an error."""
+    copy_inputs("diamond", tmp_path)
+    prefix = str(tmp_path / "diamond")
+    spreads = []
+    for antiunitary in (True, False):
+        if not antiunitary:
+            _remove_time_reversal(prefix + ".isym")
+        w = Wannierize(prefix, lsym=True, log=LOG, **options)
+        assert np.any(w.sym.t_rev == 1) == antiunitary
+        w.run()
+        spreads.append(sum(w.omega_parts))
+    assert np.isclose(*spreads, atol=1e-7)
+
+
+def _remove_time_reversal(file_isym):
+    """Write file_isym without its second half, the operations with time reversal."""
+    lines = open(file_isym).read().splitlines()
+    nsym, spinors = (int(x) for x in lines[1].split())
+    assert spinors == 0
+    size, half = 7, nsym // 2
+    ops = [lines[2 + size*i:2 + size*(i + 1)] for i in range(nsym)]
+    assert [int(op[5]) for op in ops] == [0]*half + [1]*half
+    rest = lines[2 + size*nsym:]
+    out = [lines[0], "%d 0" % half] + [x for op in ops[:half] for x in op]
+
+    def blocks(start, count, key):
+        """The blocks (header, entries) of operations up to half."""
+        kept = []
+        for _ in range(count):
+            head = [int(x) for x in rest[start].split()]
+            if head[key] <= half:
+                kept.append(rest[start:start + 1 + head[-1]])
+            start += 1 + head[-1]
+        return kept, start
+
+    i = next(i for i, x in enumerate(rest) if x.strip().lower().startswith("representation"))
+    nbnd, nblocks = (int(x) for x in rest[i + 1].split())
+    rep, end = blocks(i + 2, nblocks, 1)
+    out += rest[:i + 1] + ["%d %d" % (nbnd, len(rep))] + [x for b in rep for x in b]
+    j = next(i for i, x in enumerate(rest) if x.strip().lower().startswith("rotation"))
+    rot, end2 = blocks(j + 2, nsym, 0)
+    out += rest[end:j + 2] + [x for b in rot for x in b] + rest[end2:]
+    open(file_isym, "w").write("\n".join(out) + "\n")
+
+
 def test_gauge_of_the_bands(make):
     """A(k) -> G(k)^dagger A(k) for another basis of the bands: the same functions."""
     w = make("GaAs")
